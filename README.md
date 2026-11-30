@@ -60,9 +60,7 @@ Built from the ground up with AI-friendliness in mind, Nadzoring is fully type-a
 </a>
 
 <p align="center">
-    <a href="https://deepwiki.com/alexeev-prog/nadzoring"><img src="https://deepwiki.com/badge.svg" alt="Ask DeepWiki"></a>
     <a href='https://coveralls.io/github/alexeev-prog/nadzoring?branch=main'><img src='https://coveralls.io/repos/github/alexeev-prog/nadzoring/badge.svg?branch=main' alt='Coverage' /></a>
-    <img src="https://img.shields.io/coderabbit/prs/github/alexeev-prog/nadzoring?utm_source=oss&utm_medium=github&utm_campaign=alexeev-prog%2Fnadzoring&labelColor=171717&color=FF570A&link=https%3A%2F%2Fcoderabbit.ai&label=CodeRabbit+Reviews" alt="CodeRabbit Pull Request Reviews">
     <img src="https://sloc.xyz/github/mutating/suby/?category=code" alt="Code lines">
     <img src="http://www.mypy-lang.org/static/mypy_badge.svg" alt="MyPy Badge">
     <img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json" alt="ruff badge">
@@ -77,6 +75,7 @@ Built from the ground up with AI-friendliness in mind, Nadzoring is fully type-a
   - [Basic Usage](#basic-usage)
     - [Global Options](#global-options)
     - [Installation Diagnostics and Updates](#installation-diagnostics-and-updates)
+    - [RKN Blocking Diagnostics](#rkn-blocking-diagnostics)
     - [Interactive Shell](#interactive-shell)
     - [Shell Completions](#shell-completions)
       - [Bash](#bash)
@@ -192,7 +191,8 @@ nadzoring arp detect-spoofing
 ## Basic Usage
 
 Nadzoring uses a hierarchical command structure: `nadzoring <group> <command> [OPTIONS]`.
-The four main groups are `dns`, `network-base`, `security`, and `arp`.
+The main groups are `dns`, `network-base`, `security`, `arp`, and `block`
+(also available as `rkn`).
 
 ### Global Options
 
@@ -236,6 +236,43 @@ available). Release API responses are cached for one hour. Updates target the
 running interpreter and require explicit `--yes`; dry runs never execute an
 installer. See the [core command reference](docs/cli/core.rst) for the output
 schema, timeout behavior, permission checks, and installation-manager caveats.
+
+### RKN Blocking Diagnostics
+
+The `block` group (alias `rkn`) answers a practical question: **which layer of
+the path failed — DNS, TCP, TLS/SNI, HTTP, QUIC, or registry listing?**  The
+commands are read-only and do not change resolver, routing or TLS settings,
+and they do not provide circumvention instructions.
+
+```bash
+# Full layered diagnosis
+nadzoring block check example.com
+
+# One layer at a time
+nadzoring block dns example.com
+nadzoring block tcp example.com --port 443
+nadzoring block tls example.com --sni-control control.example
+nadzoring block http https://example.com/
+nadzoring block quic example.com
+nadzoring block protocols example.com
+
+# ISP/ASN context and the community registry mirror
+nadzoring block provider
+nadzoring block registry example.com
+
+# Catalogue of current blocking methods and detection signatures
+nadzoring block methods --layer tls
+
+# The same group under the short alias
+nadzoring rkn check example.com --summary-only
+```
+
+`block check` returns one summary row per target plus one row per layer, with
+`status`, `reason`, `confidence` and `detail`.  A timeout is reported as
+suspicious rather than proof, and a registry hit is marked as non-official:
+the mirror is community-maintained, and a listing does not prove that the
+current ISP enforces it.  See the [block command reference](docs/source/commands/block.rst)
+for the full detection model, reason tokens and limitations.
 
 ### Interactive Shell
 
@@ -342,7 +379,7 @@ After installation, type `nadzoring ` followed by **TAB** to see available comma
 
 ```bash
 nadzoring [TAB]
-# Should show: arp  completion  dns  network-base  security
+# Should show: arp  block  completion  dns  network-base  rkn  security
 ```
 
 Type a command followed by space and **TAB** to see options:

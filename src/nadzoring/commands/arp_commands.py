@@ -5,7 +5,7 @@ from logging import Logger
 from typing import Any, Never
 
 import click
-from scapy.all import ARP, Ether, sniff  # type: ignore
+from scapy.all import ARP, Ether, sniff
 from tqdm import tqdm
 
 from nadzoring.arp import (

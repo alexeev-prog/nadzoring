@@ -54,6 +54,7 @@ Key Features
    commands/dns
    commands/network
    commands/security
+   commands/block
 
 .. toctree::
    :maxdepth: 2
@@ -101,6 +102,9 @@ Command Groups at a Glance
        ``subdomains``, ``watch-ssl``
    * - ``arp``
      - ``cache``, ``detect-spoofing``, ``monitor-spoofing``
+   * - ``block`` / ``rkn``
+     - ``check``, ``dns``, ``tcp``, ``tls``, ``http``, ``quic``,
+       ``protocols``, ``provider``, ``registry``, ``methods``
 
 ----
 
@@ -144,6 +148,10 @@ Quick Examples
 
    # Real-time ARP spoofing monitor
    nadzoring arp monitor-spoofing --interface eth0
+
+   # Layered RKN/ISP blocking diagnosis (alias: rkn)
+   nadzoring block check example.com
+   nadzoring block methods --layer tls
 
    # Custom timeouts for slow networks
    nadzoring dns resolve --connect-timeout 10 --read-timeout 20 example.com

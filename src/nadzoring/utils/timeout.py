@@ -8,7 +8,7 @@ to standardize timeout handling throughout the application.
 
 import signal
 import socket
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import wraps
@@ -62,7 +62,7 @@ class OperationTimeoutError(TimeoutError):
 
 
 @contextmanager
-def timeout_context(timeout: TimeoutConfig):
+def timeout_context(timeout: TimeoutConfig) -> Generator[None, None, None]:
     """Context manager that enforces a lifetime timeout on a block of code.
 
     Uses SIGALRM on Unix systems to interrupt blocking operations when the

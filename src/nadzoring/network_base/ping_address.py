@@ -2,7 +2,7 @@
 
 from logging import Logger
 
-import ping3  # type: ignore
+import ping3
 
 from nadzoring.logger import get_logger
 

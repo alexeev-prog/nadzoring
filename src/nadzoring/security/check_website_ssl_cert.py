@@ -517,7 +517,8 @@ def _oid_name(oid: ObjectIdentifier) -> str:
     Returns:
         Human-readable name string or dotted OID string.
     """
-    return getattr(oid, "_name", None) or oid.dotted_string
+    name = getattr(oid, "_name", None)
+    return str(name) if name else str(oid.dotted_string)
 
 
 def check_ssl_certificate(
