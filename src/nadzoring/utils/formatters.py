@@ -659,7 +659,7 @@ def _inconsistency_note(inc: dict[str, Any]) -> str:
     return f"TTL diff: {inc['diff']}s"
 
 
-def format_dns_poisoning(  # noqa: C901 - sectioned report builder
+def format_dns_poisoning(  # ruff: ignore[complex-structure] - sectioned report builder
     poisoning_result: dict[str, Any],
 ) -> list[dict[str, Any]]:
     """
