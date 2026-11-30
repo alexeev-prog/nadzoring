@@ -66,3 +66,54 @@ dev = [
     "types-pysocks>=1.7.1.20260408",
     "sphinx-polyversion>=3.0.0",
 ]
+
+[tool.mypy]
+python_version = "3.12"
+
+[[tool.mypy.overrides]]
+module = [
+    "aiohttp",
+    "aiohttp.*",
+    "certifi",
+    "click",
+    "click.*",
+    "cryptography",
+    "cryptography.*",
+    "dateutil",
+    "dateutil.*",
+    "dns",
+    "dns.*",
+    "elevate",
+    "geopy",
+    "geopy.*",
+    "netifaces",
+    "packaging",
+    "packaging.*",
+    "pandas",
+    "pandas.*",
+    "ping3",
+    "prompt_toolkit",
+    "prompt_toolkit.*",
+    "requests",
+    "requests.*",
+    "scapy",
+    "scapy.*",
+    "socks",
+    "tabulate",
+    "tqdm",
+    "whois",
+    "yaml",
+]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["scapy", "scapy.*"]
+follow_imports = "skip"
+
+[[tool.mypy.overrides]]
+module = ["nadzoring.cli", "nadzoring.commands.*", "nadzoring.shell.*"]
+disallow_untyped_decorators = false
+
+[[tool.mypy.overrides]]
+module = ["nadzoring.commands.completions_commands", "nadzoring.shell.toolkit"]
+disallow_subclassing_any = false

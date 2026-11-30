@@ -117,6 +117,8 @@ exempt-modules = ["typing", "typing_extensions"]
 # and mirror domain-layer import patterns; ``meta`` is intentionally a class-level
 # descriptor on dataclass-backed connectors.
 [lint.per-file-ignores]
+# Russian block-page markers intentionally contain Cyrillic text.
+"src/nadzoring/blocking/constants.py" = ["RUF001"]
 "src/nadzoring/plugins/**" = [
     "PLC0415",
     "D102",

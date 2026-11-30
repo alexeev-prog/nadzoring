@@ -11,7 +11,7 @@ from tempfile import TemporaryFile
 from time import perf_counter
 
 import dns.resolver
-import ping3  # type: ignore[import-untyped]  # ping3 does not ship typing metadata.
+import ping3
 import requests
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.version import InvalidVersion

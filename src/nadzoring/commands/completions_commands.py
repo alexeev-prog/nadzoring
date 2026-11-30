@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
+from typing import Any, cast
 
 import click
 from click.shell_completion import (
@@ -59,7 +61,7 @@ class PowerShellComplete(ShellComplete):
         Returns:
             Sanitised program name suitable for PowerShell identifiers.
         """
-        return self.prog_name.replace("-", "_")
+        return str(self.prog_name).replace("-", "_")
 
     def get_completion_args(self) -> tuple[list[str], str]:
         """Extract completion arguments from PowerShell environment.
@@ -139,8 +141,9 @@ def _generate_completion_script(
         raise click.UsageError(f"Shell '{shell}' is not supported. Supported shells: bash, zsh, fish, powershell")
 
     complete_var: str = f"_{prog_name.upper().replace('-', '_')}_COMPLETE"
-    completer = completion_class(cli, {}, prog_name, complete_var)  # type: ignore[arg-type]
-    return completer.source()
+    completer_factory = cast(Callable[..., Any], completion_class)
+    completer = completer_factory(cli, {}, prog_name, complete_var)
+    return str(completer.source())
 
 
 @click.group(name="completion")

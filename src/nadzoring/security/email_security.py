@@ -255,36 +255,19 @@ def _analyse_dkim(domain: str) -> DkimResult:
     return result
 
 
-def _analyse_dmarc(domain: str) -> DmarcResult:  # ruff: ignore[complex-structure]
-    """
-    Analyse the DMARC record for a domain.
-
-    Args:
-        domain: The domain to check.
-
-    Returns:
-        Populated :class:`DmarcResult` instance.
-
-    """
-    result = DmarcResult()
-    name: str = f"_dmarc.{domain}"
-    records: list[str] = _query_txt(name)
-    dmarc_records: list[str] = [r for r in records if r.startswith("v=DMARC1")]
-
-    if not dmarc_records:
-        result.issues.append("No DMARC record found")
-        return result
-
-    result.found = True
-    result.record = dmarc_records[0]
-
+def _parse_dmarc_tags(record: str) -> dict[str, str]:
+    """Parse a DMARC record into lowercase tag/value pairs."""
     tags: dict[str, str] = {}
-    for token in result.record.split(";"):
-        token = token.strip()  # ruff: ignore[redefined-loop-name]
+    for raw_token in record.split(";"):
+        token = raw_token.strip()
         if "=" in token:
-            k, _, v = token.partition("=")
-            tags[k.strip().lower()] = v.strip()
+            key, _, value = token.partition("=")
+            tags[key.strip().lower()] = value.strip()
+    return tags
 
+
+def _apply_dmarc_policy(result: DmarcResult, tags: dict[str, str]) -> None:
+    """Populate DMARC policy fields and collect policy issues."""
     result.policy = tags.get("p")
     result.subdomain_policy = tags.get("sp")
 
@@ -314,6 +297,30 @@ def _analyse_dmarc(domain: str) -> DmarcResult:  # ruff: ignore[complex-structur
     if result.pct is not None and result.pct < 100:
         result.issues.append(f"Policy applies to only {result.pct}% of messages (pct={result.pct})")
 
+
+def _analyse_dmarc(domain: str) -> DmarcResult:
+    """
+    Analyse the DMARC record for a domain.
+
+    Args:
+        domain: The domain to check.
+
+    Returns:
+        Populated :class:`DmarcResult` instance.
+
+    """
+    result = DmarcResult()
+    name: str = f"_dmarc.{domain}"
+    records: list[str] = _query_txt(name)
+    dmarc_records: list[str] = [r for r in records if r.startswith("v=DMARC1")]
+
+    if not dmarc_records:
+        result.issues.append("No DMARC record found")
+        return result
+
+    result.found = True
+    result.record = dmarc_records[0]
+    _apply_dmarc_policy(result, _parse_dmarc_tags(result.record))
     return result
 
 

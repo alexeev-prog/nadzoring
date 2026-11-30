@@ -5,8 +5,9 @@ detection operations. Functions that raise exceptions with specific
 error messages use these literals as the exception message strings.
 
 Example:
-    from nadzoring.arp.cache import ARPCache, ARPCacheRetrievalError
+    from nadzoring.arp import ARPCache
     from nadzoring.arp.errors import ARPCacheError
+    from nadzoring.utils.errors import ARPCacheRetrievalError
 
     try:
         cache = ARPCache()

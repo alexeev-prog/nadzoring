@@ -1,0 +1,268 @@
+"""Registry-listing check against a public Rublacklist mirror.
+
+The official Russian registry is not exposed as a public API.  This module
+queries the community-maintained ``reestr.rublacklist.net`` mirror and marks
+the result as non-official.  A registry entry describes a legal restriction;
+it does not prove that the current ISP currently enforces it.
+"""
+
+from logging import Logger
+from time import perf_counter
+from typing import Any
+from urllib.parse import urlparse
+
+import requests
+
+from nadzoring.blocking.constants import HTTP_USER_AGENT
+from nadzoring.blocking.models import LayerReport, RegistryCheckReport
+from nadzoring.logger import get_logger
+from nadzoring.utils.timeout import (
+    OperationTimeoutError,
+    TimeoutConfig,
+    timeout_context,
+)
+
+logger: Logger = get_logger(__name__)
+
+REGISTRY_URL: str = "https://reestr.rublacklist.net/api/v3/domains/"
+DPI_REGISTRY_URL: str = "https://reestr.rublacklist.net/api/v3/dpi/"
+SOURCE_NAME: str = "reestr.rublacklist.net (community mirror)"
+
+
+def _normalize_entry(value: Any) -> str | None:
+    """Normalize a registry entry into a bare lowercase domain.
+
+    Args:
+        value: Raw registry value.
+
+    Returns:
+        Normalized domain, optionally prefixed with ``*.``; ``None`` for
+        unusable values.
+    """
+    if not isinstance(value, str):
+        return None
+    entry = value.strip().lower().rstrip(".")
+    if not entry:
+        return None
+    wildcard = entry.startswith("*.")
+    if wildcard:
+        entry = entry[2:]
+    if "://" in entry:
+        entry = urlparse(entry).hostname or ""
+    entry = entry.split("/", maxsplit=1)[0].split("?", maxsplit=1)[0]
+    if ":" in entry and entry.count(":") == 1:
+        entry = entry.split(":", maxsplit=1)[0]
+    entry = entry.strip(".")
+    if not entry:
+        return None
+    return f"*.{entry}" if wildcard else entry
+
+
+def _normalize_domain(domain: str) -> str:
+    """Normalize a user-supplied domain for registry matching."""
+    value = domain.strip().lower().rstrip(".")
+    if "://" in value:
+        value = urlparse(value).hostname or ""
+    value = value.split("/", maxsplit=1)[0].split("?", maxsplit=1)[0]
+    return value.strip(".")
+
+
+def _index_entries(entries: list[str]) -> tuple[set[str], set[str]]:
+    """Split registry entries into exact names and wildcard bases."""
+    exact: set[str] = set()
+    wildcards: set[str] = set()
+    for entry in entries:
+        if entry.startswith("*."):
+            wildcards.add(entry[2:])
+        else:
+            exact.add(entry)
+    return exact, wildcards
+
+
+def _match_domain(domain: str, entries: list[str]) -> list[str]:
+    """Return registry entries that cover *domain*.
+
+    A listed parent domain covers its subdomains, matching how DNS-based
+    registry filtering works in practice.
+
+    Args:
+        domain: Normalized domain.
+        entries: Normalized registry entries.
+
+    Returns:
+        Matching entries, limited to ten unique values.
+    """
+    exact, wildcards = _index_entries(entries)
+    labels = domain.split(".")
+    matched: list[str] = []
+    for index in range(len(labels)):
+        candidate = ".".join(labels[index:])
+        if candidate in exact:
+            matched.append(candidate)
+        if candidate in wildcards:
+            matched.append(f"*.{candidate}")
+    return list(dict.fromkeys(matched))[:10]
+
+
+def _fetch_list(url: str, timeout_config: TimeoutConfig) -> list[Any] | None:
+    """Fetch a JSON array, returning ``None`` on expected failures."""
+    try:
+        response = requests.get(
+            url,
+            timeout=(timeout_config.connect, timeout_config.read),
+            headers={"Accept": "application/json", "User-Agent": HTTP_USER_AGENT},
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except requests.RequestException as exc:
+        logger.debug("Registry lookup failed for %s: %s", url, exc)
+        return None
+    except ValueError:
+        return None
+    return payload if isinstance(payload, list) else None
+
+
+def _extract_domains(payload: list[Any]) -> list[str]:
+    """Extract normalized domain entries from a registry payload."""
+    entries: list[str] = []
+    for item in payload:
+        values: list[Any]
+        if isinstance(item, str):
+            values = [item]
+        elif isinstance(item, dict):
+            raw = item.get("domains")
+            values = raw if isinstance(raw, list) else []
+        else:
+            continue
+        for value in values:
+            entry = _normalize_entry(value)
+            if entry is not None:
+                entries.append(entry)
+    return entries
+
+
+def _layer(status: str, reason: str, detail: str, confidence: str, duration_ms: float | None = None) -> LayerReport:
+    """Build a registry layer report."""
+    return {
+        "layer": "registry",
+        "status": status,  # type: ignore[typeddict-item]
+        "reason": reason,
+        "detail": detail,
+        "error": detail if status in {"blocked", "suspicious", "error", "inconclusive"} else None,
+        "confidence": confidence,  # type: ignore[typeddict-item]
+        "duration_ms": duration_ms,
+    }
+
+
+def check_registry(
+    domain: str,
+    *,
+    timeout_config: TimeoutConfig | None = None,
+    include_dpi: bool = True,
+    registry_url: str = REGISTRY_URL,
+    dpi_url: str = DPI_REGISTRY_URL,
+) -> RegistryCheckReport:
+    """Check whether *domain* is present in a public registry mirror.
+
+    Args:
+        domain: Domain name or URL.
+        timeout_config: Unified timeout configuration.
+        include_dpi: Also query the separate DPI-blocked list.
+        registry_url: Override the main registry endpoint.
+        dpi_url: Override the DPI registry endpoint.
+
+    Returns:
+        Structured registry report.  The result is explicitly marked as
+        non-official, and an entry does not imply local enforcement.
+    """
+    config = timeout_config or TimeoutConfig()
+    start = perf_counter()
+    normalized = _normalize_domain(domain)
+    empty: RegistryCheckReport = {
+        "layer": _layer("error", "registry_invalid", "Domain name is empty.", "high"),
+        "domain": normalized,
+        "listed": None,
+        "dpi_listed": None,
+        "matched": [],
+        "source": SOURCE_NAME,
+        "official": False,
+        "checked_domains": 0,
+        "error": "Domain name is empty",
+    }
+    if not normalized:
+        return empty
+
+    try:
+        with timeout_context(config):
+            payload = _fetch_list(registry_url, config)
+            dpi_payload = _fetch_list(dpi_url, config) if include_dpi else None
+    except OperationTimeoutError:
+        duration = round((perf_counter() - start) * 1000, 2)
+        return {
+            "layer": _layer(
+                "error",
+                "registry_timeout",
+                "Registry lookup exceeded its lifetime timeout.",
+                "high",
+                duration,
+            ),
+            "domain": normalized,
+            "listed": None,
+            "dpi_listed": None,
+            "matched": [],
+            "source": SOURCE_NAME,
+            "official": False,
+            "checked_domains": 0,
+            "error": "Registry lookup exceeded its lifetime timeout",
+        }
+
+    entries = _extract_domains(payload) if payload is not None else []
+    dpi_entries = _extract_domains(dpi_payload) if dpi_payload is not None else []
+    matched = _match_domain(normalized, entries)
+    dpi_matched = _match_domain(normalized, dpi_entries)
+    matched = list(dict.fromkeys([*matched, *dpi_matched]))
+    checked = len(entries) + len(dpi_entries)
+    duration = round((perf_counter() - start) * 1000, 2)
+
+    if payload is None and dpi_payload is None:
+        detail = "Neither the registry list nor the DPI list could be downloaded."
+        return {
+            "layer": _layer("error", "registry_unavailable", detail, "low", duration),
+            "domain": normalized,
+            "listed": None,
+            "dpi_listed": None,
+            "matched": [],
+            "source": SOURCE_NAME,
+            "official": False,
+            "checked_domains": 0,
+            "error": detail,
+        }
+
+    listed = bool(matched)
+    dpi_listed = bool(dpi_matched) if dpi_payload is not None else None
+    if listed:
+        detail = (
+            f"Listed in the community registry mirror: {', '.join(matched)}. "
+            "This is a legal-restriction entry, not proof that the current ISP enforces it."
+        )
+        layer = _layer("listed", "registry_listed", detail, "medium", duration)
+    elif payload is None:
+        detail = "The main registry list was unavailable; only the DPI list could be checked."
+        layer = _layer("inconclusive", "registry_partial", detail, "low", duration)
+    else:
+        detail = f"Not found among {len(entries)} registry domains" + (
+            f" and {len(dpi_entries)} DPI entries." if dpi_payload is not None else "."
+        )
+        layer = _layer("ok", "registry_not_listed", detail, "medium", duration)
+
+    return {
+        "layer": layer,
+        "domain": normalized,
+        "listed": listed,
+        "dpi_listed": dpi_listed,
+        "matched": matched,
+        "source": SOURCE_NAME,
+        "official": False,
+        "checked_domains": checked,
+        "error": None,
+    }

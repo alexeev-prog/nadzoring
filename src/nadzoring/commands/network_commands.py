@@ -1,5 +1,7 @@
 """Network base CLI commands."""
 
+from __future__ import annotations
+
 from collections.abc import Callable
 from logging import Logger
 from typing import Any, Literal, Never
@@ -227,7 +229,7 @@ def port_scan_command(
         ) as pbar:
 
             def _make_callback(
-                pbar: tqdm,
+                pbar: tqdm[Never],
                 target_idx: int,
                 target: str,
                 total_targets: int,

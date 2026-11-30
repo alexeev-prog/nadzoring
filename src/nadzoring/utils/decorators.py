@@ -29,6 +29,8 @@ F = TypeVar("F", bound=Callable[..., Any])
 _DEFAULT_CONNECT_TIMEOUT: float = 5.0
 _DEFAULT_READ_TIMEOUT: float = 10.0
 _DEFAULT_LIFETIME_TIMEOUT: float = 30.0
+_ORIGINAL_SOCKET_ATTR: str = "_original_socket"
+_SOCKET_ATTR: str = "socket"
 
 
 @dataclass(frozen=True)
@@ -83,21 +85,23 @@ def _parse_proxy_url(proxy_url: str) -> tuple[str, str, int]:
     if protocol not in {"socks5", "socks4", "http", "https"}:
         raise ValueError(f"Unsupported proxy protocol: {protocol}. Supported: socks5, socks4, http, https")
 
+    default_port = 1080 if protocol.startswith("socks") else 8080
     if ":" in rest:
         host, port_str = rest.split(":", 1)
         port_str = port_str.strip()
         if not port_str:
-            port = 1080 if protocol.startswith("socks") else 8080
+            port = default_port
         else:
             try:
                 port = int(port_str)
-                if port < 1 or port > 65535:
-                    raise ValueError(f"Port out of range: {port}")  # ruff: ignore[raise-within-try]
             except ValueError:
-                port = 1080 if protocol.startswith("socks") else 8080
+                port = default_port
+            else:
+                if not 1 <= port <= 65535:
+                    port = default_port
     else:
         host = rest
-        port = 1080 if protocol.startswith("socks") else 8080
+        port = default_port
 
     if not host:
         raise ValueError(f"Missing host in proxy URL: {proxy_url}")
@@ -117,8 +121,8 @@ def _setup_global_proxy(proxy: str | None) -> None:
         proxy: Proxy URL (e.g., 'socks5://host:port', 'http://host:port') or None to disable.
     """
     if not proxy:
-        if hasattr(socket, "_original_socket"):
-            socket.socket = socket._original_socket  # type: ignore  # ruff: ignore[private-member-access]
+        if hasattr(socket, _ORIGINAL_SOCKET_ATTR):
+            setattr(socket, _SOCKET_ATTR, getattr(socket, _ORIGINAL_SOCKET_ATTR))
 
         for env_var in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]:
             os.environ.pop(env_var, None)
@@ -129,13 +133,13 @@ def _setup_global_proxy(proxy: str | None) -> None:
         protocol, host, port = _parse_proxy_url(proxy)
 
         if protocol == "socks5":
-            socket._original_socket = socket.socket  # type: ignore  # ruff: ignore[private-member-access]
+            setattr(socket, _ORIGINAL_SOCKET_ATTR, socket.socket)
             socks.set_default_proxy(socks.SOCKS5, host, port)
-            socket.socket = socks.socksocket  # type: ignore
+            setattr(socket, _SOCKET_ATTR, socks.socksocket)
         elif protocol == "socks4":
-            socket._original_socket = socket.socket  # type: ignore  # ruff: ignore[private-member-access]
+            setattr(socket, _ORIGINAL_SOCKET_ATTR, socket.socket)
             socks.set_default_proxy(socks.SOCKS4, host, port)
-            socket.socket = socks.socksocket  # type: ignore
+            setattr(socket, _SOCKET_ATTR, socks.socksocket)
 
         elif protocol in {"http", "https"}:
             proxy_url_http = f"http://{host}:{port}"

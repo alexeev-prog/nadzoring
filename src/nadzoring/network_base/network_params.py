@@ -40,7 +40,7 @@ def public_ip() -> str:
 
     """
     try:
-        return requests.get("https://api.ipify.org/", timeout=10).text
+        return str(requests.get("https://api.ipify.org/", timeout=10).text)
     except Exception:
         logger.exception("Raised exception when try to access https://api.ipify.org/")
         return "127.0.0.1"

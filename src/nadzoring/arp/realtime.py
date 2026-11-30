@@ -4,7 +4,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from scapy.all import ARP, Ether, sniff  # type: ignore
+from scapy.all import ARP, Ether, sniff
 
 from nadzoring.logger import get_logger
 from nadzoring.utils.timeout import TimeoutConfig

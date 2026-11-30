@@ -6,7 +6,7 @@ from platform import system
 from subprocess import PIPE, CalledProcessError, TimeoutExpired, check_output
 from typing import Literal
 
-import whois  # type: ignore
+import whois
 
 from nadzoring.logger import get_logger
 from nadzoring.utils.timeout import OperationTimeoutError

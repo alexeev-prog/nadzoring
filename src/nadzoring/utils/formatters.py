@@ -114,11 +114,11 @@ def colorize_value(value: Any, *, no_color: bool = False) -> str:
     lower: str = value.lower()
 
     if upper in _CRITICAL_TERMS:
-        return click.style(value_str, fg="red", bold=True)
+        return str(click.style(value_str, fg="red", bold=True))
     if upper in _WARNING_TERMS:
-        return click.style(value_str, fg="yellow", bold=True)
+        return str(click.style(value_str, fg="yellow", bold=True))
     if upper in _INFO_TERMS or lower in _POSITIVE_TERMS:
-        return click.style(value_str, fg="green")
+        return str(click.style(value_str, fg="green"))
 
     return value_str
 
@@ -645,7 +645,21 @@ def format_dns_health(health_result: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
-def format_dns_poisoning(  # ruff: ignore[complex-structure]
+def _inconsistency_note(inc: dict[str, Any]) -> str:
+    """Build a short note for one DNS inconsistency row."""
+    itype = inc["type"].replace("_", " ").title()
+    if itype == "Cdn Variation":
+        return f"CDN node variation - same provider: {inc.get('owner', 'Unknown')}"
+    if itype == "Record Mismatch":
+        control_owner = inc.get("control_owner", "Unknown")
+        test_owner = inc.get("test_owner", "Unknown")
+        return f"Control owner: {control_owner} | Test owner: {test_owner}"
+    if itype == "Error Mismatch":
+        return f"Control error: {inc['control_error']} | Test error: {inc['test_error']}"
+    return f"TTL diff: {inc['diff']}s"
+
+
+def format_dns_poisoning(  # noqa: C901 - sectioned report builder
     poisoning_result: dict[str, Any],
 ) -> list[dict[str, Any]]:
     """
@@ -802,15 +816,7 @@ def format_dns_poisoning(  # ruff: ignore[complex-structure]
             country = inc.get("server_country", "??")
             itype = inc["type"].replace("_", " ").title()
             inc_severity = inc["severity"].upper()
-
-            if itype == "Cdn Variation":
-                note: str = f"CDN node variation - same provider: {inc.get('owner', 'Unknown')}"
-            elif itype == "Record Mismatch":
-                note = f"Control owner: {inc.get('control_owner', 'Unknown')} | Test owner: {inc.get('test_owner', 'Unknown')}"  # ruff: ignore[line-too-long]
-            elif itype == "Error Mismatch":
-                note = f"Control error: {inc['control_error']} | Test error: {inc['test_error']}"
-            else:
-                note = f"TTL diff: {inc['diff']}s"
+            note = _inconsistency_note(inc)
 
             formatted.append({
                 "section": f"  -> {server} ({sname}, {country})",
