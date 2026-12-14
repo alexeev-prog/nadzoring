@@ -8,7 +8,8 @@ information extraction, and protocol/cipher suite analysis.
 The module is built on top of Python's ssl and cryptography libraries, providing
 a high-level interface for common SSL/TLS certificate inspection tasks.
 
-Typical usage example:
+Typical usage example::
+
     result = check_ssl_expiry("example.com")
     if result["status"] == "valid":
         print(f"Certificate valid for {result['remaining_days']} more days")
@@ -278,10 +279,10 @@ def _match_wildcard(pattern: str, hostname: str) -> bool:
     """Match a wildcard pattern against a hostname.
 
     Internal helper function to check if a hostname matches a wildcard pattern.
-    Supports only patterns like "*.example.com".
+    Supports only patterns like ``*.example.com``.
 
     Args:
-        pattern: The wildcard pattern (must start with "*.").
+        pattern: The wildcard pattern (must start with ``*.``).
         hostname: The hostname to check.
 
     Returns:

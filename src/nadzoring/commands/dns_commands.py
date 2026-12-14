@@ -9,6 +9,7 @@ import click
 from click import Choice
 from tqdm import tqdm
 
+from nadzoring.config import active_config
 from nadzoring.dns_lookup import (
     RECORD_TYPES,
     benchmark_dns_servers,
@@ -21,7 +22,11 @@ from nadzoring.dns_lookup import (
     trace_dns,
 )
 from nadzoring.dns_lookup.compare import ServerComparisonResult
+from nadzoring.dns_lookup.dnssec import check_dnssec, dnssec_rows
+from nadzoring.dns_lookup.doh import doh_rows, query_doh
+from nadzoring.dns_lookup.email_validation import validate_email_format
 from nadzoring.dns_lookup.health import DetailedCheckResult, HealthCheckResult
+from nadzoring.dns_lookup.idn import convert_idn
 from nadzoring.dns_lookup.monitor import (
     AlertEvent,
     CycleResult,
@@ -36,6 +41,7 @@ from nadzoring.dns_lookup.types import (
     RecordType,
     ReverseDNSResult,
 )
+from nadzoring.dns_lookup.zone import check_zone, zone_rows
 from nadzoring.logger import get_logger
 from nadzoring.network_base.whois_lookup import whois_domain_lookup
 from nadzoring.utils.decorators import common_cli_options
@@ -49,6 +55,15 @@ from nadzoring.utils.formatters import (
 from nadzoring.utils.timeout import TimeoutConfig
 
 logger: Logger = get_logger(__name__)
+
+
+def _nameserver(value: str | None) -> str | None:
+    """Return an explicit nameserver or the configured default."""
+    if value:
+        return value
+    servers = active_config().nameservers
+    return servers[0] if servers else None
+
 
 _QUERYABLE_RECORD_TYPES: list[RecordType] = [t for t in RECORD_TYPES if t != "PTR"]  # type: ignore
 
@@ -377,7 +392,7 @@ def _aggregate_log(
 
 
 @dns_group.command(name="resolve")
-@common_cli_options(include_quiet=True, include_timeout=True)
+@common_cli_options(include_quiet=True, include_timeout=True, include_watch=True)
 @click.argument("domains", nargs=-1, required=True)
 @click.option(
     "--type",
@@ -423,7 +438,7 @@ def resolve_command(
             result: DNSResult = resolve_dns(
                 domain=domain,
                 record_type=rtype,
-                nameserver=nameserver,
+                nameserver=_nameserver(nameserver),
                 include_ttl=show_ttl,
                 timeout_config=timeout_config,
             )
@@ -474,7 +489,7 @@ def reverse_command(
     results: list[dict[str, Any]] = []
 
     for ip in ip_addresses:
-        result: ReverseDNSResult = reverse_dns(ip, nameserver)
+        result: ReverseDNSResult = reverse_dns(ip, _nameserver(nameserver))
         results.append({
             "ip_address": result["ip_address"],
             "hostname": result["hostname"] or "Not found",
@@ -541,7 +556,7 @@ def check_command(
     for domain in domains:
         result: DetailedCheckResult = check_dns(
             domain=domain,
-            nameserver=nameserver,
+            nameserver=_nameserver(nameserver),
             record_types=types_to_check,
             validate_mx=True,
             validate_txt=True,
@@ -590,7 +605,7 @@ def trace_command(
 
     result: dict[str, Any] = trace_dns(
         domain,
-        nameserver,
+        _nameserver(nameserver),
         timeout_config=timeout_config,
     )
     return format_dns_trace(result)
@@ -661,7 +676,7 @@ def health_command(
 
     result: HealthCheckResult = health_check_dns(
         domain,
-        nameserver,
+        _nameserver(nameserver),
         timeout_config=timeout_config,
     )
     return format_dns_health(dict(result))
@@ -806,3 +821,108 @@ def poisoning_command(
     )
 
     return format_dns_poisoning(dict(result))
+
+
+@dns_group.command(name="zone")
+@common_cli_options(include_quiet=True, include_timeout=True)
+@click.argument("domains", nargs=-1, required=True)
+@click.option("--nameserver", "-n", help="Specific nameserver to use.")
+def zone_command(
+    domains: tuple[str, ...],
+    nameserver: str | None,
+    timeout_config: TimeoutConfig,
+) -> list[dict[str, Any]]:
+    """Show SOA, NS, address, MX and TXT records plus parent-zone info."""
+    rows: list[dict[str, Any]] = []
+    for domain in domains:
+        rows.extend(zone_rows(check_zone(domain, nameserver=_nameserver(nameserver), timeout_config=timeout_config)))
+    return rows
+
+
+@dns_group.command(name="dnssec")
+@common_cli_options(include_quiet=True, include_timeout=True)
+@click.argument("domains", nargs=-1, required=True)
+@click.option("--nameserver", "-n", help="Specific nameserver to use.")
+def dnssec_command(
+    domains: tuple[str, ...],
+    nameserver: str | None,
+    timeout_config: TimeoutConfig,
+) -> list[dict[str, Any]]:
+    """Check whether DNSKEY and DS records are published."""
+    rows: list[dict[str, Any]] = []
+    for domain in domains:
+        rows.extend(
+            dnssec_rows(check_dnssec(domain, nameserver=_nameserver(nameserver), timeout_config=timeout_config))
+        )
+    return rows
+
+
+@dns_group.command(name="doh")
+@common_cli_options(include_quiet=True, include_timeout=True)
+@click.argument("domains", nargs=-1, required=True)
+@click.option(
+    "--server",
+    "-s",
+    default=None,
+    help="DoH JSON endpoint URL (default: Cloudflare).",
+)
+@click.option(
+    "--type",
+    "-t",
+    "record_type",
+    default="A",
+    show_default=True,
+    help="DNS record type to query.",
+)
+def doh_command(
+    domains: tuple[str, ...],
+    server: str | None,
+    record_type: str,
+    timeout_config: TimeoutConfig,
+) -> list[dict[str, Any]]:
+    """Resolve names through a DNS-over-HTTPS JSON endpoint."""
+    rows: list[dict[str, Any]] = []
+    for domain in domains:
+        report = query_doh(
+            domain,
+            record_type,
+            server=server,
+            timeout_config=timeout_config,
+        )
+        rows.extend(doh_rows(report))
+    return rows
+
+
+@dns_group.command(name="validate-email-format")
+@common_cli_options(include_quiet=True)
+@click.argument("emails", nargs=-1, required=True)
+def validate_email_format_command(emails: tuple[str, ...]) -> list[dict[str, Any]]:
+    """Validate email address syntax offline (no DNS or SMTP checks)."""
+    return [
+        {
+            "input": report["input"],
+            "valid": "yes" if report["valid"] else "no",
+            "local": report["local"] or "—",
+            "domain": report["domain"] or "—",
+            "ascii_domain": report["ascii_domain"] or "—",
+            "issues": "; ".join(report["issues"]),
+        }
+        for report in (validate_email_format(email) for email in emails)
+    ]
+
+
+@dns_group.command(name="idn")
+@common_cli_options(include_quiet=True)
+@click.argument("names", nargs=-1, required=True)
+def idn_command(names: tuple[str, ...]) -> list[dict[str, Any]]:
+    """Convert domain names between Unicode and Punycode."""
+    return [
+        {
+            "input": report["input"],
+            "unicode": report["unicode"] or "—",
+            "ascii": report["ascii"] or "—",
+            "changed": "yes" if report["changed"] else "no",
+            "error": report["error"] or "",
+        }
+        for report in (convert_idn(name) for name in names)
+    ]

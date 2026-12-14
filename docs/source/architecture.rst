@@ -21,7 +21,13 @@ Package Layout
    │   ├── dns_commands.py       #   dns group
    │   ├── network_commands.py   #   network-base group
    │   ├── security_commands.py  #   security group
-   │   └── arp_commands.py       #   arp group
+   │   ├── arp_commands.py       #   arp group
+   │   ├── block_commands.py     #   block / rkn group
+   │   ├── monitor_commands.py   #   monitor group
+   │   ├── http_commands.py      #   http group
+   │   ├── trace_commands.py     #   trace group
+   │   ├── asn_commands.py       #   asn group
+   │   └── isitup_commands.py    #   isitup / is-down
    │
    ├── dns_lookup/               # Domain layer — DNS
    │
@@ -31,6 +37,10 @@ Package Layout
    │
    ├── arp/                      # Domain layer — ARP security
    │
+   ├── monitoring/               # Domain layer — probe loops and suites
+   │
+   ├── config.py                 # User configuration (nadzoring.toml)
+   ├── history.py                # JSONL observations, summaries and trends
    ├── plugins/                  # Connector framework (non-CLI integrations)
    │
    └── utils/                    # Cross-cutting utilities
@@ -49,7 +59,9 @@ Layer Responsibilities
     Must not contain business logic.  Calls domain-layer functions and
     passes results to formatters.
 
-**Domain layer** (``dns_lookup/``, ``network_base/``, ``security/``, ``arp/``)
+**Domain layer**
+    ``dns_lookup/``, ``network_base/``, ``security/``, ``arp/``,
+    ``monitoring/``, ``config.py``, ``history.py``.
     Contains all business logic.  Modules are scoped to a single concern
     (SRP).  Functions return typed dicts or dataclasses; they never print
     or call Click.

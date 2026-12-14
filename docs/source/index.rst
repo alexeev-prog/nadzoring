@@ -30,7 +30,14 @@ Key Features
   SPF/DKIM/DMARC validation, subdomain discovery, continuous certificate monitoring
 - **ARP Security** — cache inspection, spoofing detection, real-time monitoring
 - **Timeout Configuration** — per-operation lifetime, connect, and read timeouts
-- **Multiple Output Formats** — ``table``, ``json``, ``csv``, ``html``, ``html_table``, ``yaml``.
+- **Unified Monitoring** — HTTP, TCP and certificate loops with JSONL logs,
+  history and webhook alerts
+- **Observation History** — append-only JSONL store with summaries and trends
+- **Configuration File** — optional ``nadzoring.toml`` with CLI, timeout, DNS
+  and monitoring defaults
+- **Watch Mode** — repeated runs with per-row change annotations
+- **Multiple Output Formats** — ``table``, ``json``, ``csv``, ``html``,
+  ``html_table``, ``yaml``, ``markdown``.
 - **Cross-Platform** — Linux, Windows, macOS
 
 ----
@@ -55,6 +62,13 @@ Key Features
    commands/network
    commands/security
    commands/block
+   commands/monitor
+   commands/history
+   commands/http
+   commands/trace
+   commands/asn
+   commands/isitup
+   commands/config
 
 .. toctree::
    :maxdepth: 2
@@ -92,19 +106,39 @@ Command Groups at a Glance
    * - ``dns``
      - ``resolve``, ``reverse``, ``check``, ``trace``, ``compare``,
        ``health``, ``benchmark``, ``poisoning``, ``monitor``,
-       ``monitor-report``
+       ``monitor-report``, ``zone``, ``dnssec``, ``doh``,
+       ``validate-email-format``, ``idn``, ``whois``
    * - ``network-base``
      - ``ping``, ``http-ping``, ``host-to-ip``, ``geolocation``,
-       ``params``, ``port-scan``, ``port-service``, ``whois``,
-       ``domain-info``, ``connections``, ``traceroute``, ``route``
+       ``params``, ``interface``, ``port-scan``, ``port-service``,
+       ``whois``, ``domain-info``, ``connections``, ``traceroute``,
+       ``route``, ``bandwidth-test``, ``latency-trend``, ``dns-leak-test``
    * - ``security``
      - ``check-ssl``, ``check-headers``, ``check-email``,
-       ``subdomains``, ``watch-ssl``
+       ``subdomains``, ``watch-ssl``, ``check-caa``, ``check-hsts``,
+       ``ct-log``, ``check-open-ports``, ``check-dane``,
+       ``password-strength``
    * - ``arp``
-     - ``cache``, ``detect-spoofing``, ``monitor-spoofing``
+     - ``cache``, ``detect-spoofing``, ``monitor-spoofing``, ``scan``
    * - ``block`` / ``rkn``
      - ``check``, ``dns``, ``tcp``, ``tls``, ``http``, ``quic``,
-       ``protocols``, ``provider``, ``registry``, ``methods``
+       ``protocols``, ``provider``, ``registry``, ``methods``,
+       ``status``, ``report``
+   * - ``monitor``
+     - ``http``, ``tcp``, ``cert``, ``run``, ``report``,
+       ``alert-webhook``
+   * - ``http``
+     - ``status``, ``headers``, ``methods``, ``sitemap``
+   * - ``trace``
+     - ``site``
+   * - ``asn``
+     - ``ip``, ``route-announce``
+   * - ``isitup``
+     - ``is-down`` (also top-level ``is-down``)
+   * - ``history``
+     - ``show``, ``summary``, ``trend``, ``path``
+   * - ``config``
+     - ``show``, ``path``, ``init``
 
 ----
 
@@ -155,6 +189,26 @@ Quick Examples
 
    # Custom timeouts for slow networks
    nadzoring dns resolve --connect-timeout 10 --read-timeout 20 example.com
+
+   # Zone, DNSSEC and DNS-over-HTTPS
+   nadzoring dns zone example.com
+   nadzoring dns dnssec example.com
+   nadzoring dns doh example.com --server https://cloudflare-dns.com/dns-query
+
+   # Security extensions
+   nadzoring security check-caa example.com
+   nadzoring security check-hsts https://example.com
+   nadzoring security ct-log example.com
+
+   # Unified monitoring with history and webhook alerts
+   nadzoring monitor http https://example.com --cycles 5 --log-file monitor.jsonl
+   nadzoring monitor report monitor.jsonl
+   nadzoring history summary --hours 24
+
+   # End-to-end trace and provider context
+   nadzoring trace site example.com
+   nadzoring asn ip 8.8.8.8
+   nadzoring network-base dns-leak-test
 
 ----
 

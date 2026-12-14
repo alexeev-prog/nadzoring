@@ -199,3 +199,14 @@ Custom callback (non-blocking integration)
        timeout=0,       # no timeout
        packet_callback=on_packet,
    )
+
+----
+
+arp scan
+--------
+
+Discover live hosts in a local IPv4 subnet with ARP requests.  Raw sockets are
+required; without privileges the command returns an explanatory error row.
+Optionally merge hosts already present in the ARP cache::
+
+   nadzoring arp scan 192.168.1.0/24 --include-cache

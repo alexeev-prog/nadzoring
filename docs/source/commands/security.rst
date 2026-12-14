@@ -677,3 +677,51 @@ Python API
            entry["remaining_days"],
            entry["checked_at"],
        )
+
+----
+
+security check-caa
+------------------
+
+Validate CAA records and list allowed issuers::
+
+   nadzoring security check-caa example.com
+
+security check-hsts
+-------------------
+
+Inspect ``Strict-Transport-Security``, parse ``max-age``, ``includeSubDomains``
+and ``preload``, and check whether plain HTTP redirects to HTTPS::
+
+   nadzoring security check-hsts https://example.com
+
+security ct-log
+---------------
+
+List certificates for a domain from the public ``crt.sh`` Certificate
+Transparency mirror::
+
+   nadzoring security ct-log example.com --limit 20
+
+security check-open-ports
+-------------------------
+
+Scan common (or explicit) TCP ports and identify services::
+
+   nadzoring security check-open-ports example.com --ports 22,80,443
+
+security check-dane
+-------------------
+
+Check TLSA records for SMTP, submission, IMAPS, POP3S and HTTPS endpoints::
+
+   nadzoring security check-dane example.com
+
+security password-strength
+--------------------------
+
+Assess password strength offline.  The secret is never logged or transmitted.
+Hash inputs are recognised and reported as hashes, never cracked::
+
+   nadzoring security password-strength 'correct horse battery staple'
+   printf '%s' 'secret' | nadzoring security password-strength --stdin

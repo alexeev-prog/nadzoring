@@ -1,4 +1,28 @@
 # Changelog
+## [0.6.0](https://github.com/alexeev-prog/nadzoring/releases/tag/v0.6.0) - 2026-12-14
+
+### Features
+
+- Add optional `nadzoring.toml` configuration with XDG/`NADZORING_CONFIG`
+  resolution, `config show/path/init` commands, proxy precedence and timeout
+  defaults.
+- Apply proxy configuration to every command and honour `NADZORING_PROXY`.
+- Add JSONL observation history, `history show/summary/trend/path` and
+  `--watch` mode with change annotations.
+- Add unified `monitor` group (HTTP, TCP, certificate, suite files, generic
+  report and webhook alerts).
+- Add DNS commands `zone`, `dnssec`, `doh`, `validate-email-format`, `idn`.
+- Add security commands `check-caa`, `check-hsts`, `ct-log`,
+  `check-open-ports`, `check-dane` and offline `password-strength`.
+- Add network commands `bandwidth-test`, `latency-trend`, `interface`,
+  `dns-leak-test` and MTR-style `traceroute --continuous`.
+- Add `arp scan`, `block status` (exit codes) and `block report`.
+- Add `http` (`status`, `headers`, `methods`, `sitemap`), `trace site`,
+  `asn` (`ip`, `route-announce`) and `isitup is-down` / top-level `is-down`.
+- Add `markdown` output format and Sphinx API documentation for new modules.
+- Make package version single-sourced from `src/nadzoring/__init__.py` with
+  `scripts/bump_version.py` and the `bump` nox session.
+
 ## [0.5.0](https://github.com/alexeev-prog/nadzoring/releases/tag/v0.5.0) - 2026-10-28
 
 ### Dependencies

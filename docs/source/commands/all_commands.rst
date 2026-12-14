@@ -1633,3 +1633,27 @@ All library exceptions inherit from ``nadzoring.utils.errors.NadzoringError`` an
 .. code-block:: python
 
    from nadzoring.utils.errors import NadzoringError, DNSError, NetworkError, ARPError
+
+----
+
+Additional Command Reference Pages
+----------------------------------
+
+The following groups have dedicated reference pages:
+
+- :doc:`monitor` — unified HTTP/TCP/certificate monitoring, suites, reports and webhooks
+- :doc:`history` — stored observations, summaries and trends
+- :doc:`http` — status, headers, methods and sitemap inspection
+- :doc:`trace` — combined DNS, path and blocking-layer trace
+- :doc:`asn` — ASN and prefix lookups
+- :doc:`isitup` — website availability and local uptime
+- :doc:`config` — ``nadzoring.toml`` reference and precedence rules
+
+New commands in existing groups are documented on their group pages:
+``dns zone``, ``dns dnssec``, ``dns doh``, ``dns validate-email-format``,
+``dns idn``, ``security check-caa``, ``security check-hsts``,
+``security ct-log``, ``security check-open-ports``, ``security check-dane``,
+``security password-strength``, ``network-base bandwidth-test``,
+``network-base latency-trend``, ``network-base interface``,
+``network-base dns-leak-test``, ``network-base traceroute --continuous``,
+``arp scan``, ``block status`` and ``block report``.

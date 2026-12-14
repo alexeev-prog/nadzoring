@@ -4,7 +4,7 @@
   <p align="center">
     <img src="https://raw.githubusercontent.com/alexeev-prog/nadzoring/refs/heads/main/docs/nadzoring-long-preview.png">
     <p>An open source tool and python library for detecting website blocks, downdetecting and network analysis</p>
-    <a href="https://alexeev-prog.github.io/nadzoring/v0.5.0"><strong>Explore the docs »</strong></a>
+    <a href="https://alexeev-prog.github.io/nadzoring/v0.6.0"><strong>Explore the docs »</strong></a>
   </p>
   <p align="center">
     <a href="#-getting-started">Getting Started</a>
@@ -191,8 +191,9 @@ nadzoring arp detect-spoofing
 ## Basic Usage
 
 Nadzoring uses a hierarchical command structure: `nadzoring <group> <command> [OPTIONS]`.
-The main groups are `dns`, `network-base`, `security`, `arp`, and `block`
-(also available as `rkn`).
+The main groups are `dns`, `network-base`, `security`, `arp`, `block`
+(also available as `rkn`), `monitor`, `history`, `http`, `trace`, `asn`,
+`isitup`, `config`, and `completion`.
 
 ### Global Options
 
@@ -203,17 +204,130 @@ These options work with every command:
 | `--verbose` | | Enable debug output with execution timing | `False` |
 | `--quiet` | | Suppress non-error output | `False` |
 | `--no-color` | | Disable colored output | `False` |
-| `--output` | `-o` | Output format: `table`, `json`, `csv`, `html`, `html_table`, `yaml` | `table` |
+| `--output` | `-o` | Output format: `table`, `json`, `csv`, `html`, `html_table`, `yaml`, `markdown` | `table` |
 | `--save` | | Save results to file | None |
 | `--timeout` | | Lifetime timeout for the entire operation (seconds) | `30.0` |
 | `--connect-timeout` | | Connection timeout (seconds). Falls back to `--timeout` | `5.0` |
 | `--read-timeout` | | Read timeout (seconds). Falls back to `--timeout` | `10.0` |
-| `--proxy` | | SOCKS5 proxy URL (e.g., `socks5://127.0.0.1:1080`). All HTTP/HTTPS traffic uses this proxy. | None |
+| `--proxy` | | Proxy URL (e.g., `socks5://127.0.0.1:1080`). Also accepted on the root command and in `nadzoring.toml`. | None |
 
 **Timeout resolution order:**
 1. Explicit `--connect-timeout` / `--read-timeout`
 2. Generic `--timeout` (applies to both phases when phase-specific not set)
 3. Module-level defaults (shown above)
+
+### Configuration File and Proxy
+
+Defaults can be stored in an optional `nadzoring.toml`:
+
+```bash
+nadzoring config init            # write a commented template
+nadzoring config path            # show the resolved path
+nadzoring --config ./nadzoring.toml config show -o json
+```
+
+The path resolves from `--config`, then `NADZORING_CONFIG`, then
+`$XDG_CONFIG_HOME/nadzoring/nadzoring.toml` (or
+`~/.config/nadzoring/nadzoring.toml`). The file supports `[cli]`
+(`output`, `no_color`, `proxy`), `[timeouts]` (`timeout`, `connect`, `read`),
+`[dns]` (`nameservers`) and `[monitor]` (`interval`, `webhook_url`,
+`history_file`). Missing or malformed files fall back to built-in defaults.
+
+`--proxy` works on every command and can also come from `NADZORING_PROXY` or
+`[cli].proxy`; explicit flags override the file. HTTP/HTTPS proxies are wired
+through environment variables and `urllib`, SOCKS proxies through `PySocks`
+for sockets and `requests`.
+
+### Observation History, Trends and Watch Mode
+
+Monitoring, latency sampling and availability checks append JSON Lines records
+to `$XDG_STATE_HOME/nadzoring/history.jsonl`. Inspect them with:
+
+```bash
+nadzoring history path
+nadzoring history show --hours 24 --kind http
+nadzoring history summary --hours 24
+nadzoring history trend --metric latency
+```
+
+Commands that support `--watch` (`dns resolve`, `network-base ping`,
+`network-base http-ping`, `http status`, `isitup is-down`) repeat the check and
+annotate every row with `cycle` and `change` (`new`, `same`, `changed`):
+
+```bash
+nadzoring network-base ping example.com --watch --interval 10 --cycles 5
+```
+
+### Unified Monitoring
+
+```bash
+nadzoring monitor http https://example.com --interval 30 --cycles 10 \
+    --max-latency 500 --log-file monitor.jsonl --webhook https://hooks.example/alert
+nadzoring monitor tcp example.com:443 --log-file monitor.jsonl
+nadzoring monitor cert example.com --days-before 14
+nadzoring monitor run monitor.yaml --cycles 3
+nadzoring monitor report monitor.jsonl --hours 24
+nadzoring monitor alert-webhook https://hooks.example/alert --message test
+```
+
+A suite file is YAML or TOML:
+
+```yaml
+interval: 60
+cycles: 0
+log_file: monitor.jsonl
+targets:
+  - kind: http
+    target: https://example.com
+    expected_status: 200
+  - kind: tcp
+    target: example.com:443
+  - kind: cert
+    target: example.com
+    days_before: 14
+```
+
+### Extended DNS, Security, Network and HTTP Tools
+
+```bash
+# DNS
+nadzoring dns zone example.com
+nadzoring dns dnssec example.com
+nadzoring dns doh example.com --server https://cloudflare-dns.com/dns-query
+nadzoring dns validate-email-format user@example.com
+nadzoring dns idn пример.рф
+
+# Security
+nadzoring security check-caa example.com
+nadzoring security check-hsts https://example.com
+nadzoring security ct-log example.com --limit 20
+nadzoring security check-open-ports example.com --ports 22,80,443
+nadzoring security check-dane example.com
+nadzoring security password-strength --stdin
+
+# Network and ARP
+nadzoring network-base bandwidth-test https://example.com
+nadzoring network-base latency-trend example.com --cycles 5
+nadzoring network-base interface
+nadzoring network-base dns-leak-test
+nadzoring network-base traceroute example.com --continuous --cycles 5
+nadzoring arp scan 192.168.1.0/24 --include-cache
+
+# HTTP, trace, ASN and availability
+nadzoring http status example.com
+nadzoring http headers example.com --security
+nadzoring http methods example.com
+nadzoring http sitemap example.com --max-urls 50
+nadzoring trace site example.com
+nadzoring asn ip 8.8.8.8
+nadzoring asn route-announce 8.8.8.0/24
+nadzoring isitup is-down example.com
+```
+
+`block status` returns one verdict row and a script-friendly exit code
+(0 not blocked, 1 suspicious/listed, 2 blocked, 3 inconclusive, 4 error).
+`block report` emits the full layer report and can be saved as Markdown or
+HTML (`-o markdown --save report.md`).
 
 ### Installation Diagnostics and Updates
 
@@ -379,7 +493,8 @@ After installation, type `nadzoring ` followed by **TAB** to see available comma
 
 ```bash
 nadzoring [TAB]
-# Should show: arp  block  completion  dns  network-base  rkn  security
+# Should show: arp  asn  block  completion  config  core  dns  history  http
+#              is-down  isitup  monitor  network-base  rkn  security  trace
 ```
 
 Type a command followed by space and **TAB** to see options:
@@ -461,7 +576,7 @@ For complete command reference, Python API documentation, and advanced examples,
 | Version | Link | Status |
 |---------|------|--------|
 | **main** | [Latest (development)](https://alexeev-prog.github.io/nadzoring/main) | 🟡 Development |
-| **v0.5.0** | [Release](https://alexeev-prog.github.io/nadzoring/v0.5.0) | 🟢 Stable |
+| **v0.5.0** | [Release](https://alexeev-prog.github.io/nadzoring/v0.6.0) | 🟢 Stable |
 | v0.4.0 | [Legacy](https://alexeev-prog.github.io/nadzoring/v0.2.2) | ⚪ Legacy |
 | v0.3.0 | [Legacy](https://alexeev-prog.github.io/nadzoring/v0.2.2) | ⚪ Legacy |
 | v0.2.2 | [Legacy](https://alexeev-prog.github.io/nadzoring/v0.2.2) | ⚪ Legacy |
@@ -493,6 +608,23 @@ For AI assistants and language models:
 
 - [`llms.txt`](llms.txt) — concise project overview and links to essential documentation.
 - [`llms-full.txt`](llms-full.txt) — consolidated project documentation for larger context windows.
+
+---
+
+## Version management
+
+The package version has a single source of truth:
+`src/nadzoring/__init__.py` (`__version__`). Hatch reads it for the build and
+Sphinx imports it for the documentation, so a release only needs one edit:
+
+```bash
+python scripts/bump_version.py minor
+python scripts/bump_version.py 0.6.1 --dry-run
+nox -s bump -- patch
+```
+
+The distribution version, `nadzoring core version`, and the Sphinx version
+therefore stay in sync automatically.
 
 ---
 

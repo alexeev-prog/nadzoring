@@ -1,6 +1,6 @@
 [project]
 name = "nadzoring"
-version = "0.5.0"
+dynamic = ["version"]
 description = "Add your description here"
 readme = "README.md"
 authors = [{ name = "Alexeev Bronislav", email = "alexeev.dev@mail.ru" }]
@@ -37,6 +37,9 @@ nadzoring = "nadzoring.__main__:main"
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.version]
+path = "src/nadzoring/__init__.py"
+
 [dependency-groups]
 dev = [
     "prompt-toolkit>=3.0.52,<4",
@@ -69,6 +72,7 @@ dev = [
 
 [tool.mypy]
 python_version = "3.12"
+strict = true
 
 [[tool.mypy.overrides]]
 module = [

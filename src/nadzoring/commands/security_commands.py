@@ -1,5 +1,6 @@
 """Security-related CLI commands."""
 
+import sys
 from datetime import UTC, datetime
 from logging import Logger
 from typing import Any, Never
@@ -8,12 +9,18 @@ import click
 from tqdm import tqdm
 
 from nadzoring.logger import get_logger
+from nadzoring.security.caa import caa_rows, check_caa
 from nadzoring.security.check_website_ssl_cert import (
     check_ssl_certificate_safe,
     check_ssl_expiry_with_fallback,
 )
+from nadzoring.security.ct_log import ct_log_certificates, ct_log_rows
+from nadzoring.security.dane import check_dane, dane_rows
 from nadzoring.security.email_security import check_email_security
+from nadzoring.security.hsts import check_hsts, hsts_rows
 from nadzoring.security.http_headers import check_http_security_headers
+from nadzoring.security.open_ports import check_open_ports
+from nadzoring.security.password_strength import analyze_secret, password_rows
 from nadzoring.security.ssl_monitor import SSLMonitor
 from nadzoring.security.subdomain_scan import scan_subdomains
 from nadzoring.utils.decorators import common_cli_options
@@ -303,3 +310,116 @@ def watch_ssl_command(
         results = monitor.history()
 
     return results
+
+
+@security_group.command(name="check-caa")
+@common_cli_options(include_quiet=True, include_timeout=True)
+@click.argument("domains", nargs=-1, required=True)
+def check_caa_command(
+    domains: tuple[str, ...],
+    timeout_config: TimeoutConfig,
+) -> list[dict[str, Any]]:
+    """Validate CAA records for one or more domains."""
+    rows: list[dict[str, Any]] = []
+    for domain in domains:
+        rows.extend(caa_rows(check_caa(domain, timeout_config=timeout_config)))
+    return rows
+
+
+@security_group.command(name="check-hsts")
+@common_cli_options(include_quiet=True, include_timeout=True)
+@click.argument("urls", nargs=-1, required=True)
+@click.option("--no-verify", is_flag=True, help="Disable TLS verification.")
+def check_hsts_command(
+    urls: tuple[str, ...],
+    timeout_config: TimeoutConfig,
+    *,
+    no_verify: bool,
+) -> list[dict[str, Any]]:
+    """Check Strict-Transport-Security and HSTS preload readiness."""
+    rows: list[dict[str, Any]] = []
+    for url in urls:
+        report = check_hsts(url, timeout_config=timeout_config, verify_ssl=not no_verify)
+        rows.extend({"url": report["url"], **row} for row in hsts_rows(report))
+    return rows
+
+
+@security_group.command(name="ct-log")
+@common_cli_options(include_quiet=True, include_timeout=True)
+@click.argument("domains", nargs=-1, required=True)
+@click.option("--limit", "-l", type=int, default=50, show_default=True, help="Maximum certificates per domain.")
+def ct_log_command(
+    domains: tuple[str, ...],
+    limit: int,
+    timeout_config: TimeoutConfig,
+) -> list[dict[str, Any]]:
+    """List certificates issued for a domain in Certificate Transparency logs."""
+    rows: list[dict[str, Any]] = []
+    for domain in domains:
+        report = ct_log_certificates(domain, limit=limit, timeout_config=timeout_config)
+        rows.extend(ct_log_rows(report))
+    return rows
+
+
+@security_group.command(name="check-open-ports")
+@common_cli_options(include_quiet=True, include_timeout=True)
+@click.argument("hosts", nargs=-1, required=True)
+@click.option("--ports", default=None, help="Comma-separated port list (default: common ports).")
+@click.option("--workers", type=int, default=50, show_default=True, help="Concurrent scan workers.")
+@click.option("--no-banner", is_flag=True, help="Skip banner detection on open ports.")
+def check_open_ports_command(
+    hosts: tuple[str, ...],
+    ports: str | None,
+    workers: int,
+    timeout_config: TimeoutConfig,
+    *,
+    no_banner: bool,
+) -> list[dict[str, Any]]:
+    """Find open ports and identify the services behind them."""
+    selected: list[int] | None = None
+    if ports:
+        try:
+            selected = [int(part.strip()) for part in ports.split(",") if part.strip()]
+        except ValueError as exc:
+            raise click.BadParameter("Ports must be comma-separated integers") from exc
+    rows: list[dict[str, Any]] = []
+    for host in hosts:
+        rows.extend(
+            check_open_ports(
+                host,
+                ports=selected,
+                timeout_config=timeout_config,
+                max_workers=workers,
+                grab_banner=not no_banner,
+            )
+        )
+    if not rows:
+        return [{"target": ", ".join(hosts), "ip": "—", "port": "—", "service": "no open ports"}]
+    return rows
+
+
+@security_group.command(name="check-dane")
+@common_cli_options(include_quiet=True, include_timeout=True)
+@click.argument("domains", nargs=-1, required=True)
+def check_dane_command(
+    domains: tuple[str, ...],
+    timeout_config: TimeoutConfig,
+) -> list[dict[str, Any]]:
+    """Check TLSA records used by DANE for common service ports."""
+    rows: list[dict[str, Any]] = []
+    for domain in domains:
+        rows.extend(dane_rows(check_dane(domain, timeout_config=timeout_config)))
+    return rows
+
+
+@security_group.command(name="password-strength")
+@common_cli_options(include_quiet=True)
+@click.argument("secret", required=False)
+@click.option("--stdin", "read_stdin", is_flag=True, help="Read the secret from standard input.")
+def password_strength_command(secret: str | None, *, read_stdin: bool) -> list[dict[str, Any]]:
+    """Assess password strength offline; hashes are recognised, never cracked."""
+    if read_stdin or secret is None:
+        secret = sys.stdin.read().strip()
+    if not secret:
+        raise click.UsageError("Provide a password argument or use --stdin")
+    return password_rows(analyze_secret(secret))
