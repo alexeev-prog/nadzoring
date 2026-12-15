@@ -14,6 +14,7 @@ from nadzoring.commands.monitor_commands import monitor_group
 from nadzoring.commands.network_commands import network_group
 from nadzoring.commands.security_commands import security_group
 from nadzoring.commands.trace_commands import trace_group
+from nadzoring.commands.web_commands import web_group
 
 __all__: list[str] = [
     "arp_group",
@@ -31,4 +32,5 @@ __all__: list[str] = [
     "network_group",
     "security_group",
     "trace_group",
+    "web_group",
 ]

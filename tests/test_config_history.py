@@ -327,3 +327,24 @@ def test_history_commands_path_and_filters(tmp_path):
     assert row[0]["path"].endswith("history.jsonl")
     path = tmp_path / "history.jsonl"
     assert history_commands.show_history.callback(file=str(path), hours=None, kind=None, target=None, limit=5) == []
+
+
+def test_load_config_metrics_token_env_and_file(tmp_path, monkeypatch):
+    """Environment token and token-file settings override TOML safely."""
+    path = tmp_path / "nadzoring.toml"
+    path.write_text('[web]\nmetrics_token = "config-token"\n', encoding="utf-8")
+    monkeypatch.delenv(config.METRICS_TOKEN_ENV_VAR, raising=False)
+    monkeypatch.delenv(config.METRICS_TOKEN_FILE_ENV_VAR, raising=False)
+    assert config.load_config(path).web_metrics_token == "config-token"
+
+    monkeypatch.setenv(config.METRICS_TOKEN_ENV_VAR, "env-token")
+    assert config.load_config(path).web_metrics_token == "env-token"
+
+    monkeypatch.delenv(config.METRICS_TOKEN_ENV_VAR)
+    token_file = tmp_path / "token"
+    token_file.write_text(" file-token\n", encoding="utf-8")
+    monkeypatch.setenv(config.METRICS_TOKEN_FILE_ENV_VAR, str(token_file))
+    assert config.load_config(path).web_metrics_token == "file-token"
+
+    monkeypatch.setenv(config.METRICS_TOKEN_FILE_ENV_VAR, str(tmp_path / "missing-token"))
+    assert config.load_config(path).web_metrics_token == "config-token"

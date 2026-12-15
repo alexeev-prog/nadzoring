@@ -76,6 +76,7 @@ Built from the ground up with AI-friendliness in mind, Nadzoring is fully type-a
     - [Global Options](#global-options)
     - [Installation Diagnostics and Updates](#installation-diagnostics-and-updates)
     - [RKN Blocking Diagnostics](#rkn-blocking-diagnostics)
+    - [Web Dashboard](#web-dashboard)
     - [Interactive Shell](#interactive-shell)
     - [Shell Completions](#shell-completions)
       - [Bash](#bash)
@@ -193,7 +194,7 @@ nadzoring arp detect-spoofing
 Nadzoring uses a hierarchical command structure: `nadzoring <group> <command> [OPTIONS]`.
 The main groups are `dns`, `network-base`, `security`, `arp`, `block`
 (also available as `rkn`), `monitor`, `history`, `http`, `trace`, `asn`,
-`isitup`, `config`, and `completion`.
+`isitup`, `config`, `web`, and `completion`.
 
 ### Global Options
 
@@ -230,8 +231,10 @@ The path resolves from `--config`, then `NADZORING_CONFIG`, then
 `$XDG_CONFIG_HOME/nadzoring/nadzoring.toml` (or
 `~/.config/nadzoring/nadzoring.toml`). The file supports `[cli]`
 (`output`, `no_color`, `proxy`), `[timeouts]` (`timeout`, `connect`, `read`),
-`[dns]` (`nameservers`) and `[monitor]` (`interval`, `webhook_url`,
-`history_file`). Missing or malformed files fall back to built-in defaults.
+`[dns]` (`nameservers`), `[monitor]` (`interval`, `webhook_url`,
+`history_file`) and `[web]` (`host`, `port`, `auth_file`, `reports_dir`,
+`log_file`, `session_hours`, `cookie_secure`). Missing or malformed files fall
+back to built-in defaults.
 
 `--proxy` works on every command and can also come from `NADZORING_PROXY` or
 `[cli].proxy`; explicit flags override the file. HTTP/HTTPS proxies are wired
@@ -387,6 +390,98 @@ suspicious rather than proof, and a registry hit is marked as non-official:
 the mirror is community-maintained, and a listing does not prove that the
 current ISP enforces it.  See the [block command reference](docs/source/commands/block.rst)
 for the full detection model, reason tokens and limitations.
+
+### Web Dashboard
+
+Run every CLI command from a local, optionally password-protected browser UI:
+
+```bash
+# Optional: create a password + TOTP credential store
+nadzoring web auth setup
+nadzoring web auth status
+
+# Start locally (neutral dark theme by default; light theme available)
+nadzoring web serve                          # http://127.0.0.1:8765
+nadzoring web serve --port 9000 --open
+nadzoring web serve --cookie-secure          # behind an HTTPS reverse proxy
+```
+
+The dashboard builds typed forms from the CLI catalog, so every command and
+option is available without hard-coded frontend forms. Arguments are rendered
+as switches, selects/checkbox pills, bounded number inputs with sliders,
+monospace path inputs, revealable secrets and repeatable rows; values are
+validated client-side and again on the server. Results include table filtering,
+JSON view, raw stdout/stderr, copy/download and one-click report generation.
+
+- **Network monitoring tab** — quick action chips, grouped menu for continuous
+  probes (`monitor http/tcp/cert/run/report`, `monitor alert-webhook`,
+  `dns monitor`, `security watch-ssl`, `arp monitor-spoofing`, latency/leak/
+  availability), network diagnostics (`network-base ping`, `http-ping`,
+  `traceroute`, `route`, `connections`, `interface`, `port-scan`,
+  `bandwidth-test`, `domain-info`, etc.) and DNS/HTTP/TLS checks. Monitorable
+  probes can be added to **scheduled monitoring charts** (for example loop
+  `network-base http-ping`): the server runs them on an interval and records
+  latency observations for live SVG charts. Charts can be dragged or moved,
+  edited, run immediately, grouped, saved as a layout and reset; live refresh
+  is configurable in Settings. Web runs force JSON output, clamp loops to one
+  cycle and bound timeouts. `nadzoring monitor` without a subcommand prints the
+  CLI menu.
+- **Pipelines** — persistent sequential chains with typed step editing, labels,
+  retries (0–5), per-step and pipeline timeouts, cloning and
+  `{{steps.0.data.0.field}}` template chaining.
+- **Results export & integrations** — convert any command/pipeline result to
+  **Prometheus** exposition metrics, a **Grafana** dashboard JSON, JSON, CSV,
+  Markdown or YAML directly from the result toolbar (and in bulk via
+  `/api/export`).
+- **Reports** — generate `html`, `html_table`, `json`, `csv` or `markdown`
+  reports from every command supporting formatted output/`--save`; preview,
+  download and delete them from the Reports view.
+- **History, logs and charts** — observation history with filters, summary,
+  trend and SVG charts; persistent activity/audit log (runs, pipelines,
+  reports, logins/logouts, errors) with redacted secrets, level/event filters
+  and size-based rotation.
+- **Dashboard settings** — a Settings tab persisted to
+  `$XDG_STATE_HOME/nadzoring/preferences.json`: theme, compact density, charts
+  visibility, default start view, dashboard auto-refresh (5–300 s), result table
+  rows, default command timeout, default export format, monitoring chart history
+  window and live chart refresh interval, with live preview, unsaved-change
+  indicator, inline validation and reset to defaults. Chart widgets/layout are
+  stored in `monitoring_widgets.json`.
+- **Search and help** — command picker/group filtering, result/history filters,
+  searchable command reference and a global palette (`Ctrl/⌘ + K`); interactive
+  help panel and parameter tables; `?` opens help and `Ctrl/⌘ + Enter` runs the
+  active form.
+- **Responsive UI** — off-canvas burger navigation below 1024 px with close
+  button, backdrop/Escape/body-scroll handling, bottom-sheet dialogs and
+  single-column forms on phones, neutral dark theme by default plus light
+  theme.
+
+Installation settings can be placed in `[web]` of `nadzoring.toml` (`host`,
+`port`, `auth_file`, `reports_dir`, `log_file`, `session_hours`,
+`cookie_secure`) and overridden by `web serve` flags. State files use XDG
+directories (`pipelines.json`, `monitoring_widgets.json`, `preferences.json`,
+`reports/`, `web-events.jsonl`, `history.jsonl`, `web_auth.json`).
+
+**Security.** The server binds loopback by default. Remote binds require
+`--allow-remote` and a configured authentication store; `--insecure-remote` is
+an explicit unsafe override. Authentication uses scrypt password hashes plus
+RFC 6238 TOTP, `HttpOnly`/`SameSite=Strict`/optional `Secure` session cookies,
+per-IP login rate limiting, CSRF tokens for state-changing requests, strict JSON
+content-type and same-origin Origin/Fetch Metadata checks, bounded query and
+credential inputs, and fail-closed handling of corrupt/missing credential files.
+Responses carry CSP, anti-framing, nosniff, CORP, robots and
+referrer/permissions headers without leaking runtime versions; state files are
+written atomically (preferences and chart widgets owner-only `0600`); scheduled
+chart commands are restricted to monitorable network probes; commands run in
+isolated subprocesses without a shell with typed validation, bounded output and
+timeout process-group cleanup. Run the
+dashboard as an unprivileged user and terminate TLS with Caddy/nginx in front of
+loopback. Metrics are exposed on `/metrics` with optional bearer-token
+protection (`NADZORING_METRICS_TOKEN` or `NADZORING_METRICS_TOKEN_FILE`). See
+the [web dashboard guide](docs/source/web_dashboard.rst), the
+[deployment guide](docs/source/deployment.rst) and the ready-to-use
+[`deploy/`](deploy/) Docker, Compose, Nginx, Prometheus, Grafana, Kubernetes and
+systemd manifests for the full feature, API and hardening documentation.
 
 ### Interactive Shell
 

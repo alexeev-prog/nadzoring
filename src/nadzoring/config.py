@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import os
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from logging import Logger
 from pathlib import Path
 from typing import Any, cast
@@ -30,6 +30,8 @@ logger: Logger = get_logger(__name__)
 
 CONFIG_ENV_VAR: str = "NADZORING_CONFIG"
 PROXY_ENV_VAR: str = "NADZORING_PROXY"
+METRICS_TOKEN_ENV_VAR: str = "NADZORING_METRICS_TOKEN"
+METRICS_TOKEN_FILE_ENV_VAR: str = "NADZORING_METRICS_TOKEN_FILE"
 CONFIG_FILENAME: str = "nadzoring.toml"
 
 DEFAULT_CONNECT_TIMEOUT: float = 5.0
@@ -71,6 +73,22 @@ interval = 60.0
 # webhook_url = "https://example.com/alerts"
 # Optional history file; defaults to the XDG state directory.
 # history_file = "~/.local/state/nadzoring/history.jsonl"
+
+[web]
+# Local dashboard bind address and port (overridden by CLI flags).
+host = "127.0.0.1"
+port = 8765
+# Optional paths; empty values use the XDG state/config directories.
+# auth_file = "~/.config/nadzoring/web_auth.json"
+# reports_dir = "~/.local/state/nadzoring/reports"
+# log_file = "~/.local/state/nadzoring/web-events.jsonl"
+# Session lifetime in hours and Secure cookie flag (enable behind HTTPS).
+session_hours = 24.0
+cookie_secure = false
+# Expose Prometheus metrics on /metrics.
+metrics_enabled = true
+# Optional bearer token for /metrics. Prefer NADZORING_METRICS_TOKEN in production.
+# metrics_token = "change-me-to-a-long-random-token"
 """
 
 
@@ -89,6 +107,15 @@ class NadzoringConfig:
         monitor_interval: Default delay between monitoring cycles.
         webhook_url: Optional alert webhook used by monitoring.
         history_file: Optional history file path.
+        web_host: Default dashboard bind address.
+        web_port: Default dashboard port.
+        web_auth_file: Optional dashboard auth-store path.
+        web_reports_dir: Optional dashboard report directory.
+        web_log_file: Optional dashboard event log file.
+        web_session_hours: Dashboard session lifetime in hours.
+        web_cookie_secure: Mark dashboard cookies Secure (HTTPS deployments).
+        web_metrics_enabled: Expose Prometheus metrics on ``/metrics``.
+        web_metrics_token: Optional bearer token protecting ``/metrics``.
         source: Path the configuration was loaded from, if any.
     """
 
@@ -102,6 +129,15 @@ class NadzoringConfig:
     monitor_interval: float = DEFAULT_MONITOR_INTERVAL
     webhook_url: str | None = None
     history_file: str | None = None
+    web_host: str = "127.0.0.1"
+    web_port: int = 8765
+    web_auth_file: str | None = None
+    web_reports_dir: str | None = None
+    web_log_file: str | None = None
+    web_session_hours: float = 24.0
+    web_cookie_secure: bool = False
+    web_metrics_enabled: bool = True
+    web_metrics_token: str | None = None
     source: Path | None = None
 
 
@@ -183,6 +219,14 @@ def _number(section: dict[str, Any], key: str, default: float) -> float:
     return default
 
 
+def _port(section: dict[str, Any], key: str, default: int) -> int:
+    """Read an optional TCP port in the 1..65535 range."""
+    value = section.get(key)
+    if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 65535:
+        return value
+    return default
+
+
 def _servers(section: dict[str, Any]) -> tuple[str, ...]:
     """Read the nameserver list, falling back to defaults."""
     value = section.get("nameservers")
@@ -207,6 +251,7 @@ def config_from_mapping(data: dict[str, Any], *, source: Path | None = None) -> 
     timeouts = _section(data, "timeouts")
     dns = _section(data, "dns")
     monitor = _section(data, "monitor")
+    web = _section(data, "web")
     return NadzoringConfig(
         output=_text(cli, "output", "table") or "table",
         no_color=_flag(cli, "no_color"),
@@ -218,6 +263,15 @@ def config_from_mapping(data: dict[str, Any], *, source: Path | None = None) -> 
         monitor_interval=_number(monitor, "interval", DEFAULT_MONITOR_INTERVAL),
         webhook_url=_text(monitor, "webhook_url"),
         history_file=_text(monitor, "history_file"),
+        web_host=_text(web, "host", "127.0.0.1") or "127.0.0.1",
+        web_port=_port(web, "port", 8765),
+        web_auth_file=_text(web, "auth_file"),
+        web_reports_dir=_text(web, "reports_dir"),
+        web_log_file=_text(web, "log_file"),
+        web_session_hours=_number(web, "session_hours", 24.0),
+        web_cookie_secure=_flag(web, "cookie_secure"),
+        web_metrics_enabled=_flag(web, "metrics_enabled", default=True),
+        web_metrics_token=_text(web, "metrics_token"),
         source=source,
     )
 
@@ -234,7 +288,18 @@ def load_config(path: str | Path | None = None) -> NadzoringConfig:
     resolved = resolve_config_path(path)
     data = _read_toml(resolved)
     source = resolved if data or resolved.exists() else None
-    return config_from_mapping(data, source=source)
+    loaded = config_from_mapping(data, source=source)
+    env_token = os.environ.get(METRICS_TOKEN_ENV_VAR, "").strip()
+    if not env_token:
+        token_file = os.environ.get(METRICS_TOKEN_FILE_ENV_VAR, "").strip()
+        if token_file:
+            try:
+                env_token = Path(token_file).expanduser().read_text(encoding="utf-8").strip()
+            except OSError as exc:
+                logger.warning("Cannot read metrics token file %s: %s", token_file, exc)
+    if env_token and env_token != loaded.web_metrics_token:
+        loaded = replace(loaded, web_metrics_token=env_token)
+    return loaded
 
 
 def active_config() -> NadzoringConfig:
@@ -297,4 +362,13 @@ def config_as_dict(config: NadzoringConfig) -> dict[str, Any]:
         "monitor_interval": config.monitor_interval,
         "webhook_url": config.webhook_url or "",
         "history_file": config.history_file or str(default_history_path()),
+        "web_host": config.web_host,
+        "web_port": config.web_port,
+        "web_auth_file": config.web_auth_file or "",
+        "web_reports_dir": config.web_reports_dir or "",
+        "web_log_file": config.web_log_file or "",
+        "web_session_hours": config.web_session_hours,
+        "web_cookie_secure": config.web_cookie_secure,
+        "web_metrics_enabled": config.web_metrics_enabled,
+        "web_metrics_token_configured": bool(config.web_metrics_token),
     }

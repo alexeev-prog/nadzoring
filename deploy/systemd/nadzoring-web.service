@@ -1,0 +1,45 @@
+[Unit]
+Description=Nadzoring local web dashboard
+Documentation=https://github.com/alexeev-prog/nadzoring
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nadzoring
+Group=nadzoring
+WorkingDirectory=/opt/nadzoring
+Environment=XDG_STATE_HOME=/var/lib/nadzoring/state
+Environment=XDG_CONFIG_HOME=/var/lib/nadzoring/config
+Environment=NADZORING_METRICS_TOKEN_FILE=/var/lib/nadzoring/config/metrics_token
+ExecStart=/opt/nadzoring/.venv/bin/nadzoring web serve --host 127.0.0.1 --port 8765 --cookie-secure
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictRealtime=true
+RestrictNamespaces=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+ReadWritePaths=/var/lib/nadzoring/state /var/lib/nadzoring/reports
+StateDirectory=nadzoring
+StateDirectoryMode=0750
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

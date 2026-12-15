@@ -24,9 +24,12 @@ from nadzoring.utils.decorators import common_cli_options
 from nadzoring.utils.timeout import TimeoutConfig
 
 
-@click.group(name="monitor")
-def monitor_group() -> None:
+@click.group(name="monitor", invoke_without_command=True)
+@click.pass_context
+def monitor_group(ctx: click.Context) -> None:
     """Continuous monitoring with JSONL logs, history and webhook alerts."""
+    if ctx.invoked_subcommand is None:
+        click.echo(ctx.get_help())
 
 
 def _history_path(value: str | None, *, no_history: bool) -> str | None:

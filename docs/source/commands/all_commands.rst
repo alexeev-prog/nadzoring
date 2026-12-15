@@ -1648,6 +1648,7 @@ The following groups have dedicated reference pages:
 - :doc:`asn` — ASN and prefix lookups
 - :doc:`isitup` — website availability and local uptime
 - :doc:`config` — ``nadzoring.toml`` reference and precedence rules
+- :doc:`web` — local web dashboard, authentication setup, reports, logs and pipelines
 
 New commands in existing groups are documented on their group pages:
 ``dns zone``, ``dns dnssec``, ``dns doh``, ``dns validate-email-format``,

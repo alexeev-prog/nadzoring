@@ -129,3 +129,9 @@ exempt-modules = ["typing", "typing_extensions"]
     "FBT001",
     "PLC0415",
 ]
+# The web command imports the aiohttp server lazily to keep CLI startup light
+# and to avoid a catalog -> CLI -> server import cycle.
+"src/nadzoring/commands/web_commands.py" = ["PLC0415"]
+# aiohttp handlers must be coroutine functions even when they only build a
+# response, so RUF029 is a false positive for the dashboard server.
+"src/nadzoring/web/server.py" = ["RUF029"]

@@ -26,3 +26,4 @@ Submodules
    nadzoring.commands.network_commands
    nadzoring.commands.security_commands
    nadzoring.commands.trace_commands
+   nadzoring.commands.web_commands

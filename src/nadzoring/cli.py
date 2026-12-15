@@ -20,6 +20,7 @@ from nadzoring.commands import (
     network_group,
     security_group,
     trace_group,
+    web_group,
 )
 from nadzoring.config import PROXY_ENV_VAR, load_config
 from nadzoring.shell import start_interactive
@@ -63,6 +64,7 @@ cli.add_command(block_group)
 cli.add_command(block_group, name="rkn")
 cli.add_command(http_group)
 cli.add_command(trace_group)
+cli.add_command(web_group)
 cli.add_command(asn_group)
 cli.add_command(monitor_group)
 cli.add_command(isitup_group)

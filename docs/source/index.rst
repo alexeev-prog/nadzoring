@@ -38,6 +38,17 @@ Key Features
 - **Watch Mode** — repeated runs with per-row change annotations
 - **Multiple Output Formats** — ``table``, ``json``, ``csv``, ``html``,
   ``html_table``, ``yaml``, ``markdown``.
+- **Local Web Dashboard** — typed forms for every CLI command, network
+  monitoring tab with scheduled chart widgets, latency/status charts,
+  Prometheus ``/metrics`` endpoint, Prometheus/Grafana/CSV/Markdown/YAML
+  export, extended server-side preferences, persistent reports, activity logs,
+  search, pipelines and optional password + TOTP login.
+- **Deployment integrations** — Docker/Compose, Nginx TLS reverse proxy,
+  Prometheus scrape config, provisioned Grafana dashboard, Kubernetes
+  Deployments/Ingress/NetworkPolicy/ServiceMonitor and hardened systemd unit
+  with a complete deployment guide.
+- **Web Authentication & Auditing** — scrypt passwords, RFC 6238 TOTP, CSRF
+  protection, rate-limited login, security headers and redacted audit logs.
 - **Cross-Platform** — Linux, Windows, macOS
 
 ----
@@ -51,6 +62,8 @@ Key Features
    interactive
    error_handling
    monitoring_dns
+   web_dashboard
+   deployment
 
 .. toctree::
    :maxdepth: 3
@@ -69,6 +82,7 @@ Key Features
    commands/asn
    commands/isitup
    commands/config
+   commands/web
 
 .. toctree::
    :maxdepth: 2
@@ -139,6 +153,8 @@ Command Groups at a Glance
      - ``show``, ``summary``, ``trend``, ``path``
    * - ``config``
      - ``show``, ``path``, ``init``
+   * - ``web``
+     - ``serve``, ``auth setup``, ``auth status``
 
 ----
 
@@ -209,6 +225,10 @@ Quick Examples
    nadzoring trace site example.com
    nadzoring asn ip 8.8.8.8
    nadzoring network-base dns-leak-test
+
+   # Local web dashboard (optionally password + TOTP protected)
+   nadzoring web auth setup
+   nadzoring web serve --cookie-secure
 
 ----
 

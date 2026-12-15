@@ -22,6 +22,42 @@
 - Add `markdown` output format and Sphinx API documentation for new modules.
 - Make package version single-sourced from `src/nadzoring/__init__.py` with
   `scripts/bump_version.py` and the `bump` nox session.
+- Add `web serve` local dashboard with typed, validated forms for every CLI
+  command, neutral dark/light themes, dependency-free SVG charts and search.
+- Add Prometheus/Grafana/JSON/CSV/Markdown/YAML result export API and UI,
+  persistent dashboard settings (`/api/settings`), network monitoring tab with
+  grouped tools and quick actions, mobile drawer navigation and responsive
+  bottom-sheet dialogs.
+- Add dashboard authentication: scrypt passwords, TOTP, hardened sessions,
+  CSRF protection, login rate limiting, security headers and `web auth
+  setup/status` commands.
+- Add persistent dashboard reports (HTML/HTML table/JSON/CSV/Markdown with
+  preview/download), redacted activity logs, monitoring menu and charts.
+- Enhance pipelines with typed step editing, retries, per-step/pipeline
+  timeouts, cloning and structured step results; add `[web]` configuration.
+- Add server-side argument validation, robust JSON extraction, atomic state
+  writes, fail-closed auth checks and timeout process-group cleanup.
+- Add scheduled network monitoring chart widgets with per-widget probe
+  intervals, persistent chart history, drag/move ordering, grouping, layout
+  save/reset, edit/run-now actions and live chart refresh settings.
+- Improve dashboard settings UX (monitoring window/live refresh, unsaved-change
+  state, inline validation, owner-only preference files) and result toolbar
+  responsiveness so action groups wrap instead of overlapping.
+- Harden web security with same-origin Origin/Fetch Metadata checks, strict JSON
+  content type enforcement, bounded query/credential validation, expanded
+  security headers (CORP, robots, cross-domain policy, masked Server), request
+  limits and safer widget parameter filtering.
+- Add a Prometheus `/metrics` endpoint with dashboard, run, observation and
+  monitoring-widget metrics, bearer-token authentication via
+  `[web].metrics_token` / `NADZORING_METRICS_TOKEN` /
+  `NADZORING_METRICS_TOKEN_FILE`, and bounded session storage.
+- Add deployment integrations under `deploy/`: Docker web image, Compose stack
+  (dashboard, Nginx TLS, Prometheus, provisioned Grafana), Kubernetes manifests
+  with security context, Ingress, NetworkPolicy and ServiceMonitor, plus a
+  hardened systemd unit and a detailed deployment guide.
+- Add more dashboard settings (history/log defaults, chart points, default
+  report format, destructive-action confirmation, reduce motion), an
+  integrations settings panel showing metrics status, and reduce-motion support.
 
 ## [0.5.0](https://github.com/alexeev-prog/nadzoring/releases/tag/v0.5.0) - 2026-10-28
 

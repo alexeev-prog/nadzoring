@@ -18,3 +18,4 @@ API Reference
    nadzoring.network_base
    nadzoring.security
    nadzoring.utils
+   nadzoring.web
