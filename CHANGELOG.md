@@ -1,4 +1,47 @@
 # Changelog
+## [1.0.0](https://github.com/alexeev-prog/nadzoring/releases/tag/v1.0.0) - 2026-12-17
+
+### Features
+
+- Add the `thirdparty` command group with `list`, `show`, `check` and `run`
+  commands for configured external tools (`nmap`, `ssh`, `curl`, `wget`,
+  `ping`, `ifconfig`, `ip`, `dig`, `traceroute` and custom additions).
+- Add `[thirdparty]` and `[thirdparty.tools.<name>]` configuration for binary
+  paths, default arguments, allow/block argument policies, timeouts, presets,
+  disabling tools and custom tools. Execution is direct argv without a shell,
+  captures structured stdout/stderr/exit codes and propagates failures as
+  non-zero CLI status.
+- Add the `pipeline` command group with `init`, `validate`, `show`, `list`,
+  `run`, `import` and `export` commands. Portable YAML/JSON pipeline files
+  support versioned stages, step IDs, inputs, variables, safe conditions,
+  retries, per-step timeouts, `continue_on_error` and artifacts.
+- Add a reusable `nadzoring.pipeline` package with a safe recursive-descent
+  condition evaluator (comparisons, `in`/`not in`, `contains`,
+  `startswith`/`endswith`, `and`/`or`/`not`, parentheses), template data
+  passing by step index or step id, stage summaries, structured logs,
+  artifact capture/truncation and persistent run history.
+- Enhance the dashboard Pipelines view into a CI/CD-style experience with
+  stage cards, status icons, stage reordering, step conditions, input/variable
+  editors, artifact editors, stage/step run timeline, consolidated run logs,
+  artifact preview/download, recent run history and pipeline import from
+  YAML/JSON files or pasted content.
+- Add dashboard API endpoints for pipeline import/export, run history, run
+  details and artifact download, and persist pipeline runs and artifacts
+  atomically alongside `pipelines.json`.
+- Add `thirdparty` and `pipeline` entries to the dynamic dashboard command
+  catalog, typed forms and group navigation with a dedicated tool icon.
+- Bump the package to **1.0.0**.
+
+### Tests and Documentation
+
+- Add comprehensive tests for thirdparty configuration/execution, pipeline
+  conditions/schema/files/store/engine/CLI, dashboard import/export/run/artifact
+  APIs and CI/CD static assets; keep 100% line coverage with strict typing and
+  zero ruff warnings.
+- Add command guides for `thirdparty` and `pipeline`, API reference pages for
+  the new packages and dashboard API documentation for pipeline import/export,
+  runs, logs and artifacts.
+
 ## [0.6.0](https://github.com/alexeev-prog/nadzoring/releases/tag/v0.6.0) - 2026-12-14
 
 ### Features

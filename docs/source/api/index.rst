@@ -16,6 +16,8 @@ API Reference
    nadzoring.logger
    nadzoring.monitoring
    nadzoring.network_base
+   nadzoring.pipeline
    nadzoring.security
+   nadzoring.thirdparty
    nadzoring.utils
    nadzoring.web

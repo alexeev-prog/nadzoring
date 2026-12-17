@@ -18,7 +18,9 @@ from nadzoring.commands import (
     isitup_group,
     monitor_group,
     network_group,
+    pipeline_group,
     security_group,
+    thirdparty_group,
     trace_group,
     web_group,
 )
@@ -60,6 +62,7 @@ cli.add_command(network_group)
 cli.add_command(dns_group)
 cli.add_command(arp_group)
 cli.add_command(security_group)
+cli.add_command(thirdparty_group)
 cli.add_command(block_group)
 cli.add_command(block_group, name="rkn")
 cli.add_command(http_group)
@@ -67,6 +70,7 @@ cli.add_command(trace_group)
 cli.add_command(web_group)
 cli.add_command(asn_group)
 cli.add_command(monitor_group)
+cli.add_command(pipeline_group)
 cli.add_command(isitup_group)
 cli.add_command(is_down_command)
 cli.add_command(history_group)

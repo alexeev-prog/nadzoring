@@ -132,6 +132,11 @@ exempt-modules = ["typing", "typing_extensions"]
 # The web command imports the aiohttp server lazily to keep CLI startup light
 # and to avoid a catalog -> CLI -> server import cycle.
 "src/nadzoring/commands/web_commands.py" = ["PLC0415"]
+# Pipeline CLI and engine import the web catalog/runner lazily to avoid a
+# CLI -> commands -> pipeline -> web.catalog -> cli import cycle.
+"src/nadzoring/commands/pipeline_commands.py" = ["PLC0415"]
+"src/nadzoring/pipeline/engine.py" = ["PLC0415"]
+"src/nadzoring/web/catalog.py" = ["PLC0415"]
 # aiohttp handlers must be coroutine functions even when they only build a
 # response, so RUF029 is a false positive for the dashboard server.
 "src/nadzoring/web/server.py" = ["RUF029"]

@@ -33,8 +33,14 @@ Key Features
 - **Unified Monitoring** — HTTP, TCP and certificate loops with JSONL logs,
   history and webhook alerts
 - **Observation History** — append-only JSONL store with summaries and trends
-- **Configuration File** — optional ``nadzoring.toml`` with CLI, timeout, DNS
-  and monitoring defaults
+- **Third-Party Tools** — configurable ``thirdparty`` commands for ``nmap``,
+  ``ssh``, ``curl``, ``wget``, ``ping``, ``ifconfig``, ``ip`` and custom tools
+  with allow/block argument policies, timeouts and presets
+- **Portable Pipelines** — stage-aware YAML/JSON pipelines with conditions,
+  inputs/variables, data passing by step id, artifacts, logs, CLI
+  import/export and CI/CD-style dashboard runs
+- **Configuration File** — optional ``nadzoring.toml`` with CLI, timeout, DNS,
+  monitoring, thirdparty and dashboard defaults
 - **Watch Mode** — repeated runs with per-row change annotations
 - **Multiple Output Formats** — ``table``, ``json``, ``csv``, ``html``,
   ``html_table``, ``yaml``, ``markdown``.
@@ -81,6 +87,8 @@ Key Features
    commands/trace
    commands/asn
    commands/isitup
+   commands/thirdparty
+   commands/pipeline
    commands/config
    commands/web
 
@@ -151,6 +159,11 @@ Command Groups at a Glance
      - ``is-down`` (also top-level ``is-down``)
    * - ``history``
      - ``show``, ``summary``, ``trend``, ``path``
+   * - ``thirdparty``
+     - ``list``, ``show``, ``check``, ``run``
+   * - ``pipeline``
+     - ``init``, ``validate``, ``show``, ``list``, ``run``, ``import``,
+       ``export``
    * - ``config``
      - ``show``, ``path``, ``init``
    * - ``web``

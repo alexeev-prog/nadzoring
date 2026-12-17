@@ -13,8 +13,6 @@ from typing import Any
 import click
 import click.core
 
-from nadzoring.cli import cli
-
 _UNSET = getattr(click.core, "UNSET", object())
 
 _HIDDEN_UI_PARAMS: frozenset[str] = frozenset({
@@ -174,7 +172,12 @@ def build_catalog(root: click.Group | None = None) -> list[dict[str, Any]]:
         Alphabetically sorted command entries.  Alias groups and the web
         command itself are skipped to avoid duplicate or recursive entries.
     """
-    root_group = root or cli
+    if root is None:
+        from nadzoring.cli import cli
+
+        root_group = cli
+    else:
+        root_group = root
     entries: list[dict[str, Any]] = []
     seen_groups: set[int] = set()
 

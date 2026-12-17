@@ -454,6 +454,7 @@ def test_settings_api_preferences_and_timeout_defaults(tmp_path, monkeypatch):
         assert commands["export_formats"] == ["json", "csv", "markdown", "yaml", "prometheus", "grafana"]
         initial = await (await client.get("/api/settings")).json()
         assert initial["preferences"]["theme"] == "dark"
+        assert initial["preferences"]["accent"] == "default"
         assert initial["preferences"]["run_timeout"] == 5.0
         assert initial["defaults"]["run_timeout"] == 5.0
         assert initial["integrations"]["metrics_token_required"] is False
@@ -463,11 +464,13 @@ def test_settings_api_preferences_and_timeout_defaults(tmp_path, monkeypatch):
         assert (await client.put("/api/settings", json={"unknown": 1})).status == 400
         assert (await client.put("/api/settings", json={"run_timeout": 0})).status == 400
         assert (await client.put("/api/settings", json={"compact": "yes"})).status == 400
+        assert (await client.put("/api/settings", json={"accent": "purple"})).status == 400
 
         updated = await client.put(
             "/api/settings",
             json={
                 "theme": "light",
+                "accent": "teal",
                 "default_view": "monitoring",
                 "run_timeout": 7,
                 "auto_refresh_seconds": 15,
@@ -488,6 +491,7 @@ def test_settings_api_preferences_and_timeout_defaults(tmp_path, monkeypatch):
         assert updated.status == 200
         body = await updated.json()
         assert body["preferences"]["theme"] == "light"
+        assert body["preferences"]["accent"] == "teal"
         assert body["preferences"]["run_timeout"] == 7.0
         assert body["preferences"]["compact"] is True
         assert body["preferences"]["monitoring_history_hours"] == 48
@@ -524,6 +528,7 @@ def test_settings_api_preferences_and_timeout_defaults(tmp_path, monkeypatch):
         assert reloaded.preferences.run_timeout == 7.0
         assert reloaded.preferences.table_rows == 100
         assert reloaded.preferences.theme == "dark"
+        assert reloaded.preferences.accent == "teal"
         assert reloaded.preferences.monitoring_history_hours == 48
         assert reloaded.preferences.monitoring_refresh_seconds == 15
         assert reloaded.preferences.history_default_hours == 72

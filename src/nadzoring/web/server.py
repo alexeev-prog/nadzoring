@@ -31,6 +31,14 @@ from nadzoring.history import (
     utc_now,
 )
 from nadzoring.logger import get_logger
+from nadzoring.pipeline.files import parse_pipeline_text
+from nadzoring.pipeline.store import (
+    append_run,
+    artifact_path,
+    export_pipeline_text,
+    load_runs,
+    save_run_artifacts,
+)
 from nadzoring.web.analytics import history_series, run_series, status_counts
 from nadzoring.web.auth import AuthConfig, AuthError, default_auth_path, load_auth
 from nadzoring.web.catalog import build_catalog, catalog_groups
@@ -106,6 +114,16 @@ _REPORT_CONTENT_TYPES: dict[str, str] = {
     "csv": "text/csv; charset=utf-8",
     "markdown": "text/markdown; charset=utf-8",
 }
+_ARTIFACT_CONTENT_TYPES: frozenset[str] = frozenset({
+    "text/plain; charset=utf-8",
+    "application/json",
+})
+
+
+def _safe_filename_part(value: Any, fallback: str = "pipeline") -> str:
+    """Sanitise a pipeline identifier for use in a download filename."""
+    cleaned = "".join(character for character in str(value or "") if character.isalnum() or character in {"_", "-"})
+    return cleaned[:48] or fallback
 
 
 @dataclass(frozen=True)
@@ -737,8 +755,59 @@ class Dashboard:
         self.events.append("pipeline", "Pipeline deleted", pipeline_id=pipeline_id)
         return _json({"deleted": True})
 
+    async def import_pipeline_view(self, request: web.Request) -> web.Response:
+        """Import a portable YAML/JSON pipeline into the dashboard store."""
+        payload = await _body(request)
+        if "content" in payload:
+            content = payload["content"]
+            if not isinstance(content, str):
+                raise TypeError("'content' must be a string")
+            document = parse_pipeline_text(content)
+        elif "pipeline" in payload:
+            document = payload["pipeline"]
+            if not isinstance(document, dict):
+                raise TypeError("'pipeline' must be an object")
+        else:
+            document = payload
+        pipeline = create_pipeline(document, entries=self.catalog, path=self.settings.pipelines_file)
+        self.events.append(
+            "pipeline_import",
+            "Pipeline imported",
+            pipeline_id=pipeline["id"],
+            name=pipeline["name"],
+            steps=len(pipeline.get("steps", [])),
+        )
+        return _json(pipeline, status=201)
+
+    async def export_pipeline_view(self, request: web.Request) -> web.StreamResponse:
+        """Export a stored pipeline as a YAML or JSON configuration file."""
+        pipeline_id = request.match_info["pipeline_id"]
+        pipeline = next(
+            (item for item in load_pipelines(self.settings.pipelines_file) if item.get("id") == pipeline_id),
+            None,
+        )
+        if pipeline is None:
+            return _error("Pipeline not found", status=404)
+        fmt = (request.query.get("format") or "yaml").lower()
+        if fmt not in {"yaml", "json"}:
+            raise ValueError("format must be yaml or json")
+        text = export_pipeline_text(pipeline, fmt=fmt)
+        filename = f"nadzoring-{_safe_filename_part(pipeline_id)}.{fmt}"
+        self.events.append(
+            "pipeline_export",
+            "Pipeline exported",
+            pipeline_id=pipeline_id,
+            name=pipeline.get("name"),
+            format=fmt,
+        )
+        return web.Response(
+            text=text,
+            content_type="application/json" if fmt == "json" else "application/x-yaml",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
     async def run_pipeline_view(self, request: web.Request) -> web.Response:
-        """Execute a stored pipeline."""
+        """Execute a stored pipeline and persist its run, logs and artifacts."""
         pipeline_id = request.match_info["pipeline_id"]
         pipeline = next(
             (item for item in load_pipelines(self.settings.pipelines_file) if item.get("id") == pipeline_id),
@@ -748,22 +817,167 @@ class Dashboard:
             return _error("Pipeline not found", status=404)
         payload = await _optional_body(request)
         timeout = _requested_timeout(payload, self.preferences.run_timeout)
+        inputs = payload.get("inputs")
+        if inputs is not None and not isinstance(inputs, dict):
+            raise TypeError("'inputs' must be an object")
         result = await execute_pipeline(
             pipeline,
             entries=self.catalog,
             timeout=timeout,
+            inputs=inputs,
         )
+        stored = self._store_pipeline_run(pipeline_id, pipeline, result)
         self.events.append(
             "pipeline_run",
-            f"Pipeline {pipeline.get('name')}: {'ok' if result.get('ok') else 'failed'}",
-            level="info" if result.get("ok") else "error",
+            f"Pipeline {pipeline.get('name')}: {'ok' if stored.get('ok') else 'failed'}",
+            level="info" if stored.get("ok") else "error",
             pipeline_id=pipeline_id,
             name=pipeline.get("name"),
-            ok=result.get("ok"),
-            duration_ms=result.get("duration_ms"),
-            steps=len(result.get("steps", [])),
+            ok=stored.get("ok"),
+            duration_ms=stored.get("duration_ms"),
+            steps=len(stored.get("steps", [])),
+            run_id=stored.get("run_id"),
+            artifacts=len(stored.get("artifacts", [])),
         )
-        return _json(result)
+        return _json(stored)
+
+    def _store_pipeline_run(
+        self,
+        pipeline_id: str,
+        pipeline: dict[str, Any],
+        result: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Persist a pipeline run and its artifacts, returning the stored record."""
+        run_id = result.get("run_id")
+        if not isinstance(run_id, str) or not run_id:
+            run_id = uuid.uuid4().hex[:12]
+        raw_artifacts = result.get("artifacts")
+        artifacts = raw_artifacts if isinstance(raw_artifacts, list) else []
+        metadata = save_run_artifacts(self.settings.pipelines_file, run_id, artifacts) if artifacts else []
+        metadata_by_name = {item["name"]: item for item in metadata}
+        now = utc_now()
+        raw_pipeline = result.get("pipeline")
+        pipeline_info = raw_pipeline if isinstance(raw_pipeline, dict) else {}
+        pipeline_info = {**pipeline_info, "id": pipeline_id, "name": pipeline.get("name")}
+        raw_steps_value = result.get("steps")
+        raw_steps: list[Any] = raw_steps_value if isinstance(raw_steps_value, list) else []
+        stored_steps: list[dict[str, Any]] = []
+        for step in raw_steps:
+            if not isinstance(step, dict):
+                continue
+            cleaned = dict(step)
+            if isinstance(step.get("artifacts"), list):
+                cleaned["artifacts"] = [
+                    metadata_by_name.get(str(item.get("name") or ""), {
+                        key: value for key, value in item.items() if key != "content"
+                    })
+                    for item in step["artifacts"]
+                    if isinstance(item, dict)
+                ]
+            stored_steps.append(cleaned)
+        stored = {
+            **result,
+            "id": run_id,
+            "run_id": run_id,
+            "pipeline_id": pipeline_id,
+            "pipeline": pipeline_info,
+            "status": result.get("status") or ("passed" if result.get("ok") else "failed"),
+            "ok": bool(result.get("ok")),
+            "steps": stored_steps,
+            "stages": result.get("stages") if isinstance(result.get("stages"), list) else [],
+            "logs": result.get("logs") if isinstance(result.get("logs"), list) else [],
+            "artifacts": metadata,
+            "started_at": result.get("started_at") or now,
+            "finished_at": result.get("finished_at") or now,
+        }
+        append_run(self.settings.pipelines_file, stored)
+        return stored
+
+    def _pipeline_runs(self, pipeline_id: str | None = None) -> list[dict[str, Any]]:
+        """Return persisted pipeline runs, optionally filtered by pipeline."""
+        runs = load_runs(self.settings.pipelines_file)
+        if pipeline_id is None:
+            return runs
+        filtered: list[dict[str, Any]] = []
+        for run in runs:
+            pipeline_info = run.get("pipeline")
+            nested_id = pipeline_info.get("id") if isinstance(pipeline_info, dict) else None
+            if run.get("pipeline_id") == pipeline_id or nested_id == pipeline_id:
+                filtered.append(run)
+        return filtered
+
+    @staticmethod
+    def _run_summary(run: dict[str, Any]) -> dict[str, Any]:
+        """Build a compact run summary for history listings."""
+        raw_pipeline = run.get("pipeline")
+        pipeline_info = raw_pipeline if isinstance(raw_pipeline, dict) else {}
+        return {
+            "id": run.get("run_id") or run.get("id", ""),
+            "run_id": run.get("run_id") or run.get("id", ""),
+            "pipeline_id": run.get("pipeline_id", ""),
+            "pipeline": pipeline_info,
+            "status": run.get("status") or ("passed" if run.get("ok") else "failed"),
+            "ok": bool(run.get("ok")),
+            "duration_ms": run.get("duration_ms", 0.0),
+            "started_at": run.get("started_at", ""),
+            "finished_at": run.get("finished_at", ""),
+            "steps": len(run.get("steps") or []),
+            "artifacts": len(run.get("artifacts") or []),
+        }
+
+    async def list_pipeline_runs_view(self, request: web.Request) -> web.Response:
+        """List stored runs for one pipeline."""
+        pipeline_id = request.match_info["pipeline_id"]
+        exists = any(item.get("id") == pipeline_id for item in load_pipelines(self.settings.pipelines_file))
+        if not exists:
+            return _error("Pipeline not found", status=404)
+        runs = self._pipeline_runs(pipeline_id)
+        return _json({"runs": [self._run_summary(run) for run in runs]})
+
+    def _find_run(self, run_id: str) -> dict[str, Any] | None:
+        """Find a persisted pipeline run by id."""
+        return next(
+            (
+                item
+                for item in load_runs(self.settings.pipelines_file)
+                if (item.get("run_id") or item.get("id")) == run_id
+            ),
+            None,
+        )
+
+    async def get_pipeline_run_view(self, request: web.Request) -> web.Response:
+        """Return one stored pipeline run with logs, stages and artifacts."""
+        run_id = request.match_info["run_id"]
+        run = self._find_run(run_id)
+        if run is None:
+            return _error("Pipeline run not found", status=404)
+        return _json(run)
+
+    async def download_pipeline_artifact_view(self, request: web.Request) -> web.StreamResponse:
+        """Download or preview an artifact produced by a pipeline run."""
+        run_id = request.match_info["run_id"]
+        name = request.match_info["artifact_name"]
+        run = self._find_run(run_id)
+        if run is None:
+            return _error("Pipeline run not found", status=404)
+        metadata = next(
+            (item for item in run.get("artifacts", []) if isinstance(item, dict) and item.get("name") == name),
+            None,
+        )
+        if metadata is None:
+            return _error("Artifact not found", status=404)
+        path = artifact_path(self.settings.pipelines_file, run_id, name)
+        if not path.is_file():
+            return _error("Artifact file is missing", status=404)
+        content_type = str(metadata.get("content_type") or "")
+        if content_type not in _ARTIFACT_CONTENT_TYPES:
+            content_type = "text/plain; charset=utf-8"
+        disposition = "inline" if request.query.get("inline") in {"1", "true"} else "attachment"
+        response = web.FileResponse(path)
+        response.headers["Content-Type"] = content_type
+        response.headers["Content-Disposition"] = f'{disposition}; filename="{name}"'
+        response.headers["Content-Security-Policy"] = "sandbox; default-src 'none'"
+        return response
 
     async def list_reports_view(self, _request: web.Request) -> web.Response:
         """Return generated report metadata."""
@@ -1224,6 +1438,7 @@ class Dashboard:
             "settings",
             "Dashboard settings updated",
             theme=updated.theme,
+            accent=updated.accent,
             default_view=updated.default_view,
             compact=updated.compact,
             show_charts=updated.show_charts,
@@ -1307,6 +1522,14 @@ class Dashboard:
         app.router.add_post("/api/monitoring/reset", self.reset_layout_view)
         app.router.add_get("/api/pipelines", self.list_pipelines)
         app.router.add_post("/api/pipelines", self.create_pipeline_view)
+        app.router.add_post("/api/pipelines/import", self.import_pipeline_view)
+        app.router.add_get("/api/pipelines/runs/{run_id}", self.get_pipeline_run_view)
+        app.router.add_get(
+            "/api/pipelines/runs/{run_id}/artifacts/{artifact_name}",
+            self.download_pipeline_artifact_view,
+        )
+        app.router.add_get("/api/pipelines/{pipeline_id}/export", self.export_pipeline_view)
+        app.router.add_get("/api/pipelines/{pipeline_id}/runs", self.list_pipeline_runs_view)
         app.router.add_put("/api/pipelines/{pipeline_id}", self.update_pipeline_view)
         app.router.add_delete("/api/pipelines/{pipeline_id}", self.delete_pipeline_view)
         app.router.add_post("/api/pipelines/{pipeline_id}/run", self.run_pipeline_view)

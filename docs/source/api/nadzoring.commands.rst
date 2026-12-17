@@ -24,6 +24,8 @@ Submodules
    nadzoring.commands.isitup_commands
    nadzoring.commands.monitor_commands
    nadzoring.commands.network_commands
+   nadzoring.commands.pipeline_commands
    nadzoring.commands.security_commands
+   nadzoring.commands.thirdparty_commands
    nadzoring.commands.trace_commands
    nadzoring.commands.web_commands

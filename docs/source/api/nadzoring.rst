@@ -17,7 +17,9 @@ Subpackages
    nadzoring.core
    nadzoring.dns_lookup
    nadzoring.network_base
+   nadzoring.pipeline
    nadzoring.security
+   nadzoring.thirdparty
    nadzoring.utils
    nadzoring.web
 

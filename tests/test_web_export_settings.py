@@ -193,6 +193,7 @@ def test_preferences_defaults_and_paths(tmp_path):
     defaults = preferences.default_preferences(run_timeout=7)
     assert defaults.run_timeout == 7.0
     assert defaults.to_dict()["theme"] == "dark"
+    assert defaults.to_dict()["accent"] == "default"
     assert preferences.update_preferences(defaults, {}) == defaults
 
 
@@ -205,6 +206,7 @@ def test_preferences_update_valid_and_invalid(tmp_path):
         defaults,
         {
             "theme": "light",
+            "accent": "violet",
             "default_view": "monitoring",
             "run_timeout": 15,
             "auto_refresh_seconds": 15,
@@ -224,6 +226,7 @@ def test_preferences_update_valid_and_invalid(tmp_path):
     )
     assert full.to_dict() == {
         "theme": "light",
+        "accent": "violet",
         "default_view": "monitoring",
         "run_timeout": 15.0,
         "auto_refresh_seconds": 15,
@@ -240,6 +243,8 @@ def test_preferences_update_valid_and_invalid(tmp_path):
         "chart_points": 240,
         "reduce_motion": True,
     }
+    for accent in preferences.ACCENT_CHOICES:
+        assert preferences.update_preferences(defaults, {"accent": accent}).accent == accent
     assert preferences.update_preferences(defaults, {"monitoring_history_hours": 1}).monitoring_history_hours == 1
     assert preferences.update_preferences(defaults, {"monitoring_history_hours": 168}).monitoring_history_hours == 168
     assert preferences.update_preferences(defaults, {"monitoring_refresh_seconds": 0}).monitoring_refresh_seconds == 0
@@ -263,6 +268,8 @@ def test_preferences_update_valid_and_invalid(tmp_path):
         ({"unknown": 1}, ValueError, "Unknown setting"),
         ({"theme": "blue"}, ValueError, "theme"),
         ({"theme": 1}, ValueError, "theme"),
+        ({"accent": "purple"}, ValueError, "accent"),
+        ({"accent": 3}, ValueError, "accent"),
         ({"default_view": "nope"}, ValueError, "default_view"),
         ({"run_timeout": True}, ValueError, "run_timeout"),
         ({"run_timeout": "10"}, ValueError, "run_timeout"),

@@ -12,7 +12,9 @@ from nadzoring.commands.http_commands import http_group
 from nadzoring.commands.isitup_commands import is_down_command, isitup_group
 from nadzoring.commands.monitor_commands import monitor_group
 from nadzoring.commands.network_commands import network_group
+from nadzoring.commands.pipeline_commands import pipeline_group
 from nadzoring.commands.security_commands import security_group
+from nadzoring.commands.thirdparty_commands import thirdparty_group
 from nadzoring.commands.trace_commands import trace_group
 from nadzoring.commands.web_commands import web_group
 
@@ -30,7 +32,9 @@ __all__: list[str] = [
     "isitup_group",
     "monitor_group",
     "network_group",
+    "pipeline_group",
     "security_group",
+    "thirdparty_group",
     "trace_group",
     "web_group",
 ]

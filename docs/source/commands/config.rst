@@ -71,6 +71,24 @@ Supported keys
    webhook_url = "https://example.com/alerts"
    history_file = "~/.local/state/nadzoring/history.jsonl"
 
+   [thirdparty]
+   default_timeout = 30.0
+   disabled = ["traceroute"]
+
+   [thirdparty.tools.nmap]
+   binary = "/usr/bin/nmap"
+   description = "Network scanner"
+   enabled = true
+   args = ["-Pn"]
+   allowed_args = ["-sV", "-p", "-T4"]
+   blocked_args = ["--script"]
+   timeout = 120.0
+   presets = { quick = ["-T4", "-F"], service = ["-sV"] }
+
+   [web]
+   host = "127.0.0.1"
+   port = 8765
+
 Proxy and timeout precedence
 ----------------------------
 

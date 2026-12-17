@@ -665,9 +665,18 @@ def test_web_static_asset_bundle():
     css = (static / "styles.css").read_text(encoding="utf-8")
     assert "--bg: #141414" in css
     assert "--accent: #e5e5e5" in css
+    assert 'html[data-theme="dark"][data-accent="blue"]' in css
+    assert "accent-picker" in css
     assert "prefers-reduced-motion" in css
-    assert 'applyTheme(stored || "dark", false)' in (static / "core.js").read_text(encoding="utf-8")
-    assert "applyPreferences" in (static / "core.js").read_text(encoding="utf-8")
+    core_js = (static / "core.js").read_text(encoding="utf-8")
+    views_js = (static / "views.js").read_text(encoding="utf-8")
+    assert "ACCENT_CHOICES" in core_js
+    assert "applyAccent" in core_js
+    assert "setting-accent" in views_js
+    assert "consoleMainHtml" in views_js
+    assert "updateConsoleSelection" in views_js
+    assert 'applyTheme(stored || "dark", false)' in core_js
+    assert "applyPreferences" in core_js
     assert "renderSettings" in (static / "views.js").read_text(encoding="utf-8")
     assert "exportResult" in (static / "forms.js").read_text(encoding="utf-8")
     assert "Network monitoring" in (static / "index.html").read_text(encoding="utf-8")

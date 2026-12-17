@@ -4,7 +4,7 @@
   <p align="center">
     <img src="https://raw.githubusercontent.com/alexeev-prog/nadzoring/refs/heads/main/docs/nadzoring-long-preview.png">
     <p>An open source tool and python library for detecting website blocks, downdetecting and network analysis</p>
-    <a href="https://alexeev-prog.github.io/nadzoring/v0.6.0"><strong>Explore the docs »</strong></a>
+    <a href="https://alexeev-prog.github.io/nadzoring/v1.0.0"><strong>Explore the docs »</strong></a>
   </p>
   <p align="center">
     <a href="#-getting-started">Getting Started</a>
@@ -426,9 +426,15 @@ JSON view, raw stdout/stderr, copy/download and one-click report generation.
   is configurable in Settings. Web runs force JSON output, clamp loops to one
   cycle and bound timeouts. `nadzoring monitor` without a subcommand prints the
   CLI menu.
-- **Pipelines** — persistent sequential chains with typed step editing, labels,
-  retries (0–5), per-step and pipeline timeouts, cloning and
-  `{{steps.0.data.0.field}}` template chaining.
+- **Pipelines** — CI/CD-style stage-aware pipelines with status icons,
+  conditions, inputs/variables, data passing (`{{steps.<id>.data}}` /
+  `{{steps.0.stdout}}`), artifact preview/download, run logs, history, YAML/JSON
+  import/export and `{{steps.0.data.0.field}}` templates. Every pipeline is a
+  portable config file that can be imported into the dashboard.
+- **Third-party tools** — the `thirdparty` group manages `nmap`, `ssh`,
+  `curl`, `wget`, `ping`, `ifconfig`, `ip`, `dig`, `traceroute` and custom
+  programs from `nadzoring.toml` with argument allow/block policies, presets
+  and timeouts, executed directly without a shell.
 - **Results export & integrations** — convert any command/pipeline result to
   **Prometheus** exposition metrics, a **Grafana** dashboard JSON, JSON, CSV,
   Markdown or YAML directly from the result toolbar (and in bulk via
@@ -458,9 +464,33 @@ JSON view, raw stdout/stderr, copy/download and one-click report generation.
 
 Installation settings can be placed in `[web]` of `nadzoring.toml` (`host`,
 `port`, `auth_file`, `reports_dir`, `log_file`, `session_hours`,
-`cookie_secure`) and overridden by `web serve` flags. State files use XDG
-directories (`pipelines.json`, `monitoring_widgets.json`, `preferences.json`,
+`cookie_secure`) and overridden by `web serve` flags. External programs are
+configured under `[thirdparty]` / `[thirdparty.tools.<name>]`. State files use
+XDG directories (`pipelines.json`, `pipeline-runs.json`,
+`pipeline-artifacts/`, `monitoring_widgets.json`, `preferences.json`,
 `reports/`, `web-events.jsonl`, `history.jsonl`, `web_auth.json`).
+
+### Third-Party Tools and Portable Pipelines
+
+```bash
+# Inspect and run configured external programs (no shell, bounded timeouts)
+nadzoring thirdparty list
+nadzoring thirdparty show nmap
+nadzoring thirdparty run ip --preset addr
+nadzoring thirdparty run curl -sS -I https://example.com
+
+# Create, validate, run and exchange portable pipelines
+nadzoring pipeline init scan.yaml --name scan
+nadzoring pipeline validate scan.yaml
+nadzoring pipeline run scan.yaml --input domain=example.com
+nadzoring pipeline import scan.yaml        # add to the dashboard store
+nadzoring pipeline export scan --file scan-export.yaml
+```
+
+Pipeline YAML/JSON files describe staged steps with ids, inputs, variables,
+conditions, retries, timeouts, `continue_on_error` and artifacts. See the
+[thirdparty guide](docs/source/commands/thirdparty.rst) and
+[pipeline guide](docs/source/commands/pipeline.rst).
 
 **Security.** The server binds loopback by default. Remote binds require
 `--allow-remote` and a configured authentication store; `--insecure-remote` is
@@ -671,6 +701,7 @@ For complete command reference, Python API documentation, and advanced examples,
 | Version | Link | Status |
 |---------|------|--------|
 | **main** | [Latest (development)](https://alexeev-prog.github.io/nadzoring/main) | 🟡 Development |
+| **v1.0.0** | [Release](https://alexeev-prog.github.io/nadzoring/v1.0.0) | 🟢 Stable |
 | **v0.5.0** | [Release](https://alexeev-prog.github.io/nadzoring/v0.6.0) | 🟢 Stable |
 | v0.4.0 | [Legacy](https://alexeev-prog.github.io/nadzoring/v0.2.2) | ⚪ Legacy |
 | v0.3.0 | [Legacy](https://alexeev-prog.github.io/nadzoring/v0.2.2) | ⚪ Legacy |
@@ -714,7 +745,7 @@ Sphinx imports it for the documentation, so a release only needs one edit:
 
 ```bash
 python scripts/bump_version.py minor
-python scripts/bump_version.py 0.6.1 --dry-run
+python scripts/bump_version.py 1.0.1 --dry-run
 nox -s bump -- patch
 ```
 

@@ -68,20 +68,39 @@ apply bounded timeouts, so no browser request can hang forever. Running
 ``nadzoring monitor`` without a subcommand prints the CLI monitoring menu and
 exits with status zero.
 
-**Pipelines** — persistent sequential chains of commands. Every step is edited
-with the same typed forms and supports a custom label, retries (0–5), an
-optional per-step timeout, reordering and removal. Pipelines can stop on the
-first error or continue, have an optional default timeout, and can be cloned.
-Later steps read earlier results with ``{{steps.N.path}}`` templates, where
-``N`` is the zero-based step index and fields include ``data``, ``stdout``,
-``stderr``, ``exit_code``, ``error`` and ``timed_out``. Example::
+**Pipelines** — CI/CD-style, stage-aware command pipelines with icons, logs
+and artifacts. Pipelines are edited as ordered stage cards; each stage and
+step can be added, renamed, moved, edited and removed. Steps use the same
+typed forms as the console and support a stable ``id``, custom label,
+condition expression, retries (0–5), optional per-step timeout,
+``continue_on_error`` and named artifacts. Pipeline inputs (JSON) and
+variables are editable in the editor and available to templates and
+conditions:
 
-   {{steps.0.data.0.ascii}}
+- ``{{inputs.name}}`` and ``{{variables.name}}`` for run-time data;
+- ``{{steps.0.data.0.field}}`` / ``{{steps.0.stdout}}`` for indexed results;
+- ``{{steps.<id>.stdout}}``, ``{{steps.<id>.data}}`` and
+  ``{{steps.<id>.ok}}`` for named results;
+- safe conditions such as ``{{steps.idn.ok}} == true``,
+  ``{{inputs.count}} > 1``, ``in`` / ``not in``, ``contains``,
+  ``startswith`` / ``endswith``, ``and`` / ``or`` / ``not`` and parentheses
+  (no Python ``eval``).
 
-Pipeline runs show per-step attempts, timeouts, durations and full structured
-results. Pipelines are stored atomically in
-``$XDG_STATE_HOME/nadzoring/pipelines.json``; the store supports up to 100
-pipelines with at most 50 steps each.
+A run renders a horizontal stage track with status icons, a consolidated run
+log panel, stage-grouped step cards (stdout, stderr, structured data, error,
+attempts, condition and duration) and an artifacts panel with preview and
+download actions. Recent run history is persisted and can be opened to
+inspect previous logs, stages and artifacts. Pipelines can be imported from a
+YAML/JSON file or pasted content (**Import**) and exported to a portable
+configuration file (**Export** / ``GET /api/pipelines/{id}/export``); the CLI
+groups ``pipeline`` and ``thirdparty`` are also available in the dynamic
+command catalog.
+
+Pipelines are stored atomically in
+``$XDG_STATE_HOME/nadzoring/pipelines.json`` (up to 100 pipelines with at most
+50 steps / 20 stages); run history is stored in ``pipeline-runs.json`` (last
+100 runs) and captured artifacts under ``pipeline-artifacts/<run-id>/`` with
+owner-only files.
 
 **Export & integrations** — every result panel (console, monitoring, network
 monitoring and pipeline steps) has an **Export** control that converts the
@@ -115,6 +134,9 @@ status charts.
 server in ``preferences.json`` next to the activity log. Configurable options:
 
 - **Theme** — ``dark`` (default) or ``light``; previewed immediately.
+- **Accent colour** — graphite (default), blue, teal, violet, amber or rose;
+  previewed immediately and applied to buttons, switches, selection states
+  and focus highlights in both themes.
 - **Compact density** — tighter padding, table rows and controls.
 - **Show charts** — hide or show chart grids across overview/history/monitoring.
 - **Default view** — dashboard, network monitoring, console, pipelines,
@@ -148,8 +170,9 @@ redacted recursively. The view filters by level, event and limit, and entries
 are ordered newest first. The log rotates to ``web-events.jsonl.1`` when it
 grows beyond 2 MB.
 
-**Help** — in-app guide covering typed arguments, monitoring, pipelines,
-reports, security, keyboard shortcuts and a searchable command reference.
+**Help** — in-app guide covering typed arguments, monitoring, CI/CD-style
+pipelines, external tools, reports, security, keyboard shortcuts and a
+searchable command reference.
 
 **Search** — the console picker has group filtering and text search; the help
 command reference, result tables and history records are filterable; and the
@@ -178,10 +201,13 @@ Appearance
 ----------
 
 The dashboard uses a neutral graphite palette with a monochrome accent, a
-dedicated dark theme (default) and a light theme. The theme choice is stored
-in browser storage; CSS transitions, subtle view/modal/toast animations and a
-``prefers-reduced-motion`` fallback keep interaction responsive. Charts are
-rendered locally as dependency-free SVG elements.
+dedicated dark theme (default) and a light theme. A matching set of accent
+presets (blue, teal, violet, amber and rose) can be selected in Settings and
+persists server-side alongside the theme. Appearance choices are cached in
+browser storage for instant first paint; CSS transitions, subtle
+view/modal/toast animations and a ``prefers-reduced-motion`` fallback keep
+interaction responsive. Charts are rendered locally as dependency-free SVG
+elements.
 
 Running and configuration
 -------------------------
@@ -212,6 +238,8 @@ Default storage locations follow the XDG base directories:
 - dashboard preferences: ``$XDG_STATE_HOME/nadzoring/preferences.json``;
 - monitoring chart widgets/layout: ``$XDG_STATE_HOME/nadzoring/monitoring_widgets.json``;
 - pipelines: ``$XDG_STATE_HOME/nadzoring/pipelines.json``;
+- pipeline run history: ``$XDG_STATE_HOME/nadzoring/pipeline-runs.json``;
+- pipeline artifacts: ``$XDG_STATE_HOME/nadzoring/pipeline-artifacts/``;
 - reports: ``$XDG_STATE_HOME/nadzoring/reports/``;
 - activity log: ``$XDG_STATE_HOME/nadzoring/web-events.jsonl``;
 - observation history: ``$XDG_STATE_HOME/nadzoring/history.jsonl``;
@@ -361,9 +389,12 @@ Security model and headers
   scheduled widgets.
 - Request bodies are limited to 1 MB; report HTML preview uses a sandboxed
   iframe.
-- State files (pipelines, report index, auth store, preferences and monitoring
-  widgets) are written atomically with fsync and rename; preferences and widget
-  files use owner-only ``0600`` permissions.
+- State files (pipelines, pipeline runs, report index, auth store, preferences
+  and monitoring widgets) are written atomically with fsync and rename;
+  preferences, widget files and pipeline artifact files use owner-only
+  ``0600`` permissions. Artifact names and run ids are validated before
+  resolving files under the artifact directory, and artifact downloads are
+  served with a sandboxing CSP.
 
 HTTP API
 --------
@@ -450,13 +481,31 @@ a CSRF header on unsafe methods (login/status/health are public)::
      - Reset chart grouping/order to ``General`` and alphabetical titles.
    * - ``/api/pipelines``
      - GET, POST
-     - List or create pipelines.
+     - List or create pipelines (stages, inputs, variables, conditions and
+       artifacts supported).
+   * - ``/api/pipelines/import``
+     - POST
+     - Import a portable pipeline from ``{"content": "<yaml-or-json>"}``,
+       ``{"pipeline": {...}}`` or a raw pipeline object.
    * - ``/api/pipelines/{id}``
      - PUT, DELETE
      - Update or delete a pipeline.
+   * - ``/api/pipelines/{id}/export``
+     - GET
+     - Download a portable pipeline config (``?format=yaml|json``).
    * - ``/api/pipelines/{id}/run``
      - POST
-     - Execute a stored pipeline with optional ``timeout``.
+     - Execute a stored pipeline with optional ``timeout`` and ``inputs``;
+       returns stage summaries, logs, artifacts metadata and a run id.
+   * - ``/api/pipelines/{id}/runs``
+     - GET
+     - List persisted runs for a pipeline (newest first, compact summaries).
+   * - ``/api/pipelines/runs/{run_id}``
+     - GET
+     - Return one stored run with steps, stages, logs and artifact metadata.
+   * - ``/api/pipelines/runs/{run_id}/artifacts/{name}``
+     - GET
+     - Download a captured artifact; ``?inline=1`` previews it.
    * - ``/api/reports``
      - GET, POST
      - List or generate reports (command, values, format, title, timeout).

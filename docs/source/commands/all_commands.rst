@@ -1647,8 +1647,10 @@ The following groups have dedicated reference pages:
 - :doc:`trace` — combined DNS, path and blocking-layer trace
 - :doc:`asn` — ASN and prefix lookups
 - :doc:`isitup` — website availability and local uptime
+- :doc:`thirdparty` — configured external programs (nmap, curl, ssh, ip, ...)
+- :doc:`pipeline` — portable staged pipelines, conditions, data passing and artifacts
 - :doc:`config` — ``nadzoring.toml`` reference and precedence rules
-- :doc:`web` — local web dashboard, authentication setup, reports, logs and pipelines
+- :doc:`web` — local web dashboard, authentication setup, reports, logs and CI/CD pipelines
 
 New commands in existing groups are documented on their group pages:
 ``dns zone``, ``dns dnssec``, ``dns doh``, ``dns validate-email-format``,

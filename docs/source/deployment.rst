@@ -66,7 +66,7 @@ Health checks
 -------------
 
 ``GET /api/health`` is public and returns JSON such as
-``{"status":"ok","version":"0.6.0"}``. Use it for Docker ``HEALTHCHECK``,
+``{"status":"ok","version":"1.0.0"}``. Use it for Docker ``HEALTHCHECK``,
 Kubernetes ``readinessProbe``/``livenessProbe`` and Nginx upstream checks.
 ``GET /api/auth/status`` is public and reports auth configuration without
 secrets.
@@ -325,8 +325,9 @@ Backup, upgrade and troubleshooting
 State to back up:
 
 - ``$XDG_STATE_HOME/nadzoring/`` — ``preferences.json``,
-  ``monitoring_widgets.json``, ``pipelines.json``, ``history.jsonl``,
-  ``web-events.jsonl``, ``reports/``;
+  ``monitoring_widgets.json``, ``pipelines.json``, ``pipeline-runs.json``,
+  ``pipeline-artifacts/``, ``history.jsonl``, ``web-events.jsonl``,
+  ``reports/``;
 - ``$XDG_CONFIG_HOME/nadzoring/`` — ``web_auth.json`` and
   ``nadzoring.toml``.
 

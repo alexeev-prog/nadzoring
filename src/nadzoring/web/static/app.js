@@ -321,6 +321,9 @@ async function logout() {
   state.monitoringDirty = false;
   state.dragWidgetId = null;
   state.pipelines = [];
+  state.pipelineRuns = [];
+  state.pipelineResult = null;
+  state.pipelineResultPipelineId = null;
   state.reports = null;
   state.logs = null;
   state.auth = { ...state.auth, authenticated: false, username: null, csrf: null };

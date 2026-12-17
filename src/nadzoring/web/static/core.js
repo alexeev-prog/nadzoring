@@ -8,6 +8,9 @@ const state = {
   overview: null,
   pipelines: [],
   selectedPipelineId: null,
+  pipelineRuns: [],
+  pipelineResult: null,
+  pipelineResultPipelineId: null,
   selectedCommandId: null,
   pickerFilter: "",
   pickerGroup: "",
@@ -43,6 +46,8 @@ const state = {
   exportFormats: ["json", "csv", "markdown", "yaml", "prometheus", "grafana"],
   autoRefreshTimer: null,
 };
+
+const ACCENT_CHOICES = ["default", "blue", "teal", "violet", "amber", "rose"];
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -222,10 +227,27 @@ function applyTheme(theme, persist = true) {
   }
 }
 
+function normaliseAccent(accent) {
+  const chosen = String(accent || "default").toLowerCase();
+  return ACCENT_CHOICES.includes(chosen) ? chosen : "default";
+}
+
+function applyAccent(accent, persist = true) {
+  const chosen = normaliseAccent(accent);
+  document.documentElement.dataset.accent = chosen;
+  safeStorage.set("nadzoring-accent", chosen);
+  const currentAccent = (state.preferences && state.preferences.accent) || "default";
+  if (persist && state.preferences && currentAccent !== chosen) {
+    state.preferences = { ...state.preferences, accent: chosen };
+    api("/api/settings", { method: "PUT", body: JSON.stringify({ accent: chosen }) }).catch(() => {});
+  }
+}
+
 function applyPreferences(preferences) {
   if (!preferences) return;
   state.preferences = { ...preferences };
   applyTheme(state.preferences.theme || "dark", false);
+  applyAccent(state.preferences.accent || "default", false);
   document.documentElement.dataset.density = state.preferences.compact ? "compact" : "comfortable";
   document.documentElement.classList.toggle("hide-charts", state.preferences.show_charts === false);
   document.documentElement.classList.toggle("reduce-motion", Boolean(state.preferences.reduce_motion));
@@ -238,6 +260,8 @@ function applyPreferences(preferences) {
 function initTheme() {
   const stored = safeStorage.get("nadzoring-theme");
   applyTheme(stored || "dark", false);
+  const storedAccent = safeStorage.get("nadzoring-accent");
+  applyAccent(storedAccent || "default", false);
   const toggle = () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
   $("#theme-toggle")?.addEventListener("click", toggle);
   $("#auth-theme-toggle")?.addEventListener("click", toggle);

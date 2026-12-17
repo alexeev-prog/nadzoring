@@ -30,6 +30,7 @@ LOG_LIMIT_CHOICES: tuple[int, ...] = (50, 100, 200, 500)
 CHART_POINT_CHOICES: tuple[int, ...] = (60, 120, 240, 480)
 REPORT_FORMAT_CHOICES: tuple[str, ...] = ("html", "html_table", "json", "csv", "markdown")
 _THEMES: tuple[str, ...] = ("dark", "light")
+ACCENT_CHOICES: tuple[str, ...] = ("default", "blue", "teal", "violet", "amber", "rose")
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,8 @@ class DashboardPreferences:
 
     Attributes:
         theme: Initial colour theme (``dark`` or ``light``).
+        accent: Accent colour preset (``default``, ``blue``, ``teal``,
+            ``violet``, ``amber`` or ``rose``).
         default_view: View opened when no hash is present.
         run_timeout: Default command timeout in seconds (1-600).
         auto_refresh_seconds: Automatic refresh interval; ``0`` disables it.
@@ -56,6 +59,7 @@ class DashboardPreferences:
     """
 
     theme: str = "dark"
+    accent: str = "default"
     default_view: str = "dashboard"
     run_timeout: float = 120.0
     auto_refresh_seconds: int = 0
@@ -76,6 +80,7 @@ class DashboardPreferences:
         """Return a JSON-serialisable representation."""
         return {
             "theme": self.theme,
+            "accent": self.accent,
             "default_view": self.default_view,
             "run_timeout": self.run_timeout,
             "auto_refresh_seconds": self.auto_refresh_seconds,
@@ -220,6 +225,7 @@ def update_preferences(current: DashboardPreferences, payload: Any) -> Dashboard
             raise ValueError(f"Unknown setting: {key}")
     return DashboardPreferences(
         theme=_choice_value(payload, "theme", current.theme, _THEMES),
+        accent=_choice_value(payload, "accent", current.accent, ACCENT_CHOICES),
         default_view=_choice_value(payload, "default_view", current.default_view, ALLOWED_VIEWS),
         run_timeout=_timeout_value(payload, current.run_timeout),
         auto_refresh_seconds=_auto_refresh_value(payload, current.auto_refresh_seconds),

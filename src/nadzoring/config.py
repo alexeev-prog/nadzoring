@@ -25,6 +25,12 @@ from typing import Any, cast
 import click
 
 from nadzoring.logger import get_logger
+from nadzoring.thirdparty.models import (
+    DEFAULT_THIRD_PARTY_TIMEOUT,
+    DEFAULT_TOOL_DEFINITIONS,
+    ToolDefinition,
+    parse_tool_definitions,
+)
 
 logger: Logger = get_logger(__name__)
 
@@ -74,6 +80,22 @@ interval = 60.0
 # Optional history file; defaults to the XDG state directory.
 # history_file = "~/.local/state/nadzoring/history.jsonl"
 
+[thirdparty]
+# Default timeout for external programs unless a tool overrides it.
+default_timeout = 30.0
+# Disable built-in tools without removing their configuration.
+# disabled = ["traceroute"]
+# Override built-in tools or define custom ones:
+# [thirdparty.tools.nmap]
+# binary = "/usr/bin/nmap"
+# description = "Custom nmap invocation"
+# enabled = true
+# args = ["-Pn"]
+# allowed_args = ["-sV", "-sC", "-p", "-T4", "-Pn"]
+# blocked_args = ["--script"]
+# timeout = 120.0
+# presets = { quick = ["-T4", "-F"], service = ["-sV", "-sC"] }
+
 [web]
 # Local dashboard bind address and port (overridden by CLI flags).
 host = "127.0.0.1"
@@ -107,6 +129,8 @@ class NadzoringConfig:
         monitor_interval: Default delay between monitoring cycles.
         webhook_url: Optional alert webhook used by monitoring.
         history_file: Optional history file path.
+        thirdparty_tools: Configured external program definitions.
+        thirdparty_default_timeout: Default timeout for external programs.
         web_host: Default dashboard bind address.
         web_port: Default dashboard port.
         web_auth_file: Optional dashboard auth-store path.
@@ -129,6 +153,8 @@ class NadzoringConfig:
     monitor_interval: float = DEFAULT_MONITOR_INTERVAL
     webhook_url: str | None = None
     history_file: str | None = None
+    thirdparty_tools: tuple[ToolDefinition, ...] = DEFAULT_TOOL_DEFINITIONS
+    thirdparty_default_timeout: float = DEFAULT_THIRD_PARTY_TIMEOUT
     web_host: str = "127.0.0.1"
     web_port: int = 8765
     web_auth_file: str | None = None
@@ -251,6 +277,7 @@ def config_from_mapping(data: dict[str, Any], *, source: Path | None = None) -> 
     timeouts = _section(data, "timeouts")
     dns = _section(data, "dns")
     monitor = _section(data, "monitor")
+    thirdparty = _section(data, "thirdparty")
     web = _section(data, "web")
     return NadzoringConfig(
         output=_text(cli, "output", "table") or "table",
@@ -263,6 +290,8 @@ def config_from_mapping(data: dict[str, Any], *, source: Path | None = None) -> 
         monitor_interval=_number(monitor, "interval", DEFAULT_MONITOR_INTERVAL),
         webhook_url=_text(monitor, "webhook_url"),
         history_file=_text(monitor, "history_file"),
+        thirdparty_tools=parse_tool_definitions(thirdparty),
+        thirdparty_default_timeout=_number(thirdparty, "default_timeout", DEFAULT_THIRD_PARTY_TIMEOUT),
         web_host=_text(web, "host", "127.0.0.1") or "127.0.0.1",
         web_port=_port(web, "port", 8765),
         web_auth_file=_text(web, "auth_file"),
@@ -362,6 +391,8 @@ def config_as_dict(config: NadzoringConfig) -> dict[str, Any]:
         "monitor_interval": config.monitor_interval,
         "webhook_url": config.webhook_url or "",
         "history_file": config.history_file or str(default_history_path()),
+        "thirdparty_tools": ", ".join(tool.name for tool in config.thirdparty_tools),
+        "thirdparty_default_timeout": config.thirdparty_default_timeout,
         "web_host": config.web_host,
         "web_port": config.web_port,
         "web_auth_file": config.web_auth_file or "",

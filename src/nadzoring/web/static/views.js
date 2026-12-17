@@ -16,6 +16,8 @@ function groupIcon(group) {
     trace: "activity",
     core: "layers",
     completion: "command",
+    thirdparty: "tool",
+    pipeline: "pipeline",
     general: "command",
   };
   return map[group] || "command";
@@ -150,6 +152,46 @@ function commandBadges(command) {
   ].filter(Boolean).join(" ");
 }
 
+function consoleMainHtml(selected) {
+  if (!selected) {
+    return `<div class="empty" style="padding:56px 18px">${icon("terminal")}<p>Select a command from the catalog to begin.</p><p class="faint">Forms are built from Click metadata; no command list is hard-coded in the UI.</p></div>`;
+  }
+  return `
+    <div class="card-head"><h2>${icon("terminal")} <span class="mono">${esc(selected.id)}</span></h2><div class="command-head-meta">${commandBadges(selected)}</div></div>
+    <div class="card-body">
+      ${selected.help ? `<p class="param-help">${esc(selected.help.split("\n")[0])}</p>` : ""}
+      ${commandHelpDetails(selected)}
+      ${commandForm(selected, { prefix: "", resultId: "console-result", result: state.result })}
+    </div>`;
+}
+
+function bindConsoleForm(selected) {
+  if (!selected) return;
+  const form = $("#command-form");
+  const resultRoot = $("#console-result");
+  bindCommandForm({
+    form,
+    command: selected,
+    prefix: "",
+    resultRoot,
+    getResult: () => state.result,
+    setResult: (result) => { state.result = result; },
+  });
+}
+
+function updateConsoleSelection() {
+  const selected = state.byId.get(state.selectedCommandId);
+  $$(".picker-item").forEach((item) => {
+    const active = item.dataset.command === state.selectedCommandId;
+    item.classList.toggle("active", active);
+    if (active) item.setAttribute("aria-current", "true");
+    else item.removeAttribute("aria-current");
+  });
+  const main = $("#console-main");
+  if (main) main.innerHTML = consoleMainHtml(selected);
+  bindConsoleForm(selected);
+}
+
 function renderConsole() {
   const route = parseRoute();
   const queryCommand = route.params.get("cmd");
@@ -175,15 +217,7 @@ function renderConsole() {
         <div class="picker-tools"><select id="picker-group" aria-label="Filter commands by group">${groupsOptions}</select></div>
         <div class="picker-list" id="picker-list">${commandPickerRows(state.commands)}</div>
       </aside>
-      <section class="card" id="console-main">
-        ${selected ? `
-          <div class="card-head"><h2>${icon("terminal")} <span class="mono">${esc(selected.id)}</span></h2><div class="command-head-meta">${commandBadges(selected)}</div></div>
-          <div class="card-body">
-            ${selected.help ? `<p class="param-help">${esc(selected.help.split("\n")[0])}</p>` : ""}
-            ${commandHelpDetails(selected)}
-            ${commandForm(selected, { prefix: "", resultId: "console-result", result: state.result })}
-          </div>` : `<div class="empty" style="padding:56px 18px">${icon("terminal")}<p>Select a command from the catalog to begin.</p><p class="faint">Forms are built from Click metadata; no command list is hard-coded in the UI.</p></div>`}
-      </section>
+      <section class="card" id="console-main">${consoleMainHtml(selected)}</section>
     </div>`;
   $("#command-search")?.addEventListener("input", (event) => {
     state.pickerFilter = event.target.value;
@@ -196,28 +230,21 @@ function renderConsole() {
   $("#picker-list")?.addEventListener("click", (event) => {
     const button = event.target.closest("[data-command]");
     if (!button) return;
-    state.selectedCommandId = button.dataset.command;
+    const commandId = button.dataset.command;
+    if (state.selectedCommandId === commandId) return;
+    state.selectedCommandId = commandId;
     state.result = null;
-    state.pickerFilter = "";
-    history.replaceState(null, "", `#console?cmd=${encodeURIComponent(state.selectedCommandId)}`);
-    renderConsole();
+    const params = new URLSearchParams();
+    params.set("cmd", commandId);
+    if (state.pickerGroup) params.set("group", state.pickerGroup);
+    history.replaceState(null, "", `#console?${params.toString()}`);
+    updateConsoleSelection();
   });
   $("#clear-group")?.addEventListener("click", () => {
     state.pickerGroup = "";
     navigate("#console");
   });
-  if (selected) {
-    const form = $("#command-form");
-    const resultRoot = $("#console-result");
-    bindCommandForm({
-      form,
-      command: selected,
-      prefix: "",
-      resultRoot,
-      getResult: () => state.result,
-      setResult: (result) => { state.result = result; },
-    });
-  }
+  bindConsoleForm(selected);
 }
 
 const MONITORABLE_FALLBACK = [
@@ -1116,9 +1143,19 @@ const SETTINGS_VIEW_OPTIONS = [
   ["help", "Help"],
 ];
 
+const SETTINGS_ACCENT_OPTIONS = [
+  ["default", "Graphite"],
+  ["blue", "Blue"],
+  ["teal", "Teal"],
+  ["violet", "Violet"],
+  ["amber", "Amber"],
+  ["rose", "Rose"],
+];
+
 function settingsDefaults() {
   return state.preferencesDefaults || {
     theme: "dark",
+    accent: "default",
     default_view: "dashboard",
     run_timeout: 120,
     auto_refresh_seconds: 0,
@@ -1143,6 +1180,7 @@ function settingsCurrent() {
 
 function applySettingsPreview(preferences) {
   applyTheme(preferences.theme, false);
+  applyAccent(preferences.accent, false);
   document.documentElement.dataset.density = preferences.compact ? "compact" : "comfortable";
   document.documentElement.classList.toggle("hide-charts", preferences.show_charts === false);
   document.documentElement.classList.toggle("reduce-motion", Boolean(preferences.reduce_motion));
@@ -1151,6 +1189,8 @@ function applySettingsPreview(preferences) {
 function fillSettingsForm(preferences) {
   const theme = document.querySelector(`input[name="setting-theme"][value="${preferences.theme}"]`);
   if (theme) theme.checked = true;
+  const accent = document.querySelector(`input[name="setting-accent"][value="${preferences.accent || "default"}"]`);
+  if (accent) accent.checked = true;
   const compact = $("#setting-compact");
   if (compact) compact.checked = Boolean(preferences.compact);
   const charts = $("#setting-show-charts");
@@ -1188,6 +1228,7 @@ function fillSettingsForm(preferences) {
 
 function readSettingsForm() {
   const checkedTheme = document.querySelector('input[name="setting-theme"]:checked');
+  const checkedAccent = document.querySelector('input[name="setting-accent"]:checked');
   const timeoutInput = $("#setting-run-timeout");
   const timeoutRaw = Number(timeoutInput?.value);
   const timeoutError = !Number.isFinite(timeoutRaw) || timeoutRaw < 1 || timeoutRaw > 600
@@ -1202,6 +1243,7 @@ function readSettingsForm() {
   return {
     preferences: {
       theme: checkedTheme ? checkedTheme.value : "dark",
+      accent: checkedAccent ? checkedAccent.value : "default",
       compact: Boolean($("#setting-compact")?.checked),
       show_charts: Boolean($("#setting-show-charts")?.checked),
       default_view: $("#setting-default-view")?.value || "dashboard",
@@ -1285,7 +1327,7 @@ function renderSettings() {
   if (!reportFormats.includes(currentReportFormat)) reportFormats.push(currentReportFormat);
   $("#view").innerHTML = `
     <div class="page-head">
-      <div><h1>Dashboard settings</h1><p>Configure appearance, startup behaviour, refresh, network monitoring, command timeout, tables and exports. Preferences are stored server-side in the dashboard state directory with owner-only permissions.</p></div>
+      <div><h1>Dashboard settings</h1><p>Configure appearance, accent colours, startup behaviour, refresh, network monitoring, command timeout, tables and exports. Preferences are stored server-side in the dashboard state directory with owner-only permissions.</p></div>
       <div class="page-actions">
         <span class="badge muted" id="settings-dirty-state">All changes saved</span>
         <button class="btn" id="settings-reset" type="button">${icon("refresh")} <span>Reset defaults</span></button>
@@ -1301,6 +1343,12 @@ function renderSettings() {
             <div class="segmented-control" role="radiogroup" aria-label="Theme">
               <label class="seg-option"><input type="radio" name="setting-theme" value="dark" ${preferences.theme !== "light" ? "checked" : ""}><span>Dark</span></label>
               <label class="seg-option"><input type="radio" name="setting-theme" value="light" ${preferences.theme === "light" ? "checked" : ""}><span>Light</span></label>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div><strong>Accent colour</strong><span>Applied to primary buttons, switches, active navigation and focus highlights</span></div>
+            <div class="accent-picker" role="radiogroup" aria-label="Accent colour">
+              ${SETTINGS_ACCENT_OPTIONS.map(([value, label]) => `<label class="accent-option" title="${label}"><input type="radio" name="setting-accent" value="${value}" aria-label="${label}" ${(preferences.accent || "default") === value ? "checked" : ""}><span class="accent-swatch accent-${value}"></span></label>`).join("")}
             </div>
           </div>
           <div class="setting-row">
