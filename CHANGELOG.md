@@ -1,64 +1,361 @@
 # Changelog
-## [0.6.0](https://github.com/alexeev-prog/nadzoring/releases/tag/v0.6.0) - 2026-12-14
+## [0.6.0](https://github.com/alexeev-prog/nadzoring/releases/tag/v0.6.0) - 2026-12-15
+
+### Bug Fixes
+
+- Fix: fix small bugs and add color highlight in shell and improve interactive mode([9238c91](https://github.com/alexeev-prog/nadzoring/commit/9238c91bf7f934147dceae4c1d86a55aa607cca8))
+- Fix linter errors([cb5d00f](https://github.com/alexeev-prog/nadzoring/commit/cb5d00fb27fc8796a68c0830ce95281dd32be0fe))
+
+### Build System
+
+- Build(deps): bump astral-sh/setup-uv from 10.3.1 to 10.3.2
+
+Bumps [astral-sh/setup-uv](https://github.com/astral-sh/setup-uv) from 10.3.1 to 10.3.2.
+- [Release notes](https://github.com/astral-sh/setup-uv/releases)
+- [Commits](https://github.com/astral-sh/setup-uv/compare/v10.3.1...v10.3.2)
+
+---
+updated-dependencies:
+- dependency-name: astral-sh/setup-uv
+  dependency-version: 10.3.2
+  dependency-type: direct:production
+  update-type: version-update:semver-patch
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>([064ff14](https://github.com/alexeev-prog/nadzoring/commit/064ff14e41c49ab3c53b0a4a33929ec577b2763a))
+- Build(deps-dev): bump pytest from 9.0.3 to 9.1.1
+
+Bumps [pytest](https://github.com/pytest-dev/pytest) from 9.0.3 to 9.1.1.
+- [Release notes](https://github.com/pytest-dev/pytest/releases)
+- [Changelog](https://github.com/pytest-dev/pytest/blob/main/CHANGELOG.rst)
+- [Commits](https://github.com/pytest-dev/pytest/compare/9.0.3...9.1.1)
+
+---
+updated-dependencies:
+- dependency-name: pytest
+  dependency-version: 9.1.1
+  dependency-type: direct:development
+  update-type: version-update:semver-minor
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>([e4d27c6](https://github.com/alexeev-prog/nadzoring/commit/e4d27c6968a83c6bdfea55b6b4657056aa0f0436))
+- Build(deps): bump click from 8.3.3 to 8.5.0
+
+Bumps [click](https://github.com/pallets/click) from 8.3.3 to 8.5.0.
+- [Release notes](https://github.com/pallets/click/releases)
+- [Changelog](https://github.com/pallets/click/blob/main/CHANGES.md)
+- [Commits](https://github.com/pallets/click/compare/8.3.3...8.5.0)
+
+---
+updated-dependencies:
+- dependency-name: click
+  dependency-version: 8.5.0
+  dependency-type: direct:production
+  update-type: version-update:semver-minor
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>([1ee81e3](https://github.com/alexeev-prog/nadzoring/commit/1ee81e3a7a60300e61114c371bb2fad7b148c182))
+- Build(deps): bump ping3 from 5.1.5 to 5.1.6
+
+Bumps [ping3](https://github.com/kyan001/ping3) from 5.1.5 to 5.1.6.
+- [Release notes](https://github.com/kyan001/ping3/releases)
+- [Changelog](https://github.com/kyan001/ping3/blob/master/CHANGELOG.md)
+- [Commits](https://github.com/kyan001/ping3/commits/v5.1.6)
+
+---
+updated-dependencies:
+- dependency-name: ping3
+  dependency-version: 5.1.6
+  dependency-type: direct:production
+  update-type: version-update:semver-patch
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>([6fb793e](https://github.com/alexeev-prog/nadzoring/commit/6fb793e3039b7a589f1f86ff66aadb3a97721aaf))
+- Build(deps-dev): bump ruff from 0.15.13 to 0.17.1
+
+Bumps [ruff](https://github.com/astral-sh/ruff) from 0.15.13 to 0.17.1.
+- [Release notes](https://github.com/astral-sh/ruff/releases)
+- [Changelog](https://github.com/astral-sh/ruff/blob/main/CHANGELOG.md)
+- [Commits](https://github.com/astral-sh/ruff/compare/0.15.13...0.17.1)
+
+---
+updated-dependencies:
+- dependency-name: ruff
+  dependency-version: 0.17.1
+  dependency-type: direct:development
+  update-type: version-update:semver-minor
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>([e47170e](https://github.com/alexeev-prog/nadzoring/commit/e47170efd063c41aa9693399f1f7cbb4813637a7))
+- Build(deps): bump geopy from 2.4.1 to 2.5.0
+
+Bumps [geopy](https://github.com/geopy/geopy) from 2.4.1 to 2.5.0.
+- [Release notes](https://github.com/geopy/geopy/releases)
+- [Changelog](https://github.com/geopy/geopy/blob/master/docs/changelog_2xx.rst)
+- [Commits](https://github.com/geopy/geopy/compare/2.4.1...2.5.0)
+
+---
+updated-dependencies:
+- dependency-name: geopy
+  dependency-version: 2.5.0
+  dependency-type: direct:production
+  update-type: version-update:semver-minor
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>([0994b44](https://github.com/alexeev-prog/nadzoring/commit/0994b4446dac08871a5c632e4fbc4caa8a94a6c4))
+- Build(deps-dev): bump sphinx from 9.1.0 to 9.1.1
+
+Bumps [sphinx](https://github.com/sphinx-doc/sphinx) from 9.1.0 to 9.1.1.
+- [Release notes](https://github.com/sphinx-doc/sphinx/releases)
+- [Changelog](https://github.com/sphinx-doc/sphinx/blob/master/CHANGES.rst)
+- [Commits](https://github.com/sphinx-doc/sphinx/compare/v9.1.0...v9.1.1)
+
+---
+updated-dependencies:
+- dependency-name: sphinx
+  dependency-version: 9.1.1
+  dependency-type: direct:development
+  update-type: version-update:semver-patch
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>([2687b35](https://github.com/alexeev-prog/nadzoring/commit/2687b355b70168072c6f583c418245c04cd84f61))
+- Build(deps-dev): bump sphinx from 9.1.0 to 9.1.1 (#181)([dd89971](https://github.com/alexeev-prog/nadzoring/commit/dd899716a7a42d79c3fb21121fa4062e56a624db))
+- Build(deps): bump geopy from 2.4.1 to 2.5.0 (#180)([32b30a3](https://github.com/alexeev-prog/nadzoring/commit/32b30a3a8699788ee225130fa8044da1bd6e726a))
+- Build(deps-dev): bump ruff from 0.15.13 to 0.17.1 (#179)([15cdd34](https://github.com/alexeev-prog/nadzoring/commit/15cdd34f146906e3a487f44635ac6e6b503628c7))
+- Build(deps): bump ping3 from 5.1.5 to 5.1.6 (#178)([578f1d2](https://github.com/alexeev-prog/nadzoring/commit/578f1d20527c639e6fcc89de376b7223bc4f979d))
+- Build(deps): bump click from 8.3.3 to 8.5.0 (#177)([abc9f53](https://github.com/alexeev-prog/nadzoring/commit/abc9f536d77a1547a07742ea6bd492071baf5b35))
+- Build(deps-dev): bump pytest from 9.0.3 to 9.1.1 (#176)([a791b54](https://github.com/alexeev-prog/nadzoring/commit/a791b549bb1dc8c82d9e341c507469630511f80a))
+- Build(deps): bump astral-sh/setup-uv from 10.3.1 to 10.3.2 (#175)([29bd573](https://github.com/alexeev-prog/nadzoring/commit/29bd573fc6d8d17eea3ac72ba86d4871c1d6ce07))
+- Build(deps-dev): bump types-pysocks
+
+Bumps [types-pysocks](https://github.com/python/typeshed) from 1.7.1.20260508 to 1.7.1.20260518.
+- [Commits](https://github.com/python/typeshed/commits)
+
+---
+updated-dependencies:
+- dependency-name: types-pysocks
+  dependency-version: 1.7.1.20260518
+  dependency-type: direct:development
+  update-type: version-update:semver-patch
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>([eade468](https://github.com/alexeev-prog/nadzoring/commit/eade4682885049dd3b3e03cf9a6781072bc4f09d))
+- Build(deps): bump packaging from 26.0 to 26.3
+
+Bumps [packaging](https://github.com/pypa/packaging) from 26.0 to 26.3.
+- [Release notes](https://github.com/pypa/packaging/releases)
+- [Changelog](https://github.com/pypa/packaging/blob/main/CHANGELOG.rst)
+- [Commits](https://github.com/pypa/packaging/compare/26.0...26.3)
+
+---
+updated-dependencies:
+- dependency-name: packaging
+  dependency-version: '26.3'
+  dependency-type: direct:production
+  update-type: version-update:semver-minor
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>([9b31ecd](https://github.com/alexeev-prog/nadzoring/commit/9b31ecdfdefd180242765d7404b7d4568720d6ef))
+- Build(deps): bump certifi from 2026.4.22 to 2026.10.19
+
+Bumps [certifi](https://github.com/certifi/python-certifi) from 2026.4.22 to 2026.10.19.
+- [Commits](https://github.com/certifi/python-certifi/compare/2026.04.22...2026.10.19)
+
+---
+updated-dependencies:
+- dependency-name: certifi
+  dependency-version: 2026.10.19
+  dependency-type: direct:production
+  update-type: version-update:semver-minor
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>([3b0fbbf](https://github.com/alexeev-prog/nadzoring/commit/3b0fbbf7707f36be01155ac50ed6f894b6b7de45))
+- Build(deps): bump pandas from 3.0.3 to 3.1.0
+
+Bumps [pandas](https://github.com/pandas-dev/pandas) from 3.0.3 to 3.1.0.
+- [Release notes](https://github.com/pandas-dev/pandas/releases)
+- [Commits](https://github.com/pandas-dev/pandas/compare/v3.0.3...v3.1.0)
+
+---
+updated-dependencies:
+- dependency-name: pandas
+  dependency-version: 3.1.0
+  dependency-type: direct:production
+  update-type: version-update:semver-minor
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>([77c5615](https://github.com/alexeev-prog/nadzoring/commit/77c561517c361e351e6699166db29a1895e37ac2))
+- Build(deps-dev): bump mypy from 2.1.0 to 2.4.0
+
+Bumps [mypy](https://github.com/python/mypy) from 2.1.0 to 2.4.0.
+- [Changelog](https://github.com/python/mypy/blob/master/CHANGELOG.md)
+- [Commits](https://github.com/python/mypy/compare/v2.1.0...v2.4.0)
+
+---
+updated-dependencies:
+- dependency-name: mypy
+  dependency-version: 2.4.0
+  dependency-type: direct:development
+  update-type: version-update:semver-minor
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>([08104c4](https://github.com/alexeev-prog/nadzoring/commit/08104c4a3d5860d11dfb3798547a395f2361745c))
+- Build(deps-dev): bump types-tabulate
+
+Bumps [types-tabulate](https://github.com/python/typeshed) from 0.10.0.20260508 to 0.10.0.20261006.
+- [Commits](https://github.com/python/typeshed/commits)
+
+---
+updated-dependencies:
+- dependency-name: types-tabulate
+  dependency-version: 0.10.0.20261006
+  dependency-type: direct:development
+  update-type: version-update:semver-patch
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>([7012933](https://github.com/alexeev-prog/nadzoring/commit/701293393704439bf8fcb3c1bd61912335e25df6))
+- Build(deps-dev): bump types-tabulate from 0.10.0.20260508 to 0.10.0.20261006 (#187)([f3b0d31](https://github.com/alexeev-prog/nadzoring/commit/f3b0d3127fbaf3f11b4dd4d652fb9ddab9cf2e0c))
+- Build(deps-dev): bump mypy from 2.1.0 to 2.4.0 (#186)([a61cfbd](https://github.com/alexeev-prog/nadzoring/commit/a61cfbd36cfb29137ef97a476b7a2346499529c1))
+- Build(deps): bump pandas from 3.0.3 to 3.1.0 (#185)([216a69d](https://github.com/alexeev-prog/nadzoring/commit/216a69dd7f070c712c38f0bc129f28c8b3629421))
+- Build(deps): bump certifi from 2026.4.22 to 2026.10.19 (#184)([5fa7d3e](https://github.com/alexeev-prog/nadzoring/commit/5fa7d3ee5d47ba7421a6d59a224c81ccd25c9abd))
+- Build(deps): bump packaging from 26.0 to 26.3 (#183)([d9e853d](https://github.com/alexeev-prog/nadzoring/commit/d9e853da59076e560274ca00df57f66e176d70fa))
+- Build(deps-dev): bump types-pysocks from 1.7.1.20260508 to 1.7.1.20260518 (#182)([5d2aab1](https://github.com/alexeev-prog/nadzoring/commit/5d2aab147c430da0fb4f32351393a73bf45eb46c))
+- Build(deps): bump python-dateutil from 2.9.0.post0 to 3.0.0
+
+Bumps [python-dateutil](https://github.com/dateutil/dateutil) from 2.9.0.post0 to 3.0.0.
+- [Release notes](https://github.com/dateutil/dateutil/releases)
+- [Changelog](https://github.com/dateutil/dateutil/blob/master/NEWS)
+- [Commits](https://github.com/dateutil/dateutil/compare/2.9.0.post0...3.0.0)
+
+---
+updated-dependencies:
+- dependency-name: python-dateutil
+  dependency-version: 3.0.0
+  dependency-type: direct:production
+  update-type: version-update:semver-major
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>([fe78830](https://github.com/alexeev-prog/nadzoring/commit/fe78830ef59e09682e326d6f5aad44d02e07d17d))
+- Build(deps): bump certifi from 2026.10.19 to 2026.10.23
+
+Bumps [certifi](https://github.com/certifi/python-certifi) from 2026.10.19 to 2026.10.23.
+- [Commits](https://github.com/certifi/python-certifi/compare/2026.10.19...2026.10.23)
+
+---
+updated-dependencies:
+- dependency-name: certifi
+  dependency-version: 2026.10.23
+  dependency-type: direct:production
+  update-type: version-update:semver-patch
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>([09af4ad](https://github.com/alexeev-prog/nadzoring/commit/09af4ad0350def976948220e89d33cde04f097fd))
+- Build(deps-dev): bump nox from 2026.4.10 to 2026.10.20
+
+Bumps [nox](https://github.com/wntrblm/nox) from 2026.4.10 to 2026.10.20.
+- [Release notes](https://github.com/wntrblm/nox/releases)
+- [Changelog](https://github.com/wntrblm/nox/blob/main/CHANGELOG.md)
+- [Commits](https://github.com/wntrblm/nox/compare/2026.04.10...2026.10.20)
+
+---
+updated-dependencies:
+- dependency-name: nox
+  dependency-version: 2026.10.20
+  dependency-type: direct:development
+  update-type: version-update:semver-minor
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>([ac87e88](https://github.com/alexeev-prog/nadzoring/commit/ac87e882dc6923b2eb4383c301662ac6645351b0))
+- Build(deps-dev): bump mutmut from 3.5.0 to 3.8.0
+
+Bumps [mutmut](https://github.com/boxed/mutmut) from 3.5.0 to 3.8.0.
+- [Release notes](https://github.com/boxed/mutmut/releases)
+- [Changelog](https://github.com/boxed/mutmut/blob/main/HISTORY.rst)
+- [Commits](https://github.com/boxed/mutmut/compare/3.5.0...3.8.0)
+
+---
+updated-dependencies:
+- dependency-name: mutmut
+  dependency-version: 3.8.0
+  dependency-type: direct:development
+  update-type: version-update:semver-minor
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>([c5ba5b2](https://github.com/alexeev-prog/nadzoring/commit/c5ba5b2497128a50c205c9529082a6ee26ecaebf))
+- Build(deps-dev): bump ruff from 0.17.1 to 0.17.2
+
+Bumps [ruff](https://github.com/astral-sh/ruff) from 0.17.1 to 0.17.2.
+- [Release notes](https://github.com/astral-sh/ruff/releases)
+- [Changelog](https://github.com/astral-sh/ruff/blob/main/CHANGELOG.md)
+- [Commits](https://github.com/astral-sh/ruff/compare/0.17.1...0.17.2)
+
+---
+updated-dependencies:
+- dependency-name: ruff
+  dependency-version: 0.17.2
+  dependency-type: direct:development
+  update-type: version-update:semver-patch
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>([182569e](https://github.com/alexeev-prog/nadzoring/commit/182569e9242945f67ed50e307303c76ba6406f93))
+- Build(deps-dev): bump git-cliff from 2.13.1 to 2.14.2
+
+Bumps [git-cliff](https://github.com/orhun/git-cliff) from 2.13.1 to 2.14.2.
+- [Release notes](https://github.com/orhun/git-cliff/releases)
+- [Changelog](https://github.com/orhun/git-cliff/blob/main/CHANGELOG.md)
+- [Commits](https://github.com/orhun/git-cliff/compare/v2.13.1...v2.14.2)
+
+---
+updated-dependencies:
+- dependency-name: git-cliff
+  dependency-version: 2.14.2
+  dependency-type: direct:development
+  update-type: version-update:semver-minor
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>([cf03b46](https://github.com/alexeev-prog/nadzoring/commit/cf03b46af2a6737af5d05fb9d569bc08a44d6ec9))
+- Build(deps): bump astral-sh/setup-uv from 10.3.2 to 10.3.3
+
+Bumps [astral-sh/setup-uv](https://github.com/astral-sh/setup-uv) from 10.3.2 to 10.3.3.
+- [Release notes](https://github.com/astral-sh/setup-uv/releases)
+- [Commits](https://github.com/astral-sh/setup-uv/compare/v10.3.2...v10.3.3)
+
+---
+updated-dependencies:
+- dependency-name: astral-sh/setup-uv
+  dependency-version: 10.3.3
+  dependency-type: direct:production
+  update-type: version-update:semver-patch
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>([71ec32f](https://github.com/alexeev-prog/nadzoring/commit/71ec32f4e4d8e3f54cdc11d6ccfd831b6094ab1b))
+- Build(deps): bump astral-sh/setup-uv from 10.3.2 to 10.3.3 (#194)([4b55aef](https://github.com/alexeev-prog/nadzoring/commit/4b55aef10c338d1a863e50276a3a877d88d1640c))
+- Build(deps-dev): bump git-cliff from 2.13.1 to 2.14.2 (#193)([595227e](https://github.com/alexeev-prog/nadzoring/commit/595227e628700a9d5bee0006b6c1227298082871))
+- Build(deps-dev): bump ruff from 0.17.1 to 0.17.2 (#192)([9b26cca](https://github.com/alexeev-prog/nadzoring/commit/9b26ccade7396db631b45be95d6a0d5b036ed9ec))
+- Build(deps-dev): bump mutmut from 3.5.0 to 3.8.0 (#191)([09a3919](https://github.com/alexeev-prog/nadzoring/commit/09a39197b0d6fb0e8de4a6598f6405d18250a09e))
+- Build(deps-dev): bump nox from 2026.4.10 to 2026.10.20 (#190)([f60ce42](https://github.com/alexeev-prog/nadzoring/commit/f60ce421da6ed65ab47393a4d48d1d02a38e91ad))
+- Build(deps): bump certifi from 2026.10.19 to 2026.10.23 (#189)([1757b69](https://github.com/alexeev-prog/nadzoring/commit/1757b691a8f269bb966aacef01b3c04e672ca8f3))
+- Build(deps): bump python-dateutil from 2.9.0.post0 to 3.0.0 (#188)([df32ccc](https://github.com/alexeev-prog/nadzoring/commit/df32ccc5adae1ab25ccecdcd7beb7ffe7b6089a1))
+
+### Code Refactoring
+
+- Refactor: apply linter to code([c633036](https://github.com/alexeev-prog/nadzoring/commit/c6330366731f01acb35ba41ae57616ca1f45dd41))
+
+### Documentation
+
+- Docs: update CHANGELOG.md for v0.5.0 [skip ci]([6aaa27d](https://github.com/alexeev-prog/nadzoring/commit/6aaa27da3cdfaa8dd55bceb1e067dc6e4be0cf80))
 
 ### Features
 
-- Add optional `nadzoring.toml` configuration with XDG/`NADZORING_CONFIG`
-  resolution, `config show/path/init` commands, proxy precedence and timeout
-  defaults.
-- Apply proxy configuration to every command and honour `NADZORING_PROXY`.
-- Add JSONL observation history, `history show/summary/trend/path` and
-  `--watch` mode with change annotations.
-- Add unified `monitor` group (HTTP, TCP, certificate, suite files, generic
-  report and webhook alerts).
-- Add DNS commands `zone`, `dnssec`, `doh`, `validate-email-format`, `idn`.
-- Add security commands `check-caa`, `check-hsts`, `ct-log`,
-  `check-open-ports`, `check-dane` and offline `password-strength`.
-- Add network commands `bandwidth-test`, `latency-trend`, `interface`,
-  `dns-leak-test` and MTR-style `traceroute --continuous`.
-- Add `arp scan`, `block status` (exit codes) and `block report`.
-- Add `http` (`status`, `headers`, `methods`, `sitemap`), `trace site`,
-  `asn` (`ip`, `route-announce`) and `isitup is-down` / top-level `is-down`.
-- Add `markdown` output format and Sphinx API documentation for new modules.
-- Make package version single-sourced from `src/nadzoring/__init__.py` with
-  `scripts/bump_version.py` and the `bump` nox session.
-- Add `web serve` local dashboard with typed, validated forms for every CLI
-  command, neutral dark/light themes, dependency-free SVG charts and search.
-- Add Prometheus/Grafana/JSON/CSV/Markdown/YAML result export API and UI,
-  persistent dashboard settings (`/api/settings`), network monitoring tab with
-  grouped tools and quick actions, mobile drawer navigation and responsive
-  bottom-sheet dialogs.
-- Add dashboard authentication: scrypt passwords, TOTP, hardened sessions,
-  CSRF protection, login rate limiting, security headers and `web auth
-  setup/status` commands.
-- Add persistent dashboard reports (HTML/HTML table/JSON/CSV/Markdown with
-  preview/download), redacted activity logs, monitoring menu and charts.
-- Enhance pipelines with typed step editing, retries, per-step/pipeline
-  timeouts, cloning and structured step results; add `[web]` configuration.
-- Add server-side argument validation, robust JSON extraction, atomic state
-  writes, fail-closed auth checks and timeout process-group cleanup.
-- Add scheduled network monitoring chart widgets with per-widget probe
-  intervals, persistent chart history, drag/move ordering, grouping, layout
-  save/reset, edit/run-now actions and live chart refresh settings.
-- Improve dashboard settings UX (monitoring window/live refresh, unsaved-change
-  state, inline validation, owner-only preference files) and result toolbar
-  responsiveness so action groups wrap instead of overlapping.
-- Harden web security with same-origin Origin/Fetch Metadata checks, strict JSON
-  content type enforcement, bounded query/credential validation, expanded
-  security headers (CORP, robots, cross-domain policy, masked Server), request
-  limits and safer widget parameter filtering.
-- Add a Prometheus `/metrics` endpoint with dashboard, run, observation and
-  monitoring-widget metrics, bearer-token authentication via
-  `[web].metrics_token` / `NADZORING_METRICS_TOKEN` /
-  `NADZORING_METRICS_TOKEN_FILE`, and bounded session storage.
-- Add deployment integrations under `deploy/`: Docker web image, Compose stack
-  (dashboard, Nginx TLS, Prometheus, provisioned Grafana), Kubernetes manifests
-  with security context, Ingress, NetworkPolicy and ServiceMonitor, plus a
-  hardened systemd unit and a detailed deployment guide.
-- Add more dashboard settings (history/log defaults, chart points, default
-  report format, destructive-action confirmation, reduce motion), an
-  integrations settings panel showing metrics status, and reduce-motion support.
+- Add rkn-block command group, improve typing([7aaddf7](https://github.com/alexeev-prog/nadzoring/commit/7aaddf7f2b5102f14886b6dd4d92548d94d0b0a1))
+- Add rkn-block command group, improve typing (#202)([ef19779](https://github.com/alexeev-prog/nadzoring/commit/ef197796a09b4a893ae030d264351ea1c94fca50))
+- Add new groups and commands, improve documentation and typing([03e0178](https://github.com/alexeev-prog/nadzoring/commit/03e01780aeb9ad4d178efa61fe86d54767b91d58))
 
+### Other Changes
+
+- Update docs([d09ff0d](https://github.com/alexeev-prog/nadzoring/commit/d09ff0d0a931ec180c7b7b4fc83663559a5bdd1d))
+- Apply linter fixes and fix docs([74b12b1](https://github.com/alexeev-prog/nadzoring/commit/74b12b19fc13808ea266f25132eae64a31ff66da))
+- Update([c82cd65](https://github.com/alexeev-prog/nadzoring/commit/c82cd65837a3bc09df7d492e04eb65cda2e4342a))
 ## [0.5.0](https://github.com/alexeev-prog/nadzoring/releases/tag/v0.5.0) - 2026-10-28
 
 ### Dependencies
