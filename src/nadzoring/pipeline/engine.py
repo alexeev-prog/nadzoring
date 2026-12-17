@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import uuid
 from collections.abc import Callable
@@ -84,6 +85,14 @@ def _serialize_artifact(content: Any) -> tuple[str, str, int, bool]:
     return text, content_type, len(text.encode("utf-8")), truncated
 
 
+def _artifact_name(name: str, suffix: str) -> str:
+    """Apply an optional suffix before a filename extension."""
+    if not suffix:
+        return name
+    stem, separator, extension = name.rpartition(".")
+    return f"{stem}{suffix}.{extension}" if separator else f"{name}{suffix}"
+
+
 def _collect_artifacts(
     raw_artifacts: Any,
     context: dict[str, Any],
@@ -91,6 +100,7 @@ def _collect_artifacts(
     step_id: str,
     stage: str,
     collected: list[dict[str, Any]],
+    name_suffix: str = "",
 ) -> list[dict[str, Any]]:
     """Resolve and collect artifacts declared by one step."""
     step_artifacts: list[dict[str, Any]] = []
@@ -102,7 +112,7 @@ def _collect_artifacts(
         content = resolve_templates(item.get("content", ""), context)
         text, content_type, size, truncated = _serialize_artifact(content)
         artifact = {
-            "name": item["name"],
+            "name": _artifact_name(item["name"], name_suffix),
             "step_id": step_id,
             "stage": stage,
             "content": text,
@@ -265,6 +275,29 @@ def _stage_summaries(pipeline: dict[str, Any], results: list[dict[str, Any]]) ->
     return summaries
 
 
+def _matrix_combinations(matrix: Any) -> list[dict[str, Any] | None]:
+    """Return cartesian matrix combinations, or ``[None]`` for a plain step."""
+    if not isinstance(matrix, dict) or not matrix:
+        return [None]
+    keys = list(matrix)
+    values = [matrix[key] if isinstance(matrix[key], list) else [] for key in keys]
+    return [dict(zip(keys, combination, strict=True)) for combination in itertools.product(*values)]
+
+
+def _variant_label(label: str, matrix: dict[str, Any] | None) -> str:
+    """Append matrix coordinates to a human-readable step label."""
+    if matrix is None:
+        return label
+    summary = ", ".join(f"{key}={value}" for key, value in matrix.items())
+    return f"{label} [{summary}]"
+
+
+def _emit(observer: Callable[[str, dict[str, Any]], None] | None, event: str, payload: dict[str, Any]) -> None:
+    """Notify an optional execution observer without changing results."""
+    if observer is not None:
+        observer(event, payload)
+
+
 async def execute_pipeline(
     pipeline: dict[str, Any],
     *,
@@ -272,8 +305,9 @@ async def execute_pipeline(
     timeout: float | None = None,
     runner: Callable[..., Any] | None = None,
     inputs: dict[str, Any] | None = None,
+    observer: Callable[[str, dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
-    """Execute a pipeline sequentially with stages, conditions and artifacts.
+    """Execute a pipeline sequentially with stages, conditions, matrices and artifacts.
 
     Args:
         pipeline: Stored or normalised pipeline dictionary.
@@ -281,6 +315,8 @@ async def execute_pipeline(
         timeout: Per-step timeout fallback in seconds.
         runner: Async callable replacing :func:`run_command` in tests.
         inputs: Optional runtime overrides for declared pipeline inputs.
+        observer: Optional callback receiving ``start``, ``step_start``,
+            ``step_complete`` and ``complete`` events.
 
     Returns:
         Detailed result with ``ok``, ``steps``, ``stages``, ``logs``,
@@ -303,6 +339,15 @@ async def execute_pipeline(
     logs: list[dict[str, Any]] = []
     ok = True
     stopped_early = False
+    _emit(observer, "start", {
+        "pipeline": {
+            "id": pipeline.get("id"),
+            "name": pipeline.get("name"),
+            "description": pipeline.get("description", ""),
+        },
+        "steps": len(steps),
+        "started_at": started_at,
+    })
 
     for position, step in enumerate(steps):
         if not isinstance(step, dict):
@@ -313,119 +358,150 @@ async def execute_pipeline(
         label = str(step.get("label") or command)
         retries = int(step.get("retries") or 0)
         step_timeout = step.get("timeout") or pipeline.get("timeout") or timeout
-        condition, condition_met, condition_error = _condition_state(step, context)
-        if condition_error is not None:
-            result_dict = _synthetic_result(
-                command,
-                ok=False,
-                error=f"Invalid condition: {condition_error}",
-                values={},
+        has_matrix = isinstance(step.get("matrix"), dict) and bool(step["matrix"])
+        combinations = _matrix_combinations(step.get("matrix"))
+        matrix_results: list[dict[str, Any]] = []
+        stop_after_step = False
+        for combo_index, combo in enumerate(combinations):
+            variant_id = step_id if combo is None else f"{step_id}[{combo_index + 1}]"
+            variant_label = _variant_label(label, combo)
+            step_context = context if combo is None else {**context, "matrix": combo}
+            condition, condition_met, condition_error = _condition_state(step, step_context)
+            _emit(observer, "step_start", {
+                "index": position + 1,
+                "id": variant_id,
+                "stage": stage,
+                "command": command,
+                "label": variant_label,
+                "matrix": combo,
+            })
+            if condition_error is not None:
+                result_dict = _synthetic_result(
+                    command,
+                    ok=False,
+                    error=f"Invalid condition: {condition_error}",
+                    values={},
+                )
+                entry = _base_entry(
+                    position=position,
+                    step_id=variant_id,
+                    stage=stage,
+                    command=command,
+                    label=variant_label,
+                    values={},
+                    attempts=0,
+                    retries=retries,
+                    timeout=step_timeout,
+                    condition=condition,
+                    condition_met=False,
+                    skipped=False,
+                    status="failed",
+                    result=result_dict,
+                    artifacts=[],
+                )
+                results.append(entry)
+                matrix_results.append(entry)
+                _record_context_result(context, position, variant_id, result_dict)
+                logs.append({
+                    "stage": stage,
+                    "step_id": variant_id,
+                    "level": "error",
+                    "stream": "system",
+                    "message": f"{variant_label} failed: invalid condition: {condition_error}",
+                })
+                _emit(observer, "step_complete", {"entry": entry})
+                ok = False
+                if stop_on_error and not bool(step.get("continue_on_error")):
+                    stopped_early = True
+                    stop_after_step = True
+                    break
+                continue
+            if not condition_met:
+                result_dict = _synthetic_result(command, ok=True, values={})
+                entry = _base_entry(
+                    position=position,
+                    step_id=variant_id,
+                    stage=stage,
+                    command=command,
+                    label=variant_label,
+                    values={},
+                    attempts=0,
+                    retries=retries,
+                    timeout=step_timeout,
+                    condition=condition,
+                    condition_met=False,
+                    skipped=True,
+                    status="skipped",
+                    result=result_dict,
+                    artifacts=[],
+                )
+                results.append(entry)
+                matrix_results.append(entry)
+                _record_context_result(context, position, variant_id, result_dict)
+                logs.append({
+                    "stage": stage,
+                    "step_id": variant_id,
+                    "level": "info",
+                    "stream": "system",
+                    "message": f"{variant_label} skipped: condition not met",
+                })
+                _emit(observer, "step_complete", {"entry": entry})
+                continue
+            values = resolve_templates(step.get("values", {}), step_context)
+            result, attempt = await _run_with_retries(
+                runner_fn,
+                step,
+                values,
+                timeout=step_timeout,
+                retries=retries,
+                entries=entries,
             )
+            result_dict = result.as_dict()
+            _record_context_result(context, position, variant_id, result_dict)
+            step_artifacts = _collect_artifacts(
+                step.get("artifacts"),
+                step_context,
+                step_id=variant_id,
+                stage=stage,
+                collected=artifacts,
+                name_suffix="" if combo is None else f"-{combo_index + 1}",
+            )
+            status = "passed" if result.ok else "failed"
             entry = _base_entry(
                 position=position,
-                step_id=step_id,
+                step_id=variant_id,
                 stage=stage,
                 command=command,
-                label=label,
-                values={},
-                attempts=0,
+                label=variant_label,
+                values=values if isinstance(values, dict) else {},
+                attempts=attempt,
                 retries=retries,
                 timeout=step_timeout,
                 condition=condition,
-                condition_met=False,
+                condition_met=True,
                 skipped=False,
-                status="failed",
+                status=status,
                 result=result_dict,
-                artifacts=[],
+                artifacts=step_artifacts,
             )
             results.append(entry)
-            _record_context_result(context, position, step_id, result_dict)
-            logs.append({
-                "stage": stage,
-                "step_id": step_id,
-                "level": "error",
-                "stream": "system",
-                "message": f"{label} failed: invalid condition: {condition_error}",
-            })
-            ok = False
-            if stop_on_error and not bool(step.get("continue_on_error")):
-                stopped_early = True
-                break
-            continue
-        if not condition_met:
-            result_dict = _synthetic_result(command, ok=True, values={})
-            entry = _base_entry(
-                position=position,
-                step_id=step_id,
-                stage=stage,
-                command=command,
-                label=label,
-                values={},
-                attempts=0,
-                retries=retries,
-                timeout=step_timeout,
-                condition=condition,
-                condition_met=False,
-                skipped=True,
-                status="skipped",
-                result=result_dict,
-                artifacts=[],
-            )
-            results.append(entry)
-            _record_context_result(context, position, step_id, result_dict)
-            logs.append({
-                "stage": stage,
-                "step_id": step_id,
-                "level": "info",
-                "stream": "system",
-                "message": f"{label} skipped: condition not met",
-            })
-            continue
-        values = resolve_templates(step.get("values", {}), context)
-        result, attempt = await _run_with_retries(
-            runner_fn,
-            step,
-            values,
-            timeout=step_timeout,
-            retries=retries,
-            entries=entries,
-        )
-        result_dict = result.as_dict()
-        _record_context_result(context, position, step_id, result_dict)
-        step_artifacts = _collect_artifacts(
-            step.get("artifacts"),
-            context,
-            step_id=step_id,
-            stage=stage,
-            collected=artifacts,
-        )
-        status = "passed" if result.ok else "failed"
-        entry = _base_entry(
-            position=position,
-            step_id=step_id,
-            stage=stage,
-            command=command,
-            label=label,
-            values=values if isinstance(values, dict) else {},
-            attempts=attempt,
-            retries=retries,
-            timeout=step_timeout,
-            condition=condition,
-            condition_met=True,
-            skipped=False,
-            status=status,
-            result=result_dict,
-            artifacts=step_artifacts,
-        )
-        results.append(entry)
-        _step_logs(logs, stage=stage, step_id=step_id, label=label, result=result)
-        if not result.ok:
-            ok = False
-            if stop_on_error and not bool(step.get("continue_on_error")):
-                stopped_early = True
-                break
+            matrix_results.append(entry)
+            _step_logs(logs, stage=stage, step_id=variant_id, label=variant_label, result=result)
+            _emit(observer, "step_complete", {"entry": entry})
+            if not result.ok:
+                ok = False
+                if stop_on_error and not bool(step.get("continue_on_error")):
+                    stopped_early = True
+                    stop_after_step = True
+                    break
+        if has_matrix and matrix_results:
+            step_map = context.setdefault("steps", {})
+            if isinstance(step_map, dict):
+                step_map[step_id] = [entry["result"] for entry in matrix_results]
+        if stop_after_step:
+            break
 
-    return {
+    result_payload = {
         "run_id": uuid.uuid4().hex[:12],
         "pipeline": {
             "id": pipeline.get("id"),
@@ -445,6 +521,8 @@ async def execute_pipeline(
         "finished_at": utc_now(),
         "duration_ms": round((perf_counter() - start) * 1000, 2),
     }
+    _emit(observer, "complete", {"result": result_payload})
+    return result_payload
 
 
 __all__: list[str] = [

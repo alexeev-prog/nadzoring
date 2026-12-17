@@ -6,6 +6,7 @@ import json
 import re
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -285,3 +286,47 @@ def delete_report(report_id: str, reports_dir: str | Path) -> bool:
     report_file(target, reports_dir).unlink(missing_ok=True)
     save_reports([item for item in reports if item["id"] != report_id], reports_dir)
     return True
+
+
+def prune_reports(
+    reports_dir: str | Path,
+    *,
+    days: int = 30,
+    now: datetime | None = None,
+) -> int:
+    """Delete generated reports older than a retention window.
+
+    Args:
+        reports_dir: Report storage directory.
+        days: Maximum age in days (values below 1 clamp to one day).
+        now: Optional current time, mainly for deterministic tests.
+
+    Returns:
+        Number of removed report records.
+    """
+    reports = load_reports(reports_dir)
+    current = now or datetime.now(UTC)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC)
+    cutoff = current - timedelta(days=max(1, days))
+    kept: list[dict[str, Any]] = []
+    removed = 0
+    for report in reports:
+        try:
+            created = datetime.fromisoformat(str(report.get("created") or ""))
+        except ValueError:
+            kept.append(report)
+            continue
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=UTC)
+        if created >= cutoff:
+            kept.append(report)
+            continue
+        removed += 1
+        try:
+            report_file(report, reports_dir).unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
+    if removed:
+        save_reports(kept, reports_dir)
+    return removed

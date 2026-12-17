@@ -6,7 +6,7 @@
   <meta name="referrer" content="no-referrer">
   <meta name="color-scheme" content="dark light">
   <title>Nadzoring Dashboard</title>
-  <link rel="stylesheet" href="/static/styles.css?v=38">
+  <link rel="stylesheet" href="/static/styles.css?v=39">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23181818'/%3E%3Crect x='1' y='1' width='30' height='30' rx='6' fill='none' stroke='%23e5e5e5' stroke-width='2'/%3E%3Ctext x='16' y='22' font-family='Arial' font-size='17' font-weight='700' text-anchor='middle' fill='%23f2f2f2'%3EN%3C/text%3E%3C/svg%3E">
 </head>
 <body>
@@ -63,6 +63,8 @@
   <symbol id="i-skip" viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></symbol>
   <symbol id="i-rocket" viewBox="0 0 24 24"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/></symbol>
   <symbol id="i-arrow-right" viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><polygon points="12 2.5 15.09 8.7 22 9.7 17 14.6 18.18 21.5 12 18.2 5.82 21.5 7 14.6 2 9.7 8.91 8.7 12 2.5"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></symbol>
 </svg>
 
 <div class="auth-screen hidden" id="auth-screen">
@@ -72,28 +74,28 @@
   </button>
   <section class="auth-card" aria-labelledby="auth-title">
     <div class="auth-brand"><span class="brand-mark">N</span><span><strong>Nadzoring</strong><small>secured local dashboard</small></span></div>
-    <h1 id="auth-title">Sign in</h1>
-    <p class="auth-sub">This dashboard is protected. Enter your credentials to continue.</p>
+    <h1 id="auth-title" data-i18n="auth.title">Sign in</h1>
+    <p class="auth-sub" data-i18n="auth.subtitle">This dashboard is protected. Enter your credentials to continue.</p>
     <form id="login-form" autocomplete="on">
       <div class="field">
-        <label for="login-username">Username</label>
+        <label for="login-username" data-i18n="auth.username">Username</label>
         <input id="login-username" name="username" type="text" autocomplete="username" required>
       </div>
       <div class="field">
-        <label for="login-password">Password</label>
+        <label for="login-password" data-i18n="auth.password">Password</label>
         <div class="secret-wrap">
           <input id="login-password" name="password" type="password" autocomplete="current-password" required>
           <button class="icon-btn" type="button" data-toggle-secret data-target="login-password" aria-label="Show password"><svg class="icon"><use href="#i-eye"/></svg></button>
         </div>
       </div>
       <div class="field hidden" id="login-totp-field">
-        <label for="login-totp">Authenticator code <span class="hint-inline">6 digits</span></label>
+        <label for="login-totp"><span data-i18n="auth.totp">Authenticator code</span> <span class="hint-inline" data-i18n="auth.totp_hint">6 digits</span></label>
         <input id="login-totp" name="totp" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="000000">
       </div>
       <p class="auth-error hidden" id="login-error" role="alert"></p>
-      <button class="btn btn-primary auth-submit" id="login-submit" type="submit"><svg class="icon"><use href="#i-lock"/></svg><span>Sign in</span></button>
+      <button class="btn btn-primary auth-submit" id="login-submit" type="submit"><svg class="icon"><use href="#i-lock"/></svg><span data-i18n="auth.submit">Sign in</span></button>
     </form>
-    <p class="auth-foot"><svg class="icon"><use href="#i-shield"/></svg> Protected by password + TOTP. Sessions expire automatically.</p>
+    <p class="auth-foot"><svg class="icon"><use href="#i-shield"/></svg> <span data-i18n="auth.foot">Protected by password + TOTP. Sessions expire automatically.</span></p>
   </section>
 </div>
 
@@ -102,22 +104,24 @@
     <div class="brand-row">
       <a class="brand" href="#dashboard">
         <span class="brand-mark">N</span>
-        <span class="brand-text">Nadzoring<small>local dashboard</small></span>
+        <span class="brand-text">Nadzoring<small data-i18n="brand.subtitle">local dashboard</small></span>
       </a>
       <button class="icon-btn sidebar-close" id="sidebar-close" type="button" aria-label="Close navigation"><svg class="icon"><use href="#i-x"/></svg></button>
     </div>
     <nav class="nav" aria-label="Main navigation">
-      <a class="nav-item" href="#dashboard" data-nav="dashboard"><svg class="icon"><use href="#i-dashboard"/></svg><span>Dashboard</span></a>
-      <a class="nav-item" href="#console" data-nav="console"><svg class="icon"><use href="#i-terminal"/></svg><span>Console</span></a>
-      <a class="nav-item" href="#monitoring" data-nav="monitoring"><svg class="icon"><use href="#i-globe"/></svg><span>Network monitoring</span></a>
-      <a class="nav-item" href="#pipelines" data-nav="pipelines"><svg class="icon"><use href="#i-pipeline"/></svg><span>Pipelines</span></a>
-      <a class="nav-item" href="#reports" data-nav="reports"><svg class="icon"><use href="#i-report"/></svg><span>Reports</span></a>
-      <a class="nav-item" href="#history" data-nav="history"><svg class="icon"><use href="#i-history"/></svg><span>History</span></a>
-      <a class="nav-item" href="#logs" data-nav="logs"><svg class="icon"><use href="#i-logs"/></svg><span>Activity log</span></a>
-      <a class="nav-item" href="#help" data-nav="help"><svg class="icon"><use href="#i-help"/></svg><span>Help</span></a>
-      <a class="nav-item" href="#settings" data-nav="settings"><svg class="icon"><use href="#i-settings"/></svg><span>Settings</span></a>
+      <a class="nav-item" href="#dashboard" data-nav="dashboard"><svg class="icon"><use href="#i-dashboard"/></svg><span data-i18n="nav.dashboard">Dashboard</span></a>
+      <a class="nav-item" href="#console" data-nav="console"><svg class="icon"><use href="#i-terminal"/></svg><span data-i18n="nav.console">Console</span></a>
+      <a class="nav-item" href="#monitoring" data-nav="monitoring"><svg class="icon"><use href="#i-globe"/></svg><span data-i18n="nav.monitoring">Network monitoring</span></a>
+      <a class="nav-item" href="#alerts" data-nav="alerts"><svg class="icon"><use href="#i-bell"/></svg><span data-i18n="nav.alerts">Alerts</span></a>
+      <a class="nav-item" href="#pipelines" data-nav="pipelines"><svg class="icon"><use href="#i-pipeline"/></svg><span data-i18n="nav.pipelines">Pipelines</span></a>
+      <a class="nav-item" href="#thirdparty" data-nav="thirdparty"><svg class="icon"><use href="#i-tool"/></svg><span data-i18n="nav.thirdparty">External tools</span></a>
+      <a class="nav-item" href="#reports" data-nav="reports"><svg class="icon"><use href="#i-report"/></svg><span data-i18n="nav.reports">Reports</span></a>
+      <a class="nav-item" href="#history" data-nav="history"><svg class="icon"><use href="#i-history"/></svg><span data-i18n="nav.history">History</span></a>
+      <a class="nav-item" href="#logs" data-nav="logs"><svg class="icon"><use href="#i-logs"/></svg><span data-i18n="nav.logs">Activity log</span></a>
+      <a class="nav-item" href="#help" data-nav="help"><svg class="icon"><use href="#i-help"/></svg><span data-i18n="nav.help">Help</span></a>
+      <a class="nav-item" href="#settings" data-nav="settings"><svg class="icon"><use href="#i-settings"/></svg><span data-i18n="nav.settings">Settings</span></a>
     </nav>
-    <div class="sidebar-label">Command groups</div>
+    <div class="sidebar-label" data-i18n="common.command_groups">Command groups</div>
     <div id="group-nav" class="group-nav"></div>
     <div class="sidebar-footer">
       <button class="icon-btn" id="theme-toggle" title="Toggle theme" aria-label="Toggle theme">
@@ -131,15 +135,15 @@
   <main class="main">
     <header class="topbar">
       <button class="icon-btn menu-toggle" id="menu-toggle" type="button" aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false"><svg class="icon"><use href="#i-menu"/></svg></button>
-      <div class="breadcrumbs"><span>Workspace</span><svg class="icon chevron"><use href="#i-chevron"/></svg><strong id="page-title">Dashboard</strong></div>
+      <div class="breadcrumbs"><span data-i18n="topbar.workspace">Workspace</span><svg class="icon chevron"><use href="#i-chevron"/></svg><strong id="page-title">Dashboard</strong></div>
       <div class="topbar-actions">
         <button class="search-trigger" id="search-trigger" type="button" title="Search commands (Ctrl+K)">
-          <svg class="icon"><use href="#i-search"/></svg><span>Search…</span><kbd>Ctrl K</kbd>
+          <svg class="icon"><use href="#i-search"/></svg><span data-i18n="topbar.search">Search…</span><kbd>Ctrl K</kbd>
         </button>
         <span class="pill" id="health-pill"><span class="dot"></span>local</span>
         <span class="user-pill hidden" id="user-pill"><svg class="icon"><use href="#i-lock"/></svg><span id="user-name"></span></span>
         <button class="icon-btn hidden" id="logout-btn" title="Sign out" aria-label="Sign out"><svg class="icon"><use href="#i-logout"/></svg></button>
-        <button class="btn btn-ghost" id="refresh-btn"><svg class="icon"><use href="#i-refresh"/></svg><span>Refresh</span></button>
+        <button class="btn btn-ghost" id="refresh-btn"><svg class="icon"><use href="#i-refresh"/></svg><span data-i18n="topbar.refresh">Refresh</span></button>
       </div>
     </header>
     <div id="view" class="view"></div>
@@ -147,12 +151,13 @@
 </div>
 <div id="modal-root"></div>
 <div id="toast-root" class="toast-root"></div>
-<script src="/static/core.js?v=38" defer></script>
-<script src="/static/charts.js?v=38" defer></script>
-<script src="/static/forms.js?v=38" defer></script>
-<script src="/static/views.js?v=38" defer></script>
-<script src="/static/workspace.js?v=38" defer></script>
-<script src="/static/pipelines.js?v=38" defer></script>
-<script src="/static/app.js?v=38" defer></script>
+<script src="/static/i18n.js?v=39" defer></script>
+<script src="/static/core.js?v=39" defer></script>
+<script src="/static/charts.js?v=39" defer></script>
+<script src="/static/forms.js?v=39" defer></script>
+<script src="/static/views.js?v=39" defer></script>
+<script src="/static/workspace.js?v=39" defer></script>
+<script src="/static/pipelines.js?v=39" defer></script>
+<script src="/static/app.js?v=39" defer></script>
 </body>
 </html>

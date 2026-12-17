@@ -628,3 +628,37 @@ def extract_observations(result: CommandResult, widget: MonitoringWidget) -> lis
         )
         for row in rows
     ]
+
+
+def parse_widget_records(items: Any, *, entries: list[dict[str, Any]] | None = None) -> list[MonitoringWidget]:
+    """Strictly parse widget records, raising on invalid backup entries."""
+    if not isinstance(items, list):
+        raise TypeError("'widgets' must be a list")
+    if len(items) > MAX_WIDGETS:
+        raise ValueError(f"At most {MAX_WIDGETS} monitoring widgets are supported")
+    index = catalog_index(entries)
+    widgets: list[MonitoringWidget] = []
+    seen: set[str] = set()
+    for position, item in enumerate(items, start=1):
+        if not isinstance(item, dict):
+            raise TypeError(f"Widget {position} must be an object")
+        widget_id = item.get("id")
+        created_at = item.get("created_at")
+        if (
+            not isinstance(widget_id, str)
+            or not widget_id
+            or len(widget_id) > 64
+            or not isinstance(created_at, str)
+            or not created_at
+        ):
+            raise ValueError(f"Widget {position} has invalid id or created_at")
+        if widget_id in seen:
+            raise ValueError(f"Duplicate widget id: {widget_id}")
+        known = {"id", "created_at", "command", *_UPDATE_FIELDS}
+        unknown = set(item) - known
+        if unknown:
+            raise ValueError(f"Unknown widget field: {sorted(unknown)[0]}")
+        fields = _parse_fields(item, index)
+        widgets.append(MonitoringWidget(id=widget_id, created_at=created_at, **fields))
+        seen.add(widget_id)
+    return widgets

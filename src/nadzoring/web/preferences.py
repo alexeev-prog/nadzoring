@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import copy
 import json
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +23,8 @@ ALLOWED_VIEWS: tuple[str, ...] = (
     "reports",
     "history",
     "logs",
+    "alerts",
+    "thirdparty",
     "help",
     "settings",
 )
@@ -31,6 +35,34 @@ CHART_POINT_CHOICES: tuple[int, ...] = (60, 120, 240, 480)
 REPORT_FORMAT_CHOICES: tuple[str, ...] = ("html", "html_table", "json", "csv", "markdown")
 _THEMES: tuple[str, ...] = ("dark", "light")
 ACCENT_CHOICES: tuple[str, ...] = ("default", "blue", "teal", "violet", "amber", "rose")
+LANGUAGE_CHOICES: tuple[str, ...] = ("en", "ru")
+TELEGRAM_EVENTS: tuple[str, ...] = ("pipeline_failed", "pipeline_passed", "command_failed", "alert_triggered")
+_ACCENT_HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_TELEGRAM_TOKEN_RE = re.compile(r"^\d+:[A-Za-z0-9_-]{10,}$")
+_TELEGRAM_CHAT_RE = re.compile(r"^(-?\d+|@[A-Za-z0-9_]{4,})$")
+_UI_STRING_LIMITS: dict[str, int] = {
+    "console_selected_command": 100,
+    "console_picker_group": 100,
+    "console_picker_filter": 200,
+    "selected_pipeline_id": 100,
+}
+_UI_CHOICE_VALUES: dict[str, tuple[str, ...]] = {
+    "console_list_mode": ("all", "favorites", "recent"),
+}
+_UI_INT_LIMITS: dict[str, tuple[int, int]] = {
+    "console_scroll": (0, 2_000_000),
+    "console_column_width": (220, 600),
+    "pipeline_column_width": (220, 500),
+    "monitor_column_width": (200, 500),
+}
+_UI_LIST_LIMITS: dict[str, tuple[int, int]] = {
+    "favorite_commands": (50, 100),
+    "recent_commands": (30, 100),
+    "open_sections": (50, 100),
+}
+_UI_STATE_KEYS: frozenset[str] = frozenset(
+    {*_UI_STRING_LIMITS, *_UI_CHOICE_VALUES, *_UI_INT_LIMITS, *_UI_LIST_LIMITS},
+)
 
 
 @dataclass(frozen=True)
@@ -40,7 +72,8 @@ class DashboardPreferences:
     Attributes:
         theme: Initial colour theme (``dark`` or ``light``).
         accent: Accent colour preset (``default``, ``blue``, ``teal``,
-            ``violet``, ``amber`` or ``rose``).
+            ``violet``, ``amber`` or ``rose``) or a custom ``#RRGGBB`` colour.
+        language: Interface language (``en`` or ``ru``).
         default_view: View opened when no hash is present.
         run_timeout: Default command timeout in seconds (1-600).
         auto_refresh_seconds: Automatic refresh interval; ``0`` disables it.
@@ -56,10 +89,19 @@ class DashboardPreferences:
         confirm_destructive: Ask before deleting stored objects in the UI.
         chart_points: Maximum points retained per chart series.
         reduce_motion: Disable transitions and animations.
+        retention_runs: Number of pipeline runs retained in history (1-1000).
+        retention_artifact_days: Age in days after which pipeline artifacts are pruned.
+        retention_report_days: Age in days after which generated reports are pruned.
+        telegram_enabled: Send configured event notifications through Telegram.
+        telegram_bot_token: Telegram Bot API token.
+        telegram_chat_id: Target Telegram chat id or public channel handle.
+        telegram_events: Notification event names enabled for Telegram.
+        ui_state: Persisted UI state (console, layout, favorites and column sizes).
     """
 
     theme: str = "dark"
     accent: str = "default"
+    language: str = "en"
     default_view: str = "dashboard"
     run_timeout: float = 120.0
     auto_refresh_seconds: int = 0
@@ -75,12 +117,21 @@ class DashboardPreferences:
     confirm_destructive: bool = True
     chart_points: int = 120
     reduce_motion: bool = False
+    retention_runs: int = 100
+    retention_artifact_days: int = 30
+    retention_report_days: int = 30
+    telegram_enabled: bool = False
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+    telegram_events: list[str] = field(default_factory=lambda: ["pipeline_failed", "alert_triggered"])
+    ui_state: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, object]:
         """Return a JSON-serialisable representation."""
         return {
             "theme": self.theme,
             "accent": self.accent,
+            "language": self.language,
             "default_view": self.default_view,
             "run_timeout": self.run_timeout,
             "auto_refresh_seconds": self.auto_refresh_seconds,
@@ -96,6 +147,14 @@ class DashboardPreferences:
             "confirm_destructive": self.confirm_destructive,
             "chart_points": self.chart_points,
             "reduce_motion": self.reduce_motion,
+            "retention_runs": self.retention_runs,
+            "retention_artifact_days": self.retention_artifact_days,
+            "retention_report_days": self.retention_report_days,
+            "telegram_enabled": self.telegram_enabled,
+            "telegram_bot_token": self.telegram_bot_token,
+            "telegram_chat_id": self.telegram_chat_id,
+            "telegram_events": list(self.telegram_events),
+            "ui_state": copy.deepcopy(self.ui_state),
         }
 
 
@@ -121,6 +180,147 @@ def default_preferences(*, run_timeout: float = 120.0) -> DashboardPreferences:
         Default dashboard preferences.
     """
     return DashboardPreferences(run_timeout=float(run_timeout))
+
+
+def _accent_value(payload: dict[str, Any], current: str) -> str:
+    """Validate a preset accent name or a custom hex colour."""
+    if "accent" not in payload:
+        return current
+    value = payload["accent"]
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(
+            f"accent must be one of: {', '.join(ACCENT_CHOICES)} or a #RRGGBB colour",
+        )
+    normalized = value.strip()
+    if normalized in ACCENT_CHOICES:
+        return normalized
+    if _ACCENT_HEX_RE.fullmatch(normalized):
+        return normalized.lower()
+    raise ValueError(
+        f"accent must be one of: {', '.join(ACCENT_CHOICES)} or a #RRGGBB colour",
+    )
+
+
+def _bounded_int_value(
+    payload: dict[str, Any],
+    key: str,
+    current: int,
+    minimum: int,
+    maximum: int,
+) -> int:
+    """Validate an optional integer in an inclusive range."""
+    if key not in payload:
+        return current
+    value = payload[key]
+    if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
+        raise ValueError(f"{key} must be an integer from {minimum} to {maximum}")
+    return value
+
+
+def _telegram_text_value(
+    payload: dict[str, Any],
+    key: str,
+    current: str,
+    *,
+    max_length: int,
+    pattern: re.Pattern[str],
+    error: str,
+) -> str:
+    """Validate an optional Telegram string field."""
+    if key not in payload:
+        return current
+    value = payload[key]
+    if not isinstance(value, str):
+        raise TypeError(f"{key} must be a string")
+    text = value.strip()
+    if len(text) > max_length:
+        raise ValueError(f"{key} must be at most {max_length} characters")
+    if text and not pattern.fullmatch(text):
+        raise ValueError(error)
+    return text
+
+
+def _telegram_events_value(payload: dict[str, Any], current: list[str]) -> list[str]:
+    """Validate the enabled Telegram notification event names."""
+    if "telegram_events" not in payload:
+        return list(current)
+    value = payload["telegram_events"]
+    if not isinstance(value, list):
+        raise TypeError("telegram_events must be a list")
+    if len(value) > len(TELEGRAM_EVENTS):
+        raise ValueError("telegram_events contains too many entries")
+    events: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or item not in TELEGRAM_EVENTS:
+            raise ValueError(f"telegram_events entries must be one of: {', '.join(TELEGRAM_EVENTS)}")
+        if item in events:
+            raise ValueError("telegram_events must not contain duplicates")
+        events.append(item)
+    return events
+
+
+def _ui_state_value(payload: Any, current: dict[str, Any]) -> dict[str, Any]:
+    """Validate a partial UI-state patch and merge it into the current state."""
+    if not isinstance(payload, dict):
+        raise TypeError("'ui_state' must be an object")
+    merged: dict[str, Any] = copy.deepcopy(current)
+    for key, value in payload.items():
+        if key not in _UI_STATE_KEYS:
+            raise ValueError(f"Unknown ui_state key: {key}")
+        if key in _UI_STRING_LIMITS:
+            limit = _UI_STRING_LIMITS[key]
+            if not isinstance(value, str):
+                raise TypeError(f"ui_state.{key} must be a string")
+            if len(value) > limit:
+                raise ValueError(f"ui_state.{key} must be at most {limit} characters")
+            if any(ord(character) < 32 or ord(character) == 127 for character in value):
+                raise ValueError(f"ui_state.{key} contains control characters")
+            merged[key] = value
+        elif key in _UI_CHOICE_VALUES:
+            choices = _UI_CHOICE_VALUES[key]
+            if not isinstance(value, str) or value not in choices:
+                raise ValueError(f"ui_state.{key} must be one of: {', '.join(choices)}")
+            merged[key] = value
+        elif key in _UI_INT_LIMITS:
+            minimum, maximum = _UI_INT_LIMITS[key]
+            if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
+                raise ValueError(f"ui_state.{key} must be an integer from {minimum} to {maximum}")
+            merged[key] = value
+        else:
+            limit_count, limit_length = _UI_LIST_LIMITS[key]
+            if not isinstance(value, list):
+                raise TypeError(f"ui_state.{key} must be a list")
+            if len(value) > limit_count:
+                raise ValueError(f"ui_state.{key} must contain at most {limit_count} entries")
+            items: list[str] = []
+            for item in value:
+                if not isinstance(item, str):
+                    raise TypeError(f"ui_state.{key} entries must be strings")
+                if not item or len(item) > limit_length:
+                    raise ValueError(f"ui_state.{key} entries must be 1-{limit_length} characters")
+                if any(ord(character) < 32 or ord(character) == 127 for character in item):
+                    raise ValueError(f"ui_state.{key} entries contain control characters")
+                if item not in items:
+                    items.append(item)
+            merged[key] = items
+    return merged
+
+
+def update_ui_state(current: DashboardPreferences, payload: Any) -> DashboardPreferences:
+    """Merge and validate a partial UI-state patch into preferences.
+
+    Args:
+        current: Existing dashboard preferences.
+        payload: Partial UI-state mapping.
+
+    Returns:
+        Updated preferences preserving every other setting.
+
+    Raises:
+        TypeError: When the patch has an invalid container or scalar type.
+        ValueError: When a key is unknown or a value is out of bounds.
+    """
+    return replace(current, ui_state=_ui_state_value(payload, current.ui_state))
 
 
 def _choice_value(payload: dict[str, Any], key: str, current: str, allowed: tuple[str, ...]) -> str:
@@ -223,9 +423,32 @@ def update_preferences(current: DashboardPreferences, payload: Any) -> Dashboard
     for key in payload:
         if key not in allowed:
             raise ValueError(f"Unknown setting: {key}")
+    theme = _choice_value(payload, "theme", current.theme, _THEMES)
+    accent = _accent_value(payload, current.accent)
+    language = _choice_value(payload, "language", current.language, LANGUAGE_CHOICES)
+    telegram_enabled = _bool_value(payload, "telegram_enabled", current=current.telegram_enabled)
+    telegram_token = _telegram_text_value(
+        payload,
+        "telegram_bot_token",
+        current.telegram_bot_token,
+        max_length=256,
+        pattern=_TELEGRAM_TOKEN_RE,
+        error="telegram_bot_token must look like '<bot_id>:<secret>'",
+    )
+    telegram_chat = _telegram_text_value(
+        payload,
+        "telegram_chat_id",
+        current.telegram_chat_id,
+        max_length=100,
+        pattern=_TELEGRAM_CHAT_RE,
+        error="telegram_chat_id must be a numeric chat id or @channel",
+    )
+    if telegram_enabled and (not telegram_token or not telegram_chat):
+        raise ValueError("telegram_bot_token and telegram_chat_id are required when Telegram notifications are enabled")
     return DashboardPreferences(
-        theme=_choice_value(payload, "theme", current.theme, _THEMES),
-        accent=_choice_value(payload, "accent", current.accent, ACCENT_CHOICES),
+        theme=theme,
+        accent=accent,
+        language=language,
         default_view=_choice_value(payload, "default_view", current.default_view, ALLOWED_VIEWS),
         run_timeout=_timeout_value(payload, current.run_timeout),
         auto_refresh_seconds=_auto_refresh_value(payload, current.auto_refresh_seconds),
@@ -261,6 +484,14 @@ def update_preferences(current: DashboardPreferences, payload: Any) -> Dashboard
         confirm_destructive=_bool_value(payload, "confirm_destructive", current=current.confirm_destructive),
         chart_points=_int_choice_value(payload, "chart_points", current.chart_points, CHART_POINT_CHOICES),
         reduce_motion=_bool_value(payload, "reduce_motion", current=current.reduce_motion),
+        retention_runs=_bounded_int_value(payload, "retention_runs", current.retention_runs, 1, 1000),
+        retention_artifact_days=_bounded_int_value(payload, "retention_artifact_days", current.retention_artifact_days, 1, 365),
+        retention_report_days=_bounded_int_value(payload, "retention_report_days", current.retention_report_days, 1, 365),
+        telegram_enabled=telegram_enabled,
+        telegram_bot_token=telegram_token,
+        telegram_chat_id=telegram_chat,
+        telegram_events=_telegram_events_value(payload, current.telegram_events),
+        ui_state=_ui_state_value(payload["ui_state"], current.ui_state) if "ui_state" in payload else copy.deepcopy(current.ui_state),
     )
 
 

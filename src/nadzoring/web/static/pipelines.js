@@ -112,6 +112,7 @@ function stepRow(step, index, indexInStage, totalInStage) {
   if (step.timeout) extras.push(`${step.timeout}s timeout`);
   const chips = [];
   if (step.condition) chips.push(`<span class="run-chip" title="${esc(step.condition)}">${icon("filter")} condition</span>`);
+  if (step.matrix && Object.keys(step.matrix).length) chips.push(`<span class="run-chip" title="${esc(JSON.stringify(step.matrix))}">${icon("layers")} matrix ×${matrixCombinationCount(step.matrix)}</span>`);
   if (step.continue_on_error) chips.push(`<span class="run-chip">${icon("arrow-right")} continue</span>`);
   if ((step.artifacts || []).length) chips.push(`<span class="run-chip">${icon("package")} ${(step.artifacts || []).length}</span>`);
   const label = step.label || step.command;
@@ -178,6 +179,7 @@ function pipelineEditor(pipeline) {
       <div class="page-actions pipeline-editor-actions">
         <button class="btn btn-primary btn-sm" id="save-pipeline">${icon("save")} <span>Save</span></button>
         <button class="btn btn-sm" id="run-pipeline" ${isDraft ? 'disabled title="Save first"' : ""}>${icon("play")} <span>Run</span></button>
+        <button class="btn btn-sm" id="pipeline-versions" ${isDraft ? 'disabled title="Save first"' : ""}>${icon("history")} <span>${esc(t("pipelines.versions"))}</span></button>
         ${exportAction}
         <button class="btn btn-sm" id="clone-pipeline" ${isDraft ? 'disabled title="Save first"' : ""}>${icon("copy")} <span>Clone</span></button>
         <button class="btn btn-sm btn-danger" id="delete-pipeline">${icon("trash")} <span>Delete</span></button>
@@ -218,6 +220,7 @@ function renderPipelines() {
     <div class="page-head">
       <div><h1>Pipelines</h1><p>CI/CD-style command pipelines with stages, status icons, conditions, data passing, logs, artifacts and portable YAML/JSON configurations.</p></div>
       <div class="page-actions">
+        <button class="btn" id="template-pipeline">${icon("wand")} <span>${esc(t("pipelines.templates"))}</span></button>
         <button class="btn" id="import-pipeline">${icon("upload")} <span>Import</span></button>
         <button class="btn btn-primary" id="new-pipeline">${icon("plus")} <span>New pipeline</span></button>
       </div>
@@ -227,6 +230,7 @@ function renderPipelines() {
       <section class="card" id="pipeline-editor">${selected ? pipelineEditor(selected) : pipelineEmpty()}</section>
     </div>`;
   $("#new-pipeline")?.addEventListener("click", newPipeline);
+  $("#template-pipeline")?.addEventListener("click", openPipelineTemplatesModal);
   $("#import-pipeline")?.addEventListener("click", openImportPipelineModal);
   $("#pipeline-list")?.addEventListener("click", (event) => {
     const item = event.target.closest("[data-pipeline]");
@@ -240,6 +244,7 @@ function renderPipelines() {
   if (!selected) return;
   $("#save-pipeline")?.addEventListener("click", savePipeline);
   $("#run-pipeline")?.addEventListener("click", runPipeline);
+  $("#pipeline-versions")?.addEventListener("click", () => openPipelineVersionsModal(selected));
   $("#clone-pipeline")?.addEventListener("click", clonePipeline);
   $("#delete-pipeline")?.addEventListener("click", deleteSelectedPipeline);
   $("#add-stage")?.addEventListener("click", () => openStageModal(selected, null));
@@ -447,9 +452,15 @@ function pipelineStageSummariesFromSteps(steps) {
   return order.map((name) => summaries.get(name));
 }
 
+function matrixCombinationCount(matrix) {
+  const sizes = Object.values(matrix || {}).map((values) => (Array.isArray(values) ? values.length : 0));
+  if (!sizes.length || sizes.some((size) => size === 0)) return 0;
+  return sizes.reduce((total, size) => total * size, 1);
+}
+
 function pipelineTrackHtml(stages) {
   if (!stages.length) return "";
-  return `<div class="pipeline-track">${stages.map((stage, index) => `<span class="track-link ${index ? "" : "first"}"></span><div class="track-stage ${esc(stage.status || "pending")}"><span class="track-icon">${statusIcon(stage.status || "pending")}</span><div><strong>${esc(stage.name)}</strong><small>${stage.steps || 0} step${stage.steps === 1 ? "" : "s"}${stage.duration_ms !== undefined ? ` · ${fmtMs(stage.duration_ms)}` : ""}</small></div></div>`).join("")}</div>`;
+  return `<div class="pipeline-track">${stages.map((stage, index) => `<span class="track-link ${index ? "" : "first"}"></span><div class="track-stage ${esc(stage.status || "pending")}"><span class="track-icon">${statusIcon(stage.status || "pending")}</span><div><strong>${esc(stage.name)}</strong><small>${stage.steps || 0} step${stage.steps === 1 ? "" : "s"}${stage.duration_ms !== undefined && stage.status !== "pending" ? ` · ${fmtMs(stage.duration_ms)}` : ""}</small></div></div>`).join("")}</div>`;
 }
 
 function pipelineStepResultHtml(step) {
@@ -611,6 +622,104 @@ async function onPipelineRunsClick(event) {
   }
 }
 
+function liveStageSummaries(pipeline, steps) {
+  return pipelineStages(pipeline).map((stage) => {
+    const items = steps.filter((step) => (step.stage || "main") === stage.name);
+    let status = "pending";
+    let duration = 0;
+    let failed = false;
+    for (const item of items) {
+      duration += Number(item.result?.duration_ms || 0);
+      if (item.status === "failed") failed = true;
+    }
+    if (failed) status = "failed";
+    else if (items.length && items.every((item) => ["passed", "skipped"].includes(item.status))) {
+      status = items.every((item) => item.status === "skipped") ? "skipped" : "passed";
+    }
+    return { name: stage.name, status, steps: items.length, duration_ms: duration };
+  });
+}
+
+function liveStepHtml(entry) {
+  if (entry.status !== "pending") return pipelineStepResultHtml(entry);
+  const matrix = entry.matrix && Object.keys(entry.matrix).length ? ` · ${JSON.stringify(entry.matrix)}` : "";
+  return `<div class="run-live-step"><span class="run-status-icon pending"><span class="spinner"></span></span><span class="run-step-title"><strong>${esc(entry.label || entry.id || "step")}</strong><small class="mono">${esc([entry.stage, entry.command].filter(Boolean).join(" · "))}${esc(matrix)}</small></span></div>`;
+}
+
+function liveEntryLogs(entry) {
+  const result = entry.result || {};
+  const stepId = entry.id || entry.step_id || "";
+  const logs = [];
+  if (result.stdout) logs.push({ stage: entry.stage, step_id: stepId, level: "info", stream: "stdout", text: result.stdout });
+  if (result.stderr) logs.push({ stage: entry.stage, step_id: stepId, level: entry.status === "passed" ? "warning" : "error", stream: "stderr", text: result.stderr });
+  const status = entry.status || (result.ok ? "passed" : "failed");
+  logs.push({
+    stage: entry.stage,
+    step_id: stepId,
+    level: status === "failed" ? "error" : status === "skipped" ? "warning" : "info",
+    stream: "system",
+    message: `${entry.label || stepId} ${status}${result.error ? `: ${result.error}` : ""}`,
+  });
+  return logs;
+}
+
+async function streamPipelineRun(pipelineId, inputs, onEvent) {
+  const headers = { "Content-Type": "application/json" };
+  if (state.csrf) headers["X-CSRF-Token"] = state.csrf;
+  const response = await fetch(`/api/pipelines/${encodeURIComponent(pipelineId)}/run/stream`, {
+    method: "POST",
+    headers,
+    credentials: "same-origin",
+    body: JSON.stringify({ inputs }),
+  });
+  if (!response.ok) {
+    let message = `HTTP ${response.status}`;
+    try {
+      const data = await response.json();
+      if (data && data.error) message = data.error;
+    } catch {
+      /* non-JSON error response */
+    }
+    if (response.status === 401) showLogin({ totp_enabled: state.auth.totp_enabled });
+    throw new Error(message);
+  }
+  if (!response.body) throw new Error("Streaming is not supported by this browser");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const dispatch = (frame) => {
+    let event = "message";
+    const dataLines = [];
+    for (const line of frame.split("\n")) {
+      if (line.startsWith("event:")) event = line.slice(6).trim();
+      else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+    }
+    if (!dataLines.length) return;
+    const raw = dataLines.join("\n");
+    let data = null;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      data = { raw };
+    }
+    onEvent(event, data);
+  };
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    buffer = buffer.replaceAll("\r\n", "\n");
+    let index;
+    while ((index = buffer.indexOf("\n\n")) !== -1) {
+      const frame = buffer.slice(0, index);
+      buffer = buffer.slice(index + 2);
+      if (frame.trim()) dispatch(frame);
+    }
+  }
+  buffer += decoder.decode();
+  if (buffer.trim()) dispatch(buffer);
+}
+
 async function runPipeline() {
   const pipeline = selectedPipeline();
   if (!pipeline) return;
@@ -625,18 +734,97 @@ async function runPipeline() {
     if (parsed.error) return toast(parsed.error, "err");
     inputs = parsed.value;
   }
+  const live = { steps: [], completed: 0, total: (pipeline.steps || []).length };
   button.disabled = true;
   button.innerHTML = '<span class="spinner"></span> <span>Running…</span>';
-  resultRoot.innerHTML = '<div class="empty"><span class="spinner"></span> Executing pipeline stages…</div>';
-  try {
-    const result = await api(`/api/pipelines/${encodeURIComponent(pipeline.id)}/run`, { method: "POST", body: JSON.stringify({ inputs }) });
+  resultRoot.innerHTML = `
+    <div class="result-meta">
+      <span class="badge info pipeline-status-badge"><span class="spinner"></span> running</span>
+      <strong style="font-size:12.5px">${esc(pipeline.name)}</strong>
+      <span class="faint" id="live-step-count">0 / ${live.total} steps</span>
+    </div>
+    <div id="live-track">${pipelineTrackHtml(liveStageSummaries(pipeline, []))}</div>
+    <details class="pipeline-log-panel" open><summary>${icon("terminal")} <span>Live logs</span><span class="faint" id="live-log-count">0 entries</span></summary><div class="pipeline-log" id="live-log"></div></details>
+    <div class="pipeline-run-stages" id="live-steps"></div>`;
+  const stepsEl = live.total > 0 ? $("#live-steps", resultRoot) : null;
+  if (stepsEl) stepsEl.innerHTML = `<div class="empty small-empty">${icon("clock")} Waiting for the first step…</div>`;
+  const appendLogs = (entries) => {
+    const logEl = $("#live-log", resultRoot);
+    if (!logEl || !entries.length) return;
+    logEl.insertAdjacentHTML("beforeend", entries.map(logEntryHtml).join(""));
+    logEl.scrollTop = logEl.scrollHeight;
+    const count = $("#live-log-count", resultRoot);
+    if (count) count.textContent = `${logEl.children.length} entries`;
+  };
+  const refreshLive = () => {
+    const track = $("#live-track", resultRoot);
+    if (track) track.innerHTML = pipelineTrackHtml(liveStageSummaries(pipeline, live.steps));
+    const count = $("#live-step-count", resultRoot);
+    if (count) count.textContent = `${live.completed} / ${live.total} steps`;
+  };
+  const renderFinal = (result) => {
     state.pipelineResult = result;
     state.pipelineResultPipelineId = pipeline.id;
     resultRoot.innerHTML = pipelineResultHtml(result);
+    resultRoot.dataset.pipelineBound = "";
     bindPipelineResult(resultRoot, result);
     toast(result.ok ? "Pipeline passed" : "Pipeline failed", result.ok ? "ok" : "err");
     refreshPipelineRuns(pipeline.id).catch(() => {});
     loadOverview().catch(() => {});
+  };
+  let finalRun = null;
+  let completedResult = null;
+  try {
+    await streamPipelineRun(pipeline.id, inputs, (event, data) => {
+      if (event === "start") {
+        appendLogs([{ stage: "pipeline", level: "info", stream: "system", message: `Started ${data.pipeline?.name || pipeline.name} (${data.steps ?? live.total} steps)` }]);
+        return;
+      }
+      if (event === "step_start") {
+        const entry = { id: data.id, stage: data.stage, command: data.command, label: data.label, matrix: data.matrix, status: "pending" };
+        live.steps.push(entry);
+        appendLogs([{ stage: data.stage, step_id: data.id, level: "info", stream: "system", message: `${data.label || data.id} started` }]);
+        if (stepsEl) {
+          if (!live.steps.some((item) => item.status !== "pending")) stepsEl.innerHTML = "";
+          stepsEl.insertAdjacentHTML("beforeend", `<div class="run-live-entry" data-live-step="${esc(data.id)}">${liveStepHtml(entry)}</div>`);
+        }
+        refreshLive();
+        return;
+      }
+      if (event === "step_complete") {
+        const entry = data.entry || {};
+        const index = live.steps.findIndex((item) => item.id === entry.id);
+        if (index >= 0) live.steps[index] = entry;
+        else live.steps.push(entry);
+        live.completed = live.steps.filter((item) => item.status !== "pending").length;
+        appendLogs(liveEntryLogs(entry));
+        if (stepsEl) {
+          const node = Array.from(stepsEl.querySelectorAll("[data-live-step]")).find((item) => item.dataset.liveStep === String(entry.id));
+          if (node) node.innerHTML = liveStepHtml(entry);
+          else stepsEl.insertAdjacentHTML("beforeend", `<div class="run-live-entry" data-live-step="${esc(entry.id)}">${liveStepHtml(entry)}</div>`);
+        }
+        refreshLive();
+        return;
+      }
+      if (event === "complete") {
+        completedResult = data.result || null;
+        return;
+      }
+      if (event === "saved") {
+        finalRun = data.run || null;
+        return;
+      }
+      if (event === "error") {
+        throw new Error(data.error || "Pipeline execution failed");
+      }
+    });
+    if (finalRun) {
+      renderFinal(finalRun);
+    } else if (completedResult) {
+      renderFinal(completedResult);
+    } else {
+      throw new Error("Pipeline execution finished without a result");
+    }
   } catch (error) {
     resultRoot.innerHTML = `<div class="empty">${icon("alert")} ${esc(error.message)}</div>`;
     toast(error.message, "err");
@@ -737,6 +925,41 @@ function openStageModal(pipeline, editIndex) {
   });
 }
 
+function matrixValueText(value) {
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+function matrixRowHtml(key = "", values = []) {
+  const text = Array.isArray(values) ? values.map(matrixValueText).join(", ") : "";
+  return `<div class="matrix-row" data-matrix-row><input type="text" data-matrix-key placeholder="${esc(t("pipelines.matrix_key"))}" value="${esc(key)}"><input type="text" data-matrix-values placeholder="${esc(t("pipelines.matrix_values"))}" value="${esc(text)}"><button class="icon-btn" type="button" data-remove-matrix title="${esc(t("common.delete"))}">${icon("trash")}</button></div>`;
+}
+
+function matrixRowsHtml(matrix) {
+  return Object.entries(matrix || {}).map(([key, values]) => matrixRowHtml(key, values)).join("");
+}
+
+function parseMatrixValue(token) {
+  try {
+    return JSON.parse(token);
+  } catch {
+    return token;
+  }
+}
+
+function collectStepMatrix(root) {
+  const matrix = {};
+  for (const row of Array.from(root.querySelectorAll("[data-matrix-row]"))) {
+    const key = row.querySelector("[data-matrix-key]").value.trim();
+    const tokens = row.querySelector("[data-matrix-values]").value.split(",").map((item) => item.trim()).filter(Boolean);
+    if (!key && !tokens.length) continue;
+    if (!key) return { error: "Matrix dimension key is required" };
+    if (matrix[key]) return { error: `Duplicate matrix dimension: ${key}` };
+    if (!tokens.length) return { error: `Matrix dimension ${key} requires at least one value` };
+    matrix[key] = tokens.map(parseMatrixValue);
+  }
+  return { matrix };
+}
+
 function openStepModal(pipeline, editIndex, presetStage = null) {
   const existing = editIndex !== null && editIndex !== undefined ? pipeline.steps[editIndex] : null;
   const stages = ensurePipelineStages(pipeline);
@@ -757,6 +980,8 @@ function openStepModal(pipeline, editIndex, presetStage = null) {
       <div class="field"><label class="field-label" for="step-timeout"><span class="label-main">Timeout (s)</span><span class="type-tag">optional</span></label><input id="step-timeout" type="number" min="1" max="600" step="any" value="${esc(existing?.timeout ?? "")}" placeholder="inherit"></div>
       <div class="field"><div class="field-label"><span class="label-main">Failure behavior</span></div><label class="checkbox"><input id="step-continue" type="checkbox" ${existing?.continue_on_error ? "checked" : ""}> Continue on error</label></div>
     </div>
+    <div class="step-matrix-head"><h3>${icon("layers")} ${esc(t("pipelines.matrix"))} <span class="faint">${esc(t("pipelines.matrix_hint"))}</span></h3><button class="btn btn-sm" type="button" id="add-matrix-row">${icon("plus")} <span>${esc(t("pipelines.matrix_add"))}</span></button></div>
+    <div id="step-matrix" class="matrix-rows">${matrixRowsHtml(existing?.matrix)}</div>
     <div class="step-artifacts-head"><h3>${icon("package")} Artifacts</h3><button class="btn btn-sm" type="button" id="add-artifact-row">${icon("plus")} <span>Artifact</span></button></div>
     <div id="step-artifacts" class="artifact-rows">${(existing?.artifacts || []).map(artifactRowHtml).join("")}</div>
     <div id="step-form" style="margin-top:12px"></div>
@@ -791,6 +1016,12 @@ function openStepModal(pipeline, editIndex, presetStage = null) {
   select.addEventListener("change", () => renderFields(null));
   formRoot.addEventListener("click", onFormClick);
   formRoot.addEventListener("input", onFormInput);
+  $("#add-matrix-row", body).addEventListener("click", () => {
+    $("#step-matrix", body).insertAdjacentHTML("beforeend", matrixRowHtml());
+  });
+  $("#step-matrix", body).addEventListener("click", (event) => {
+    if (event.target.closest("[data-remove-matrix]")) event.target.closest("[data-matrix-row]")?.remove();
+  });
   $("#add-artifact-row", body).addEventListener("click", () => {
     $("#step-artifacts", body).insertAdjacentHTML("beforeend", artifactRowHtml({}));
   });
@@ -807,6 +1038,8 @@ function openStepModal(pipeline, editIndex, presetStage = null) {
     if (!Number.isInteger(retries) || retries < 0 || retries > 5) return toast("Retries must be an integer from 0 to 5", "err");
     const timeout = parseOptionalTimeout($("#step-timeout", body).value);
     if (timeout.error) return toast(timeout.error, "err");
+    const matrixResult = collectStepMatrix(body);
+    if (matrixResult.error) return toast(matrixResult.error, "err");
     const artifacts = [];
     const seenArtifacts = new Set();
     for (const row of Array.from(body.querySelectorAll("[data-artifact-row]"))) {
@@ -829,6 +1062,7 @@ function openStepModal(pipeline, editIndex, presetStage = null) {
       continue_on_error: $("#step-continue", body).checked,
       artifacts,
     };
+    if (Object.keys(matrixResult.matrix).length) step.matrix = matrixResult.matrix;
     const stepId = $("#step-id", body).value.trim();
     if (stepId) step.id = stepId;
     if (existing && editIndex !== null && editIndex !== undefined) pipeline.steps[editIndex] = step;
@@ -836,6 +1070,167 @@ function openStepModal(pipeline, editIndex, presetStage = null) {
     regroupPipelineSteps(pipeline);
     closeModal();
     renderPipelines();
+  });
+}
+
+function templateCardHtml(template) {
+  const document = template.document || {};
+  const stages = Array.isArray(document.stages) ? document.stages.length : 0;
+  const steps = Array.isArray(document.steps) ? document.steps.length : 0;
+  const tags = (template.tags || []).map((tag) => badge("muted", tag)).join("");
+  return `<div class="template-card">
+    <div class="template-card-head"><strong>${esc(template.name)}</strong><span class="template-tags">${tags}</span></div>
+    <p class="template-desc">${esc(template.description || "")}</p>
+    <div class="template-card-foot"><span class="faint">${stages} stage${stages === 1 ? "" : "s"} · ${steps} step${steps === 1 ? "" : "s"}</span><button class="btn btn-sm btn-primary" type="button" data-use-template="${esc(template.id)}">${icon("plus")} <span>${esc(t("pipelines.use_template"))}</span></button></div>
+  </div>`;
+}
+
+async function openPipelineTemplatesModal() {
+  let templates = [];
+  try {
+    const data = await api("/api/pipelines/templates");
+    templates = data.templates || [];
+  } catch (error) {
+    return toast(error.message, "err");
+  }
+  const body = openModal(t("pipelines.templates_title"), `
+    <p class="faint" style="margin-top:0">${esc(t("pipelines.templates_hint"))}</p>
+    <div class="template-grid">${templates.length ? templates.map(templateCardHtml).join("") : `<div class="empty">${icon("pipeline")} No templates available.</div>`}</div>
+    <div class="modal-actions"><button class="btn" type="button" data-close>${esc(t("common.close"))}</button></div>`, { wide: true });
+  body.addEventListener("click", async (event) => {
+    const button = event.target.closest("[data-use-template]");
+    if (!button) return;
+    const template = templates.find((item) => item.id === button.dataset.useTemplate);
+    if (!template) return;
+    const original = button.innerHTML;
+    button.disabled = true;
+    button.innerHTML = '<span class="spinner"></span>';
+    try {
+      const created = await api("/api/pipelines", { method: "POST", body: JSON.stringify(template.document) });
+      closeModal();
+      await loadPipelines();
+      state.selectedPipelineId = created.id;
+      state.pipelineResult = null;
+      state.pipelineResultPipelineId = null;
+      state.pipelineRuns = [];
+      toast("Pipeline created from template", "ok");
+      renderPipelines();
+    } catch (error) {
+      button.disabled = false;
+      button.innerHTML = original;
+      toast(error.message, "err");
+    }
+  });
+}
+
+function diffLineHtml(line) {
+  let cls = "diff-ctx";
+  if (line.startsWith("+++") || line.startsWith("---")) cls = "diff-meta";
+  else if (line.startsWith("@@")) cls = "diff-hunk";
+  else if (line.startsWith("+")) cls = "diff-add";
+  else if (line.startsWith("-")) cls = "diff-del";
+  return `<span class="diff-line ${cls}">${esc(line)}</span>`;
+}
+
+function pipelineDiffHtml(diff) {
+  if (!diff || diff.identical) {
+    return `<div class="empty small-empty">${icon("check-circle")} <span>No differences between these versions.</span></div>`;
+  }
+  const changes = Array.isArray(diff.changes) ? diff.changes : [];
+  const rows = changes.map((change) => {
+    const type = change.type === "added" ? "ok" : change.type === "removed" ? "err" : "warn";
+    return `<tr><td><code>${esc(change.path || "(root)")}</code></td><td>${badge(type, change.type || "changed")}</td><td><span class="mono faint">${esc(JSON.stringify(change.old ?? null))}</span></td><td><span class="mono">${esc(JSON.stringify(change.new ?? null))}</span></td></tr>`;
+  }).join("");
+  const summary = `<div class="diff-summary faint">${changes.length} change${changes.length === 1 ? "" : "s"} · v${esc(diff.from_version ?? "?")} → v${esc(diff.to_version ?? "?")}${diff.truncated ? " · truncated" : ""}</div>`;
+  const table = rows ? `<div class="table-wrap diff-table"><table><thead><tr><th>Path</th><th>Change</th><th>Before</th><th>After</th></tr></thead><tbody>${rows}</tbody></table></div>` : "";
+  const unified = diff.unified ? `<pre class="diff-view">${String(diff.unified).split("\n").map(diffLineHtml).join("\n")}</pre>` : "";
+  return `${summary}${table}${unified}`;
+}
+
+function versionPreviewHtml(record) {
+  const snapshot = record.snapshot || {};
+  return `<div class="version-preview"><h3>${icon("file")} <span>v${esc(record.version)} · ${esc(snapshot.name || "")}</span></h3><div class="output-block"><pre>${esc(JSON.stringify(snapshot, null, 2))}</pre></div></div>`;
+}
+
+async function openPipelineVersionsModal(pipeline) {
+  if (!pipeline || pipeline.id === "draft") return;
+  let versions = [];
+  try {
+    versions = (await api(`/api/pipelines/${encodeURIComponent(pipeline.id)}/versions`)).versions || [];
+  } catch (error) {
+    return toast(error.message, "err");
+  }
+  const options = versions.map((version) => `<option value="${version.version}">v${version.version} · ${esc(version.label || "snapshot")} · ${esc(fmtDate(version.created))}</option>`).join("");
+  const items = versions.map((version) => `<div class="version-item" data-version-item="${version.version}">
+      <div class="version-item-main"><strong>v${version.version}</strong><span class="faint">${esc(version.label || "")}</span><small class="faint">${esc(fmtDateLong(version.created))} · ${version.stages} stage${version.stages === 1 ? "" : "s"} · ${version.steps} step${version.steps === 1 ? "" : "s"}</small></div>
+      <div class="version-actions"><button class="icon-btn" type="button" data-version-view="${version.version}" title="View">${icon("eye")}</button><button class="icon-btn" type="button" data-version-restore="${version.version}" title="${esc(t("pipelines.restore"))}">${icon("history")}</button></div>
+    </div>`).join("");
+  const body = openModal(t("pipelines.versions_title"), `
+    <div class="versions-layout">
+      <div class="versions-side">
+        <div class="versions-side-head"><strong>${esc(pipeline.name)}</strong><span class="faint">${versions.length}</span></div>
+        <div class="versions-list">${versions.length ? items : `<div class="empty small-empty">${esc(t("pipelines.no_versions"))}</div>`}</div>
+      </div>
+      <div class="versions-main">
+        <div class="compare-controls">
+          <label class="faint" for="diff-from">From</label><select id="diff-from" ${versions.length ? "" : "disabled"}>${options}</select>
+          <label class="faint" for="diff-to">To</label><select id="diff-to" ${versions.length ? "" : "disabled"}>${options}</select>
+          <button class="btn btn-sm" type="button" id="compare-versions" ${versions.length ? "" : "disabled"}>${icon("filter")} <span>${esc(t("common.compare"))}</span></button>
+        </div>
+        <p class="faint" style="margin:6px 0 0">${esc(t("pipelines.compare_hint"))}</p>
+        <div id="diff-output" class="diff-output"></div>
+      </div>
+    </div>
+    <div class="modal-actions"><button class="btn" type="button" data-close>${esc(t("common.close"))}</button></div>`, { wide: true });
+  const fromSelect = $("#diff-from", body);
+  const toSelect = $("#diff-to", body);
+  const output = $("#diff-output", body);
+  if (versions.length >= 2) {
+    fromSelect.value = String(versions[1].version);
+    toSelect.value = String(versions[0].version);
+  }
+  const loadDiff = async () => {
+    if (!fromSelect.value || !toSelect.value) return;
+    output.innerHTML = `<div class="empty small-empty"><span class="spinner"></span></div>`;
+    try {
+      const diff = await api(`/api/pipelines/${encodeURIComponent(pipeline.id)}/diff?from=${encodeURIComponent(fromSelect.value)}&to=${encodeURIComponent(toSelect.value)}`);
+      output.innerHTML = pipelineDiffHtml(diff);
+    } catch (error) {
+      output.innerHTML = `<div class="empty small-empty">${icon("alert")} ${esc(error.message)}</div>`;
+    }
+  };
+  if (versions.length >= 2) loadDiff();
+  else output.innerHTML = `<div class="empty small-empty">${esc(t("pipelines.compare_hint"))}</div>`;
+  $("#compare-versions", body).addEventListener("click", loadDiff);
+  body.addEventListener("click", async (event) => {
+    const view = event.target.closest("[data-version-view]");
+    if (view) {
+      const number = Number(view.dataset.versionView);
+      try {
+        const record = await api(`/api/pipelines/${encodeURIComponent(pipeline.id)}/versions/${number}`);
+        body.querySelectorAll("[data-version-item]").forEach((item) => item.classList.toggle("active", Number(item.dataset.versionItem) === number));
+        output.innerHTML = versionPreviewHtml(record);
+      } catch (error) {
+        toast(error.message, "err");
+      }
+      return;
+    }
+    const restore = event.target.closest("[data-version-restore]");
+    if (!restore) return;
+    const number = Number(restore.dataset.versionRestore);
+    if (!confirmDestructive(`Restore version ${number}? The current configuration will be replaced and a new version will be recorded.`)) return;
+    try {
+      await api(`/api/pipelines/${encodeURIComponent(pipeline.id)}/versions/${number}/restore`, { method: "POST", body: "{}" });
+      closeModal();
+      await loadPipelines();
+      state.selectedPipelineId = pipeline.id;
+      state.pipelineResult = null;
+      state.pipelineResultPipelineId = null;
+      toast(t("pipelines.version_restored"), "ok");
+      renderPipelines();
+    } catch (error) {
+      toast(error.message, "err");
+    }
   });
 }
 

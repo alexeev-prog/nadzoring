@@ -30,6 +30,19 @@ const state = {
   monitoringPollTimer: null,
   dragWidgetId: null,
   settingsDirty: false,
+  uiState: {},
+  uiStateTimer: null,
+  favoriteCommands: [],
+  recentCommands: [],
+  consoleListMode: "all",
+  language: "en",
+  alerts: null,
+  alertEvents: [],
+  tokens: [],
+  thirdpartyTools: null,
+  thirdpartyDefaultTimeout: 30,
+  thirdpartyDirty: false,
+  pipelineStreaming: false,
   reports: null,
   logs: null,
   logLimit: "200",
@@ -48,6 +61,20 @@ const state = {
 };
 
 const ACCENT_CHOICES = ["default", "blue", "teal", "violet", "amber", "rose"];
+const DEFAULT_UI_STATE = {
+  console_selected_command: "",
+  console_picker_group: "",
+  console_picker_filter: "",
+  console_list_mode: "all",
+  console_scroll: 0,
+  console_column_width: 285,
+  pipeline_column_width: 270,
+  monitor_column_width: 250,
+  favorite_commands: [],
+  recent_commands: [],
+  open_sections: [],
+  selected_pipeline_id: "",
+};
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -221,6 +248,10 @@ function applyTheme(theme, persist = true) {
   const chosen = theme === "light" ? "light" : "dark";
   document.documentElement.dataset.theme = chosen;
   safeStorage.set("nadzoring-theme", chosen);
+  if (document.documentElement.style.getPropertyValue("--accent")) {
+    const custom = (state.preferences && state.preferences.accent) || safeStorage.get("nadzoring-accent") || "default";
+    if (String(custom).startsWith("#")) applyAccent(custom, false);
+  }
   if (persist && state.preferences && state.preferences.theme !== chosen) {
     state.preferences = { ...state.preferences, theme: chosen };
     api("/api/settings", { method: "PUT", body: JSON.stringify({ theme: chosen }) }).catch(() => {});
@@ -228,13 +259,39 @@ function applyTheme(theme, persist = true) {
 }
 
 function normaliseAccent(accent) {
-  const chosen = String(accent || "default").toLowerCase();
-  return ACCENT_CHOICES.includes(chosen) ? chosen : "default";
+  const chosen = String(accent || "default").trim().toLowerCase();
+  if (ACCENT_CHOICES.includes(chosen)) return chosen;
+  return /^#[0-9a-f]{6}$/.test(chosen) ? chosen : "default";
+}
+
+function hexToRgb(hex) {
+  const value = String(hex || "#000000").replace("#", "");
+  return [parseInt(value.slice(0, 2), 16), parseInt(value.slice(2, 4), 16), parseInt(value.slice(4, 6), 16)];
+}
+
+function mixHex(hex, target, amount) {
+  const source = hexToRgb(hex);
+  const destination = hexToRgb(target);
+  const mixed = source.map((channel, index) => Math.round(channel * (1 - amount) + destination[index] * amount));
+  return `#${mixed.map((channel) => channel.toString(16).padStart(2, "0")).join("")}`;
 }
 
 function applyAccent(accent, persist = true) {
   const chosen = normaliseAccent(accent);
-  document.documentElement.dataset.accent = chosen;
+  const root = document.documentElement;
+  root.dataset.accent = chosen.startsWith("#") ? "custom" : chosen;
+  for (const property of ["--accent", "--accent-hover", "--accent-contrast", "--accent-soft"]) {
+    root.style.removeProperty(property);
+  }
+  if (chosen.startsWith("#")) {
+    const [red, green, blue] = hexToRgb(chosen);
+    const luminance = (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255;
+    const bright = luminance > 0.62;
+    root.style.setProperty("--accent", chosen);
+    root.style.setProperty("--accent-hover", mixHex(chosen, bright ? "#000000" : "#ffffff", 0.18));
+    root.style.setProperty("--accent-contrast", bright ? "#111111" : "#ffffff");
+    root.style.setProperty("--accent-soft", `rgba(${red}, ${green}, ${blue}, ${root.dataset.theme === "light" ? 0.12 : 0.16})`);
+  }
   safeStorage.set("nadzoring-accent", chosen);
   const currentAccent = (state.preferences && state.preferences.accent) || "default";
   if (persist && state.preferences && currentAccent !== chosen) {
@@ -243,11 +300,66 @@ function applyAccent(accent, persist = true) {
   }
 }
 
+function applyLanguage(language, persist = true) {
+  const chosen = language === "ru" ? "ru" : "en";
+  state.language = chosen;
+  document.documentElement.lang = chosen;
+  safeStorage.set("nadzoring-language", chosen);
+  if (typeof applyStaticTranslations === "function") applyStaticTranslations();
+  if (persist && state.preferences && (state.preferences.language || "en") !== chosen) {
+    state.preferences = { ...state.preferences, language: chosen };
+    api("/api/settings", { method: "PUT", body: JSON.stringify({ language: chosen }) }).catch(() => {});
+  }
+}
+
+function applyColumnWidths() {
+  const root = document.documentElement;
+  const widths = state.uiState || DEFAULT_UI_STATE;
+  root.style.setProperty("--console-sidebar-width", `${Number(widths.console_column_width) || 285}px`);
+  root.style.setProperty("--pipeline-sidebar-width", `${Number(widths.pipeline_column_width) || 270}px`);
+  root.style.setProperty("--monitor-sidebar-width", `${Number(widths.monitor_column_width) || 250}px`);
+}
+
+function syncUIStateMirrors() {
+  state.uiState.favorite_commands = [...state.favoriteCommands];
+  state.uiState.recent_commands = [...state.recentCommands];
+  state.uiState.console_list_mode = state.consoleListMode;
+}
+
+function hydrateUIState(raw) {
+  const merged = { ...DEFAULT_UI_STATE, ...(raw && typeof raw === "object" ? raw : {}) };
+  state.uiState = merged;
+  state.favoriteCommands = Array.isArray(merged.favorite_commands) ? [...merged.favorite_commands] : [];
+  state.recentCommands = Array.isArray(merged.recent_commands) ? [...merged.recent_commands] : [];
+  state.consoleListMode = ["all", "favorites", "recent"].includes(merged.console_list_mode) ? merged.console_list_mode : "all";
+  if (typeof merged.console_selected_command === "string" && merged.console_selected_command) state.selectedCommandId = merged.console_selected_command;
+  if (typeof merged.console_picker_group === "string") state.pickerGroup = merged.console_picker_group;
+  if (typeof merged.console_picker_filter === "string") state.pickerFilter = merged.console_picker_filter;
+  if (merged.selected_pipeline_id && !state.selectedPipelineId) state.selectedPipelineId = merged.selected_pipeline_id;
+  applyColumnWidths();
+}
+
+function queueUIStateSave(patch, delay = 250) {
+  if (!state.uiState || typeof state.uiState !== "object") state.uiState = { ...DEFAULT_UI_STATE };
+  Object.assign(state.uiState, patch);
+  syncUIStateMirrors();
+  if (state.uiStateTimer) clearTimeout(state.uiStateTimer);
+  const payload = { ...patch };
+  if (Array.isArray(payload.favorite_commands)) payload.favorite_commands = [...state.favoriteCommands];
+  if (Array.isArray(payload.recent_commands)) payload.recent_commands = [...state.recentCommands];
+  state.uiStateTimer = setTimeout(() => {
+    state.uiStateTimer = null;
+    api("/api/ui-state", { method: "PUT", body: JSON.stringify(payload) }).catch(() => {});
+  }, delay);
+}
+
 function applyPreferences(preferences) {
   if (!preferences) return;
   state.preferences = { ...preferences };
+  hydrateUIState(state.preferences.ui_state || {});
   applyTheme(state.preferences.theme || "dark", false);
   applyAccent(state.preferences.accent || "default", false);
+  applyLanguage(state.preferences.language || "en", false);
   document.documentElement.dataset.density = state.preferences.compact ? "compact" : "comfortable";
   document.documentElement.classList.toggle("hide-charts", state.preferences.show_charts === false);
   document.documentElement.classList.toggle("reduce-motion", Boolean(state.preferences.reduce_motion));
@@ -262,9 +374,53 @@ function initTheme() {
   applyTheme(stored || "dark", false);
   const storedAccent = safeStorage.get("nadzoring-accent");
   applyAccent(storedAccent || "default", false);
+  applyLanguage(safeStorage.get("nadzoring-language") || "en", false);
+  applyColumnWidths();
   const toggle = () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
   $("#theme-toggle")?.addEventListener("click", toggle);
   $("#auth-theme-toggle")?.addEventListener("click", toggle);
+}
+
+function initColumnResizer(handle, stateKey, variableName, min, max) {
+  if (!handle) return;
+  const applyWidth = (width, persist) => {
+    const clamped = Math.max(min, Math.min(max, Math.round(width)));
+    document.documentElement.style.setProperty(variableName, `${clamped}px`);
+    state.uiState[stateKey] = clamped;
+    handle.setAttribute("aria-valuenow", String(clamped));
+    if (persist) queueUIStateSave({ [stateKey]: clamped }, 150);
+  };
+  const currentWidth = () => parseInt(getComputedStyle(document.documentElement).getPropertyValue(variableName), 10) || min;
+  handle.setAttribute("aria-valuenow", String(currentWidth()));
+  handle.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = currentWidth();
+    let latest = startWidth;
+    handle.classList.add("dragging");
+    handle.setPointerCapture?.(event.pointerId);
+    const move = (moveEvent) => {
+      latest = Math.max(min, Math.min(max, startWidth + moveEvent.clientX - startX));
+      applyWidth(latest, false);
+    };
+    const finish = () => {
+      window.removeEventListener("pointermove", move);
+      handle.classList.remove("dragging");
+      applyWidth(latest, true);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", finish, { once: true });
+    window.addEventListener("pointercancel", finish, { once: true });
+  });
+  handle.addEventListener("keydown", (event) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    if (event.key === "Home") applyWidth(min, true);
+    else if (event.key === "End") applyWidth(max, true);
+    else applyWidth(currentWidth() + (event.key === "ArrowRight" ? 16 : -16), true);
+  });
+  handle.addEventListener("dblclick", () => applyWidth(stateKey === "pipeline_column_width" ? 270 : stateKey === "monitor_column_width" ? 250 : 285, true));
 }
 
 let modalReturnFocus = null;
@@ -310,7 +466,7 @@ async function copyText(text) {
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       await navigator.clipboard.writeText(text);
-      toast("Copied to clipboard", "ok");
+      toast(typeof t === "function" ? t("copied") : "Copied to clipboard", "ok");
       return;
     }
   } catch {
@@ -329,7 +485,7 @@ async function copyText(text) {
     ok = false;
   }
   area.remove();
-  toast(ok ? "Copied to clipboard" : "Clipboard unavailable", ok ? "ok" : "err");
+  toast(ok ? (typeof t === "function" ? t("copied") : "Copied to clipboard") : "Clipboard unavailable", ok ? "ok" : "err");
 }
 
 function downloadText(filename, text, contentType = "application/json") {
@@ -390,6 +546,15 @@ function bindGlobalUI() {
     }
     if (event.key === "?" && !["INPUT", "TEXTAREA", "SELECT"].includes(tag)) {
       navigate("#help");
+      return;
+    }
+    if (event.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(tag) && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      const search = $("#command-search");
+      if (search) {
+        event.preventDefault();
+        search.focus();
+        search.select?.();
+      }
     }
   });
 }

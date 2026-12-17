@@ -161,6 +161,58 @@ function commandFormFields(command, defaults, prefix = "", excludeParams = null)
   return `<div class="form-grid">${visible.map((param) => paramField(param, defaults, prefix)).join("")}</div>`;
 }
 
+function shellQuote(value) {
+  const text = String(value ?? "");
+  if (/^[A-Za-z0-9_./:@%+=,{}\[\]-]+$/.test(text)) return text;
+  return `'${text.replaceAll("'", "'\\''")}'`;
+}
+
+function cliValueText(value) {
+  if (typeof value === "boolean") return value ? "true" : "false";
+  if (value === null || value === undefined) return "";
+  return String(value);
+}
+
+function buildCliCommand(command, values = {}) {
+  const parts = ["nadzoring", ...(command.path || String(command.id || "").split(" "))];
+  for (const param of command.params || []) {
+    if (param.hidden) continue;
+    const value = values ? values[param.name] : undefined;
+    if (param.kind === "argument") {
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          if (item !== "" && item !== null && item !== undefined) parts.push(shellQuote(cliValueText(item)));
+        }
+      } else if (value !== "" && value !== null && value !== undefined) {
+        parts.push(shellQuote(cliValueText(value)));
+      }
+      continue;
+    }
+    const opt = param.long_opt || (param.opts && param.opts[0]) || `--${param.name}`;
+    if (param.is_flag) {
+      if (value) parts.push(opt);
+      continue;
+    }
+    if (param.type && param.type.kind === "bool") {
+      parts.push(opt, cliValueText(value === undefined ? Boolean(param.default) : Boolean(value)));
+      continue;
+    }
+    if (param.count) {
+      const count = Math.max(0, Number(value) || 0);
+      for (let index = 0; index < count; index += 1) parts.push(opt);
+      continue;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item !== "" && item !== null && item !== undefined) parts.push(opt, shellQuote(cliValueText(item)));
+      }
+      continue;
+    }
+    if (value !== undefined && value !== null && value !== "") parts.push(opt, shellQuote(cliValueText(value)));
+  }
+  return parts.join(" ");
+}
+
 function commandForm(command, options = {}) {
   const prefix = options.prefix || "";
   const resultId = options.resultId || "result";
@@ -170,8 +222,9 @@ function commandForm(command, options = {}) {
     <form class="command-form" id="${prefix}command-form" data-command="${esc(command.id)}" autocomplete="off">
       ${commandFormFields(command, defaults, prefix, options.excludeParams || null)}
       <div class="form-actions">
-        <button class="btn btn-primary" type="submit" id="${prefix}run-command">${icon("play")} <span>Run command</span></button>
-        <button class="btn" type="button" id="${prefix}add-pipeline">${icon("pipeline")} <span>Add to pipeline</span></button>
+        <button class="btn btn-primary" type="submit" id="${prefix}run-command">${icon("play")} <span>${t("common.run")}</span></button>
+        <button class="btn" type="button" id="${prefix}copy-cli">${icon("copy")} <span>${t("common.copy_cli")}</span></button>
+        <button class="btn" type="button" id="${prefix}add-pipeline">${icon("pipeline")} <span>${typeof t === "function" ? t("common.add_to_pipeline") : "Add to pipeline"}</span></button>
         <button class="btn" type="button" id="${prefix}generate-report" ${command.supports_reports ? "" : 'disabled title="This command cannot generate reports"'}>${icon("report")} <span>Generate report</span></button>
         ${options.extraActions || ""}
         <span class="spacer"></span><span class="form-note">Ctrl/⌘ + Enter to run</span>
@@ -366,20 +419,20 @@ function renderData(data) {
     if (typeof data[0] === "object" && data[0] !== null) {
       const keys = [...new Set(data.flatMap((row) => (row && typeof row === "object" ? Object.keys(row) : [])))].slice(0, 12);
       const rows = data.slice(0, rowLimit);
-      const filter = data.length > 5 ? `<div class="result-tools"><input class="result-search" data-result-filter type="search" placeholder="Filter ${data.length} rows…"><span class="result-count" data-result-count>${rows.length} rows</span></div>` : `<div class="result-count">${data.length} row${data.length === 1 ? "" : "s"}</div>`;
       const body = rows.map((row) => {
         const searchable = esc(JSON.stringify(row).toLowerCase());
         return `<tr data-search="${searchable}">${keys.map((key) => `<td>${fmtCell(row ? row[key] : undefined)}</td>`).join("")}</tr>`;
       }).join("");
-      return `${filter}<div class="table-wrap"><table class="result-table"><thead><tr>${keys.map((key) => `<th>${esc(key)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>${data.length > rowLimit ? `<div class="result-count">Showing first ${rowLimit} of ${data.length} rows. Adjust table rows in Settings.</div>` : ""}`;
+      return `<div class="table-wrap"><table class="result-table"><thead><tr>${keys.map((key) => `<th>${esc(key)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>${data.length > rowLimit ? `<div class="result-count">Showing first ${rowLimit} of ${data.length} rows. Adjust table rows in Settings.</div>` : ""}`;
     }
-    return `<div class="table-wrap"><table class="result-table"><tbody>${data.slice(0, rowLimit).map((item) => `<tr><td>${fmtCell(item)}</td></tr>`).join("")}</tbody></table></div>`;
+    const body = data.slice(0, rowLimit).map((item) => `<tr data-search="${esc(JSON.stringify(item).toLowerCase())}"><td>${fmtCell(item)}</td></tr>`).join("");
+    return `<div class="table-wrap"><table class="result-table"><tbody>${body}</tbody></table></div>`;
   }
   if (typeof data === "object") {
-    const rows = Object.entries(data).map(([key, value]) => `<tr><th>${esc(key)}</th><td>${fmtCell(value)}</td></tr>`).join("");
+    const rows = Object.entries(data).map(([key, value]) => `<tr data-search="${esc(`${key} ${JSON.stringify(value)}`.toLowerCase())}"><th>${esc(key)}</th><td>${fmtCell(value)}</td></tr>`).join("");
     return `<div class="table-wrap"><table class="result-table"><tbody>${rows}</tbody></table></div>`;
   }
-  return `<div class="output-block"><pre>${esc(data)}</pre></div>`;
+  return `<div class="output-block"><pre data-result-text>${esc(data)}</pre></div>`;
 }
 
 function resultHtml(result, options = {}) {
@@ -391,6 +444,7 @@ function resultHtml(result, options = {}) {
     ? `<div class="result-actions">
         <div class="result-action-group">
           <button class="btn btn-sm" type="button" data-copy-result>${icon("copy")} <span>Copy JSON</span></button>
+          <button class="btn btn-sm" type="button" data-copy-cli-result>${icon("terminal")} <span>${t("common.copy_cli")}</span></button>
           <button class="btn btn-sm" type="button" data-download-result>${icon("download")} <span>Download JSON</span></button>
         </div>
         <div class="result-action-group export-control">
@@ -398,6 +452,11 @@ function resultHtml(result, options = {}) {
           <button class="btn btn-sm" type="button" data-export-result>${icon("download")} <span>Export</span></button>
         </div>
         <button class="btn btn-sm" type="button" data-report-result ${canReport ? "" : 'disabled title="This command cannot generate reports"'}>${icon("report")} <span>Generate report</span></button>
+      </div>
+      <div class="result-tools">
+        <div class="result-search-wrap">${icon("search")}<input class="result-search" data-result-filter type="search" placeholder="${t("forms.filter_result")}" aria-label="${t("forms.filter_result")}"></div>
+        <label class="checkbox result-error-filter"><input type="checkbox" data-result-errors> ${t("forms.only_errors")}</label>
+        <span class="result-count" data-result-count></span>
       </div>`
     : "";
   const jsonValue = parsed ? result.data : result.stdout;
@@ -419,8 +478,41 @@ function resultHtml(result, options = {}) {
     </div>
     ${result.error ? `<p class="badge err" style="display:inline-flex">${esc(result.error)}</p>` : ""}
     ${tools}
-    ${parsed ? renderData(result.data) : `<div class="output-block"><pre>${esc(result.stdout || result.stderr || "No output")}</pre></div>`}
+    ${parsed ? renderData(result.data) : `<div class="output-block"><pre data-result-text>${esc(result.stdout || result.stderr || "No output")}</pre></div>`}
     ${jsonBlock}${rawBlock}${stderrBlock}`;
+}
+
+function applyResultFilter(root) {
+  const input = root.querySelector("[data-result-filter]");
+  const errorsOnly = Boolean(root.querySelector("[data-result-errors]")?.checked);
+  const query = String(input ? input.value : "").trim().toLowerCase();
+  const errorPattern = /(error|fail|down|timeout|critical|exception)/i;
+  let visibleRows = 0;
+  let totalRows = 0;
+  for (const row of $$(".result-table tbody tr", root)) {
+    totalRows += 1;
+    const text = String(row.dataset.search || row.textContent || "").toLowerCase();
+    const matchesQuery = !query || text.includes(query);
+    const matchesError = !errorsOnly || errorPattern.test(text);
+    const show = matchesQuery && matchesError;
+    row.classList.toggle("hidden", !show);
+    if (show) visibleRows += 1;
+  }
+  for (const block of $$("[data-result-text]", root)) {
+    if (block._originalText === undefined) block._originalText = block.textContent;
+    if (!query && !errorsOnly) {
+      block.textContent = block._originalText;
+      continue;
+    }
+    const lines = String(block._originalText || "").split("\n");
+    const filtered = lines.filter((line) => (!query || line.toLowerCase().includes(query)) && (!errorsOnly || errorPattern.test(line)));
+    block.textContent = filtered.length ? filtered.join("\n") : t("forms.no_matching");
+  }
+  const counter = root.querySelector("[data-result-count]");
+  if (counter) {
+    if (totalRows > 0) counter.textContent = `${visibleRows} / ${totalRows}`;
+    else counter.textContent = query || errorsOnly ? t("forms.no_matching") : "";
+  }
 }
 
 function bindResultRoot(root, getResult, onReport) {
@@ -431,6 +523,12 @@ function bindResultRoot(root, getResult, onReport) {
     if (!result) return;
     if (event.target.closest("[data-copy-result]")) {
       copyText(JSON.stringify(result.data ?? result.stdout, null, 2));
+      return;
+    }
+    if (event.target.closest("[data-copy-cli-result]")) {
+      const target = state.byId.get(result.command);
+      if (!target) return toast("Unknown command", "err");
+      copyText(buildCliCommand(target, result.values || {}));
       return;
     }
     if (event.target.closest("[data-download-result]")) {
@@ -448,19 +546,14 @@ function bindResultRoot(root, getResult, onReport) {
     }
   });
   root.addEventListener("input", (event) => {
-    const input = event.target.closest("[data-result-filter]");
-    if (!input) return;
-    const query = input.value.trim().toLowerCase();
-    const rows = $$(".result-table tbody tr", root);
-    let visible = 0;
-    for (const row of rows) {
-      const match = !query || (row.dataset.search || row.textContent.toLowerCase()).includes(query);
-      row.classList.toggle("hidden", !match);
-      if (match) visible += 1;
-    }
-    const counter = root.querySelector("[data-result-count]");
-    if (counter) counter.textContent = `${visible} of ${rows.length} rows`;
+    if (!event.target.closest("[data-result-filter]")) return;
+    applyResultFilter(root);
   });
+  root.addEventListener("change", (event) => {
+    if (!event.target.closest("[data-result-errors]")) return;
+    applyResultFilter(root);
+  });
+  if (root.querySelector("[data-result-filter], [data-result-errors]")) applyResultFilter(root);
 }
 
 async function exportResult(result, format) {
@@ -531,6 +624,11 @@ function bindCommandForm({ form, command, prefix = "", resultRoot, getResult, se
   });
   form.addEventListener("click", onFormClick);
   form.addEventListener("input", onFormInput);
+  form.querySelector(`#${prefix}copy-cli`)?.addEventListener("click", () => {
+    const collected = collectValues(command, form);
+    if (collected.error) return toast(collected.error, "err");
+    copyText(buildCliCommand(command, collected.values));
+  });
   form.querySelector(`#${prefix}add-pipeline`)?.addEventListener("click", () => {
     const collected = collectValues(command, form);
     if (collected.error) return toast(collected.error, "err");

@@ -16,6 +16,7 @@ from nadzoring.pipeline.files import (
     pipeline_template,
     write_pipeline_file,
 )
+from nadzoring.pipeline.library import template_document, template_ids, template_summaries
 from nadzoring.pipeline.schema import MAX_TIMEOUT, export_pipeline_document, normalise_pipeline
 from nadzoring.pipeline.store import (
     create_pipeline,
@@ -136,20 +137,52 @@ def list_pipelines_command(store: str | None) -> list[dict[str, Any]]:
     return [_summary(item) for item in load_pipelines(store)]
 
 
+@pipeline_group.command(name="templates")
+@common_cli_options()
+def templates_command() -> list[dict[str, Any]]:
+    """List built-in pipeline templates."""
+    return [
+        {
+            "id": item["id"],
+            "name": item["name"],
+            "description": item["description"],
+            "tags": ", ".join(item["tags"]),
+        }
+        for item in template_summaries()
+    ]
+
+
 @pipeline_group.command(name="init")
 @common_cli_options()
-@click.option("--name", default="example-pipeline", show_default=True, help="Pipeline name in the template.")
+@click.option("--name", default=None, help="Pipeline name in the generated file.")
+@click.option(
+    "--template",
+    "template_id",
+    type=click.Choice(template_ids()),
+    default=None,
+    help="Built-in pipeline template to start from.",
+)
 @click.option("--force", is_flag=True, help="Overwrite an existing file.")
 @click.argument("file", type=click.Path(dir_okay=False))
-def init_pipeline(file: str, name: str, *, force: bool) -> list[dict[str, Any]]:
-    """Write a sample portable pipeline configuration file."""
+def init_pipeline(file: str, name: str | None, template_id: str | None, *, force: bool) -> list[dict[str, Any]]:
+    """Write a sample or template-based portable pipeline configuration file."""
     try:
-        written = write_pipeline_file(file, pipeline_template(name), overwrite=force)
+        document = (
+            template_document(template_id, name=name)
+            if template_id
+            else pipeline_template(name or "example-pipeline")
+        )
+        written = write_pipeline_file(file, document, overwrite=force)
     except FileExistsError as exc:
         raise click.ClickException(f"Pipeline file already exists: {exc}") from exc
     except (OSError, ValueError) as exc:
         raise click.ClickException(f"Cannot write pipeline file: {exc}") from exc
-    return [{"file": str(written), "name": name, "status": "written", "format": pipeline_document_format(written)}]
+    return [{
+        "file": str(written),
+        "name": document["name"],
+        "status": "written",
+        "format": pipeline_document_format(written),
+    }]
 
 
 @pipeline_group.command(name="validate")

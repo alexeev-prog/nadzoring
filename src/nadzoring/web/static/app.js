@@ -1,15 +1,17 @@
 "use strict";
 
 const PALETTE_VIEWS = [
-  { view: "dashboard", title: "Dashboard", icon: "dashboard" },
-  { view: "console", title: "Command console", icon: "terminal" },
-  { view: "monitoring", title: "Network monitoring", icon: "globe" },
-  { view: "pipelines", title: "Pipelines", icon: "pipeline" },
-  { view: "reports", title: "Reports", icon: "report" },
-  { view: "history", title: "Observation history", icon: "history" },
-  { view: "logs", title: "Activity log", icon: "logs" },
-  { view: "help", title: "Help & security guide", icon: "help" },
-  { view: "settings", title: "Dashboard settings", icon: "settings" },
+  { view: "dashboard", titleKey: "nav.dashboard", icon: "dashboard" },
+  { view: "console", titleKey: "nav.console", icon: "terminal" },
+  { view: "monitoring", titleKey: "nav.monitoring", icon: "globe" },
+  { view: "alerts", titleKey: "nav.alerts", icon: "bell" },
+  { view: "pipelines", titleKey: "nav.pipelines", icon: "pipeline" },
+  { view: "thirdparty", titleKey: "nav.thirdparty", icon: "tool" },
+  { view: "reports", titleKey: "nav.reports", icon: "report" },
+  { view: "history", titleKey: "nav.history", icon: "history" },
+  { view: "logs", titleKey: "nav.logs", icon: "logs" },
+  { view: "help", titleKey: "nav.help", icon: "help" },
+  { view: "settings", titleKey: "nav.settings", icon: "settings" },
 ];
 
 function showLogin(status = {}) {
@@ -44,7 +46,7 @@ function updateAuthUI() {
   const pill = $("#health-pill");
   if (pill) {
     pill.classList.remove("err");
-    pill.innerHTML = `<span class="dot"></span>${required ? "protected" : "local"}`;
+    pill.innerHTML = `<span class="dot"></span>${esc(required ? t("status.protected") : t("status.local"))}`;
   }
 }
 
@@ -67,10 +69,14 @@ async function loadOverview() {
 }
 
 async function loadSettings() {
-  const data = await api("/api/settings");
+  const [data, tokenData] = await Promise.all([
+    api("/api/settings"),
+    api("/api/tokens").catch(() => ({ tokens: [] })),
+  ]);
   state.preferencesDefaults = data.defaults || null;
   state.preferences = data.preferences || null;
   state.integrations = data.integrations || state.integrations || {};
+  state.tokens = tokenData.tokens || [];
   applyPreferences(state.preferences);
   return data;
 }
@@ -123,6 +129,12 @@ async function refreshCurrent() {
     } else if (state.view === "monitoring") {
       await Promise.all([loadMonitorHistory(), loadMonitoringWidgets({ preserveDirty: state.monitoringDirty })]);
       renderMonitoring();
+    } else if (state.view === "alerts") {
+      await loadAlerts();
+      renderAlerts();
+    } else if (state.view === "thirdparty") {
+      await loadThirdparty();
+      renderThirdparty();
     } else if (state.view === "pipelines") {
       await loadPipelines();
       renderPipelines();
@@ -150,7 +162,7 @@ async function route() {
   const app = $("#app");
   if (!app || app.classList.contains("hidden")) return;
   const { view } = parseRoute();
-  const allowed = ["dashboard", "console", "monitoring", "pipelines", "reports", "history", "logs", "help", "settings"];
+  const allowed = ["dashboard", "console", "monitoring", "alerts", "pipelines", "thirdparty", "reports", "history", "logs", "help", "settings"];
   const nextView = allowed.includes(view) ? view : "dashboard";
   if (state.view === "monitoring" && nextView !== "monitoring" && typeof stopMonitoringPolling === "function") {
     stopMonitoringPolling();
@@ -172,6 +184,14 @@ async function route() {
         loadMonitoringWidgets({ preserveDirty: state.monitoringDirty }),
       ]);
       renderMonitoring();
+    } else if (state.view === "alerts") {
+      if (!state.alerts) renderLoading();
+      await loadAlerts();
+      renderAlerts();
+    } else if (state.view === "thirdparty") {
+      if (!state.thirdpartyTools) renderLoading();
+      await loadThirdparty();
+      renderThirdparty();
     } else if (state.view === "pipelines") {
       await loadPipelines();
       renderPipelines();
@@ -205,25 +225,31 @@ function renderPalette() {
   const list = $("#palette-list");
   if (!list) return;
   const query = state.paletteQuery.trim().toLowerCase();
-  const views = PALETTE_VIEWS.filter((item) => !query || item.title.toLowerCase().includes(query) || item.view.includes(query));
+  const views = PALETTE_VIEWS.filter((item) => {
+    const title = t(item.titleKey).toLowerCase();
+    return !query || title.includes(query) || item.titleKey.toLowerCase().includes(query) || item.view.includes(query);
+  });
   const commands = state.commands
     .filter((command) => !query || `${command.id} ${command.help} ${command.group}`.toLowerCase().includes(query))
     .slice(0, 60);
   const html = [];
   if (views.length) {
-    html.push('<div class="palette-group">Views</div>');
-    html.push(...views.map((item) => `<button class="palette-item" type="button" data-palette-view="${esc(item.view)}"><span>${icon(item.icon)} ${esc(item.title)}</span><span class="faint">open</span></button>`));
+    html.push(`<div class="palette-group">${esc(t("palette.views"))}</div>`);
+    html.push(...views.map((item) => `<button class="palette-item" type="button" data-palette-view="${esc(item.view)}"><span>${icon(item.icon)} ${esc(t(item.titleKey))}</span><span class="faint">${esc(t("common.open"))}</span></button>`));
   }
   if (commands.length) {
-    html.push('<div class="palette-group">Commands</div>');
+    html.push(`<div class="palette-group">${esc(t("palette.commands"))}</div>`);
     html.push(...commands.map((command) => `<button class="palette-item" type="button" data-palette-command="${esc(command.id)}"><span class="mono">${esc(command.id)}</span><span class="faint">${esc(command.group)}</span></button>`));
   }
-  list.innerHTML = html.length ? html.join("") : '<div class="empty">No matches. Try another query.</div>';
+  list.innerHTML = html.length ? html.join("") : `<div class="empty">${esc(t("palette.no_matches"))}</div>`;
+  list.querySelectorAll(".palette-item").forEach((item) => item.classList.remove("active"));
+  const first = list.querySelector(".palette-item");
+  if (first) first.classList.add("active");
 }
 
 function openPalette() {
   state.paletteQuery = "";
-  const body = openModal("Search", `<input class="palette-input" id="palette-input" type="search" placeholder="Jump to a view or search ${state.commands.length} commands…" autocomplete="off"><div class="palette-list" id="palette-list"></div>`);
+  const body = openModal(t("palette.title"), `<input class="palette-input" id="palette-input" type="search" placeholder="${esc(t("palette.placeholder", { count: state.commands.length }))}" autocomplete="off"><div class="palette-list" id="palette-list"></div>`);
   const input = $("#palette-input", body);
   renderPalette();
   input.focus();
@@ -232,11 +258,24 @@ function openPalette() {
     renderPalette();
   });
   input.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") {
+    const items = $$("#palette-list .palette-item");
+    if (!items.length) return;
+    let index = items.findIndex((item) => item.classList.contains("active"));
+    if (event.key === "ArrowDown") {
       event.preventDefault();
-      const first = $("#palette-list .palette-item");
-      first?.click();
+      index = index < 0 ? 0 : (index + 1) % items.length;
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      index = index <= 0 ? items.length - 1 : index - 1;
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      (items[index] || items[0])?.click();
+      return;
+    } else {
+      return;
     }
+    items.forEach((item, itemIndex) => item.classList.toggle("active", itemIndex === index));
+    items[index]?.scrollIntoView({ block: "nearest" });
   });
   $("#palette-list", body).addEventListener("click", (event) => {
     const viewButton = event.target.closest("[data-palette-view]");
@@ -326,18 +365,23 @@ async function logout() {
   state.pipelineResultPipelineId = null;
   state.reports = null;
   state.logs = null;
+  state.alerts = null;
+  state.alertEvents = [];
+  state.thirdpartyTools = null;
+  state.tokens = [];
   state.auth = { ...state.auth, authenticated: false, username: null, csrf: null };
   closeModal();
   showLogin({ totp_enabled: state.auth.totp_enabled });
 }
 
 async function startApp() {
-  const [catalog, overview, pipelineData, health, settingsData] = await Promise.all([
+  const [catalog, overview, pipelineData, health, settingsData, tokenData] = await Promise.all([
     api("/api/commands"),
     api("/api/overview"),
     api("/api/pipelines"),
     api("/api/health"),
     api("/api/settings"),
+    api("/api/tokens").catch(() => ({ tokens: [] })),
   ]);
   state.commands = catalog.commands || [];
   state.groups = catalog.groups || [];
@@ -352,6 +396,7 @@ async function startApp() {
   state.preferencesDefaults = settingsData.defaults || null;
   state.preferences = settingsData.preferences || null;
   state.integrations = settingsData.integrations || state.integrations || {};
+  state.tokens = tokenData.tokens || [];
   applyPreferences(state.preferences);
   if (health.version) $("#server-version").textContent = `v${health.version}`;
   renderGroupNav();

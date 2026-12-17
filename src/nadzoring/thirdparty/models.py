@@ -11,8 +11,10 @@ MAX_THIRD_PARTY_TIMEOUT: float = 3600.0
 MAX_THIRD_PARTY_ARGS: int = 128
 MAX_ARG_LENGTH: int = 4096
 
-_TOOL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
-_PRESET_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$")
+TOOL_NAME_PATTERN: str = r"^[a-z0-9][a-z0-9_-]{0,31}$"
+PRESET_NAME_PATTERN: str = r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"
+_TOOL_NAME_RE = re.compile(TOOL_NAME_PATTERN)
+_PRESET_NAME_RE = re.compile(PRESET_NAME_PATTERN)
 
 
 @dataclass(frozen=True)

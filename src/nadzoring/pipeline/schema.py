@@ -21,6 +21,8 @@ STEP_LABEL_LIMIT: int = 120
 CONDITION_LIMIT: int = 1000
 MAX_RETRIES: int = 5
 MAX_TIMEOUT: float = 600.0
+MAX_MATRIX_AXES: int = 10
+MAX_MATRIX_COMBINATIONS: int = 50
 _JSON_DEPTH_LIMIT: int = 10
 
 _STEP_ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
@@ -253,6 +255,35 @@ def _step_condition(raw: dict[str, Any], position: int) -> str | None:
     return condition
 
 
+def _normalise_matrix(raw: Any, position: int) -> dict[str, list[Any]]:
+    """Validate an optional CI-style step matrix."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise TypeError(f"Step {position} matrix must be an object")
+    if len(raw) > MAX_MATRIX_AXES:
+        raise ValueError(f"Step {position} matrix supports at most {MAX_MATRIX_AXES} dimensions")
+    matrix: dict[str, list[Any]] = {}
+    combinations = 1
+    for key, values in raw.items():
+        if not isinstance(key, str) or not _INPUT_KEY_RE.fullmatch(key):
+            raise ValueError(f"Step {position} has an invalid matrix key: {key}")
+        if not isinstance(values, list) or not values:
+            raise ValueError(f"Step {position} matrix '{key}' requires a non-empty list")
+        if len(values) > MAX_MATRIX_COMBINATIONS:
+            raise ValueError(f"Step {position} matrix '{key}' supports at most {MAX_MATRIX_COMBINATIONS} values")
+        combinations *= len(values)
+        if combinations > MAX_MATRIX_COMBINATIONS:
+            raise ValueError(
+                f"Step {position} matrix supports at most {MAX_MATRIX_COMBINATIONS} combinations",
+            )
+        matrix[key] = [
+            _json_value(item, f"Step {position} matrix {key}[{index}]")
+            for index, item in enumerate(values)
+        ]
+    return matrix
+
+
 def _step_stage(
     raw: dict[str, Any],
     position: int,
@@ -297,7 +328,7 @@ def _normalise_step(
         continue_on_error = False
     if not isinstance(continue_on_error, bool):
         raise TypeError(f"Step {position} continue_on_error must be a boolean")
-    return {
+    step = {
         "id": _step_id(raw, position, seen_ids),
         "stage": _step_stage(raw, position, stages, default_stage),
         "command": command,
@@ -309,6 +340,10 @@ def _normalise_step(
         "continue_on_error": continue_on_error,
         "artifacts": _normalise_artifacts(raw.get("artifacts"), position, seen_artifacts),
     }
+    matrix = _normalise_matrix(raw.get("matrix"), position)
+    if matrix:
+        step["matrix"] = matrix
+    return step
 
 
 def _normalise_stages_and_steps(
@@ -421,6 +456,8 @@ def _export_step(step: dict[str, Any]) -> dict[str, Any]:
         result["condition"] = step["condition"]
     if step.get("artifacts"):
         result["artifacts"] = step["artifacts"]
+    if step.get("matrix"):
+        result["matrix"] = step["matrix"]
     return result
 
 
