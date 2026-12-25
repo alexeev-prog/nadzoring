@@ -92,6 +92,11 @@ Examples
    nadzoring network-base http-ping --timeout 5 --no-ssl-verify https://self-signed.badssl.com
    nadzoring network-base http-ping --connect-timeout 3 --read-timeout 15 https://slow.example.com
 
+Malformed URLs (whitespace, invalid ports, unsupported schemes or malformed
+hostnames) are returned as error rows with timing fields set to ``n/a`` rather
+than raising a traceback. Multiple URLs may be passed as separate arguments or,
+from the dashboard, separated by spaces or new lines.
+
 Python API
 ~~~~~~~~~~
 

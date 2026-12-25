@@ -1,6 +1,8 @@
 # Web dashboard image for Nadzoring.
 # Build from the repository root:
 #   docker build -f deploy/docker/Dockerfile -t nadzoring-web:latest .
+# Optional Rust acceleration: install a compatible nadzoring-native wheel into
+# the build context (native/dist/) and pass --build-arg INSTALL_NATIVE=true.
 FROM python:3.12-slim AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -14,9 +16,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
+ARG INSTALL_NATIVE=false
 COPY pyproject.toml README.md ./
 COPY src ./src
+COPY native ./native
 RUN pip wheel --no-cache-dir --wheel-dir /wheels .
+RUN if [ "$INSTALL_NATIVE" = "true" ]; then \
+      cp native/dist/*.whl /wheels/ 2>/dev/null || true; \
+    fi
 
 FROM python:3.12-slim AS runtime
 
@@ -42,7 +49,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && chown -R 10001:10001 /var/lib/nadzoring
 
 COPY --from=builder /wheels /wheels
-RUN pip install --no-cache-dir --no-index --find-links=/wheels nadzoring \
+RUN pip install --no-cache-dir --no-index --find-links=/wheels nadzoring 'nadzoring-native' 2>/dev/null || pip install --no-cache-dir --no-index --find-links=/wheels nadzoring \
     && rm -rf /wheels
 
 WORKDIR /var/lib/nadzoring

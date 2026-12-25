@@ -1,10 +1,20 @@
 "use strict";
 
+function groupMeta(group) {
+  return (state.groups || []).find((item) => item.name === group) || {};
+}
+
 function groupIcon(group) {
+  const meta = groupMeta(group);
+  if (meta.icon) return meta.icon;
   const map = {
     dns: "layers",
     "network-base": "activity",
     security: "shield",
+    infosec: "shield",
+    crypto: "graph",
+    pentest: "activity",
+    networking: "network",
     arp: "command",
     block: "server",
     monitor: "activity",
@@ -106,86 +116,60 @@ function renderDashboard() {
     <section class="card" style="margin-top:14px">
       <div class="card-head"><h2>${icon("command")} Command groups</h2><span class="faint">${overview.commands} commands</span></div>
       <div class="card-body"><div class="grid-groups">${state.groups
-        .map((group) => `<a class="group-card" href="#console?group=${encodeURIComponent(group.name)}">${icon(groupIcon(group.name))}<span><strong>${esc(group.name)}</strong><span>${group.count} commands</span></span></a>`)
+        .map((group) => `<a class="group-card" href="#console?group=${encodeURIComponent(group.name)}" title="${esc(group.description || "")}">${icon(groupIcon(group.name))}<span><strong>${esc(group.name)}</strong><span>${group.count} commands</span>${group.description ? `<span class="group-desc">${esc(group.description)}</span>` : ""}</span></a>`)
         .join("")}</div></div>
     </section>`;
   $("#dash-open-console")?.addEventListener("click", () => navigate("#console"));
   $("#dash-new-report")?.addEventListener("click", () => openReportModal());
 }
 
-function isFavoriteCommand(id) {
-  return state.favoriteCommands.includes(id);
-}
-
-function persistOpenSection(sectionId, open) {
-  const sections = new Set(state.uiState.open_sections || []);
-  if (open) sections.add(sectionId);
-  else sections.delete(sectionId);
-  queueUIStateSave({ open_sections: Array.from(sections) });
-}
-
-function toggleFavoriteCommand(id, refreshList = true) {
-  if (!id) return;
-  if (isFavoriteCommand(id)) state.favoriteCommands = state.favoriteCommands.filter((item) => item !== id);
-  else state.favoriteCommands = [id, ...state.favoriteCommands].slice(0, 50);
-  queueUIStateSave({ favorite_commands: [...state.favoriteCommands] });
-  const active = isFavoriteCommand(id);
-  $$(`[data-favorite="${CSS.escape(id)}"]`).forEach((button) => {
-    button.classList.toggle("active", active);
-    button.setAttribute("aria-pressed", active ? "true" : "false");
-    const label = active ? t("console.favorite_remove") : t("console.favorite_add");
-    button.setAttribute("title", label);
-    button.setAttribute("aria-label", label);
-    const text = button.querySelector("span");
-    if (text) text.textContent = active ? t("console.favorite_remove") : t("console.favorite_add");
-  });
-  if (refreshList && state.view === "console" && state.consoleListMode === "favorites") {
-    const list = $("#picker-list");
-    const scrollTop = list ? list.scrollTop : 0;
-    if (list) list.innerHTML = commandPickerRows(state.commands);
-    requestAnimationFrame(() => { if (list) list.scrollTop = scrollTop; });
-  }
-}
-
-function rememberCommand(id) {
-  if (!id || !state.byId.has(id)) return;
-  state.recentCommands = [id, ...state.recentCommands.filter((item) => item !== id)].slice(0, 30);
-  queueUIStateSave({ recent_commands: [...state.recentCommands] });
-}
-
-function consoleListModeLabel() {
-  if (state.consoleListMode === "favorites") return t("console.favorites");
-  if (state.consoleListMode === "recent") return t("console.recent");
-  return t("console.all");
+function consoleHistoryEntries() {
+  return Array.isArray(state.uiState?.consoleHistory) ? state.uiState.consoleHistory : [];
 }
 
 function commandPickerRows(commands) {
+  const mode = state.uiState?.consoleMode || "all";
   const query = state.pickerFilter.trim().toLowerCase();
-  let source = commands;
-  if (state.consoleListMode === "favorites") source = state.favoriteCommands.map((id) => state.byId.get(id)).filter(Boolean);
-  else if (state.consoleListMode === "recent") source = state.recentCommands.map((id) => state.byId.get(id)).filter(Boolean);
-  const filtered = source.filter((command) => {
+  if (mode === "recent") {
+    const rows = consoleHistoryEntries()
+      .map((entry, index) => ({ entry, index }))
+      .filter(({ entry }) => state.byId.has(entry.command))
+      .filter(({ entry }) => !state.pickerGroup || state.byId.get(entry.command).group === state.pickerGroup)
+      .filter(({ entry }) => {
+        if (!query) return true;
+        const command = state.byId.get(entry.command);
+        return `${entry.command} ${command?.help || ""}`.toLowerCase().includes(query);
+      })
+      .slice(0, 40);
+    if (!rows.length) {
+      return `<div class="empty small-empty">${query || state.pickerGroup ? t("console.noMatches") : t("console.emptyRecent")}</div>`;
+    }
+    return rows.map(({ entry, index }) => {
+      const command = state.byId.get(entry.command);
+      const active = entry.command === state.selectedCommandId ? "active" : "";
+      return `<button class="picker-item recent-item ${active}" data-command="${esc(entry.command)}" data-history-index="${index}" title="${esc(command?.help || entry.command)}"><span class="picker-name"><strong>${esc(entry.command)}</strong><small>${esc(fmtDate(entry.at))} · ${esc(command?.name || "")}</small></span><span class="picker-trailing">${icon("history", "icon-sm")}</span></button>`;
+    }).join("");
+  }
+  const filtered = commands.filter((command) => {
+    if (mode === "favorites" && !isFavoriteCommand(command.id)) return false;
     if (state.pickerGroup && command.group !== state.pickerGroup) return false;
     if (!query) return true;
     return `${command.id} ${command.help}`.toLowerCase().includes(query);
   });
   if (!filtered.length) {
-    if (state.consoleListMode === "favorites" && !state.favoriteCommands.length) return `<div class="empty">${esc(t("console.favorites_empty"))}</div>`;
-    if (state.consoleListMode === "recent" && !state.recentCommands.length) return `<div class="empty">${esc(t("console.recent_empty"))}</div>`;
-    return `<div class="empty">${esc(t("console.no_match"))}</div>`;
+    return `<div class="empty small-empty">${mode === "favorites" && !query && !state.pickerGroup ? t("console.emptyFavorites") : t("console.noMatches")}</div>`;
   }
   let currentGroup = null;
   const html = [];
-  if (state.consoleListMode !== "all") html.push(`<div class="picker-group">${esc(consoleListModeLabel())}</div>`);
   for (const command of filtered) {
-    if (state.consoleListMode === "all" && command.group !== currentGroup) {
+    if (command.group !== currentGroup) {
       currentGroup = command.group;
-      html.push(`<div class="picker-group">${esc(currentGroup)}</div>`);
+      const meta = groupMeta(currentGroup);
+      html.push(`<div class="picker-group" title="${esc(meta.description || "")}">${esc(currentGroup)}${meta.description ? `<small>${esc(meta.description)}</small>` : ""}</div>`);
     }
-    const active = command.id === state.selectedCommandId;
     const favorite = isFavoriteCommand(command.id);
-    const favLabel = favorite ? t("console.favorite_remove") : t("console.favorite_add");
-    html.push(`<div class="picker-row"><button class="picker-item ${active ? "active" : ""}" data-command="${esc(command.id)}" aria-current="${active ? "true" : "false"}" title="${esc(command.short_help || command.help)}"><span>${esc(command.name)}</span>${command.long_running ? '<span class="tag">loop</span>' : ""}</button><button class="picker-fav ${favorite ? "active" : ""}" type="button" data-favorite="${esc(command.id)}" aria-pressed="${favorite ? "true" : "false"}" title="${esc(favLabel)}" aria-label="${esc(favLabel)}">${icon("star")}</button></div>`);
+    const active = command.id === state.selectedCommandId;
+    html.push(`<button class="picker-item ${active ? "active" : ""}" data-command="${esc(command.id)}" aria-current="${active ? "true" : "false"}" title="${esc(command.short_help || command.help)}"><span class="picker-name">${esc(command.name)}</span><span class="picker-trailing">${favorite ? `<span class="fav-mark">${icon("star", "icon-sm")}</span>` : ""}${command.long_running ? '<span class="tag">loop</span>' : ""}</span></button>`);
   }
   return html.join("");
 }
@@ -196,8 +180,7 @@ function commandHelpDetails(command) {
     const defaultText = param.default === null || param.default === undefined ? "—" : Array.isArray(param.default) ? JSON.stringify(param.default) : String(param.default);
     return `<tr><td><code>${esc(paramLabelText(param))}</code></td><td>${esc(paramTypeLabel(param))}</td><td>${param.required ? "yes" : "no"}</td><td><code>${esc(defaultText)}</code></td><td>${esc(param.help || "")}</td></tr>`;
   }).join("");
-  const open = (state.uiState.open_sections || []).includes("console-help") ? " open" : "";
-  return `<details class="help-details" data-persist-section="console-help"${open}><summary>${icon("help")} ${esc(t("console.help_summary"))}</summary><div class="help-body"><p>${esc(command.help || command.short_help || "No description.")}</p>${rows ? `<div class="table-wrap"><table class="help-table"><thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Default</th><th>Description</th></tr></thead><tbody>${rows}</tbody></table></div>` : ""}</div></details>`;
+  return `<details class="help-details"><summary>${icon("help")} Help & parameter reference</summary><div class="help-body"><p>${esc(command.help || command.short_help || "No description.")}</p>${rows ? `<div class="table-wrap"><table class="help-table"><thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Default</th><th>Description</th></tr></thead><tbody>${rows}</tbody></table></div>` : ""}</div></details>`;
 }
 
 function commandBadges(command) {
@@ -212,16 +195,21 @@ function commandBadges(command) {
 
 function consoleMainHtml(selected) {
   if (!selected) {
-    return `<div class="empty" style="padding:56px 18px">${icon("terminal")}<p>${esc(t("console.select_prompt"))}</p><p class="faint">${esc(t("console.select_hint"))}</p><p class="faint">${esc(t("console.keys_hint"))}</p></div>`;
+    return `<div class="empty console-empty">${icon("terminal")}<p>${t("console.selectPrompt")}</p><p class="faint">Forms are built from Click metadata; no command list is hard-coded in the UI.</p></div>`;
   }
   const favorite = isFavoriteCommand(selected.id);
-  const favLabel = favorite ? t("console.favorite_remove") : t("console.favorite_add");
+  const draft = state.consoleDraftValues && typeof state.consoleDraftValues === "object" ? state.consoleDraftValues : {};
   return `
-    <div class="card-head"><h2>${icon("terminal")} <span class="mono">${esc(selected.id)}</span></h2><div class="command-head-actions"><div class="command-head-meta">${commandBadges(selected)}</div><button class="btn btn-sm console-fav-btn ${favorite ? "active" : ""}" id="console-favorite" type="button" data-favorite="${esc(selected.id)}" aria-pressed="${favorite ? "true" : "false"}" title="${esc(favLabel)}">${icon("star")} <span>${esc(favLabel)}</span></button></div></div>
+    <div class="card-head command-head">
+      <h2>${icon("terminal")} <span class="mono">${esc(selected.id)}</span>
+        <button class="icon-btn favorite-btn ${favorite ? "active" : ""}" id="toggle-favorite" type="button" aria-pressed="${favorite}" title="${esc(t("console.favorite"))}" aria-label="${esc(t("console.favorite"))}">${icon("star")}</button>
+      </h2>
+      <div class="command-head-meta">${commandBadges(selected)}</div>
+    </div>
     <div class="card-body">
       ${selected.help ? `<p class="param-help">${esc(selected.help.split("\n")[0])}</p>` : ""}
       ${commandHelpDetails(selected)}
-      ${commandForm(selected, { prefix: "", resultId: "console-result", result: state.result })}
+      ${commandForm(selected, { prefix: "", resultId: "console-result", result: state.result, values: draft })}
     </div>`;
 }
 
@@ -236,11 +224,13 @@ function bindConsoleForm(selected) {
     resultRoot,
     getResult: () => state.result,
     setResult: (result) => { state.result = result; },
-    onSuccess: () => rememberCommand(selected.id),
   });
-  $("#console-favorite")?.addEventListener("click", () => toggleFavoriteCommand(selected.id));
-  const details = $("#console-main [data-persist-section]");
-  details?.addEventListener("toggle", () => persistOpenSection(details.dataset.persistSection, details.open));
+  $("#toggle-favorite")?.addEventListener("click", () => {
+    toggleFavoriteCommand(selected.id);
+    updateConsoleSelection();
+    refreshConsolePicker();
+    updatePickerTabs();
+  });
 }
 
 function updateConsoleSelection() {
@@ -252,136 +242,360 @@ function updateConsoleSelection() {
   });
   const main = $("#console-main");
   if (main) main.innerHTML = consoleMainHtml(selected);
+  state.consoleDraftValues = null;
   bindConsoleForm(selected);
+}
+
+function refreshConsolePicker() {
+  const list = $("#picker-list");
+  if (!list) return;
+  const scrollTop = list.scrollTop;
+  list.innerHTML = commandPickerRows(state.commands);
+  list.scrollTop = scrollTop;
+}
+
+function updatePickerTabs() {
+  const mode = state.uiState?.consoleMode || "all";
+  for (const button of $$("[data-picker-mode]")) {
+    const active = button.dataset.pickerMode === mode;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", active ? "true" : "false");
+  }
+}
+
+function focusPickerRelative(current, direction) {
+  const items = $$(".picker-item", $("#picker-list"));
+  if (!items.length) return;
+  const currentIndex = current ? items.indexOf(current) : -1;
+  let next = currentIndex + direction;
+  if (currentIndex < 0) next = direction > 0 ? 0 : items.length - 1;
+  if (direction === "first") next = 0;
+  if (direction === "last") next = items.length - 1;
+  next = Math.max(0, Math.min(items.length - 1, next));
+  items[next]?.focus();
+}
+
+function savedResultRowsHtml() {
+  const results = Array.isArray(state.savedResults) ? state.savedResults : [];
+  if (!results.length) return `<div class="empty">${esc(t("results.savedEmpty"))}</div>`;
+  return `<div class="saved-result-list">${results.map((item) => `
+    <div class="saved-result-row ${state.savedResultDetail?.id === item.id ? "active" : ""}">
+      <button class="saved-result-open" type="button" data-open-result="${esc(item.id)}">
+        ${statusBadge(Boolean(item.ok), item.exit_code)}
+        <span class="saved-result-command mono">${esc(item.command)}</span>
+        <span class="faint">${esc(fmtDate(item.timestamp))}</span>
+        ${badge("muted", fmtMs(item.duration_ms))}
+        ${badge("ok", fmtBytes(item.size))}
+      </button>
+      <button class="icon-btn" type="button" data-delete-result="${esc(item.id)}" title="${esc(t("results.delete"))}" aria-label="${esc(t("results.delete"))}">${icon("trash")}</button>
+    </div>`).join("")}</div>`;
+}
+
+function savedResultDetailHtml() {
+  const detail = state.savedResultDetail;
+  if (!detail) return `<div class="empty">${esc(t("results.selectPrompt"))}</div>`;
+  return `
+    <div class="saved-result-detail-head">
+      ${badge("ok", t("results.encryptedBadge"))}
+      <span class="faint">${esc(fmtDateLong(detail.timestamp))}</span>
+      <button class="icon-btn" type="button" id="close-saved-result-detail" title="${esc(t("results.close"))}" aria-label="${esc(t("results.close"))}">${icon("x")}</button>
+    </div>
+    <div id="saved-result-detail-root" class="result-root">${resultHtml(detail)}</div>`;
+}
+
+async function refreshSavedResults() {
+  try {
+    const params = new URLSearchParams({ limit: "50" });
+    if (state.savedResultCommand) params.set("command", state.savedResultCommand);
+    const data = await api(`/api/results?${params.toString()}`);
+    state.savedResults = Array.isArray(data.results) ? data.results : [];
+    state.savedResultCommands = Array.isArray(data.commands) ? data.commands : [];
+  } catch (error) {
+    state.savedResults = [];
+    toast(error.message, "err");
+  }
+  const body = $("#saved-results-body");
+  if (body) body.innerHTML = savedResultsHtml();
+  bindSavedResultDetailRoot();
+  return state.savedResults;
+}
+
+function savedResultsHtml() {
+  return `
+    <div class="saved-results-grid">
+      <div class="saved-results-list-wrap">
+        <div class="saved-results-head">
+          <span class="faint">${esc(t("results.savedHint"))}</span>
+          <div class="saved-results-actions">
+            <select data-result-command-filter aria-label="${esc(t("results.commandFilter"))}">
+              <option value="">${esc(t("results.allCommands"))}</option>
+              ${(state.savedResultCommands || []).map((item) => `<option value="${esc(item.command)}" ${state.savedResultCommand === item.command ? "selected" : ""}>${esc(item.command)} (${item.count})</option>`).join("")}
+            </select>
+            <button class="btn btn-sm" type="button" data-refresh-results>${icon("refresh")} <span>${esc(t("results.refresh"))}</span></button>
+          </div>
+        </div>
+        ${savedResultRowsHtml()}
+      </div>
+      <div class="saved-results-detail-wrap">${savedResultDetailHtml()}</div>
+    </div>`;
+}
+
+function bindSavedResultDetailRoot() {
+  const root = $("#saved-result-detail-root");
+  if (!root) return;
+  bindResultRoot(
+    root,
+    () => state.savedResultDetail,
+    (result) => {
+      const target = state.byId.get(result.command);
+      if (target && target.supports_reports) openReportModal({ commandId: result.command, values: result.values || {} });
+      else toast("This command cannot generate reports", "err");
+    },
+  );
+}
+
+function bindSavedResults() {
+  const body = $("#saved-results-body");
+  if (!body) return;
+  bindSavedResultDetailRoot();
+  if (body.dataset.savedBound) return;
+  body.dataset.savedBound = "1";
+  body.addEventListener("click", async (event) => {
+    if (event.target.closest("[data-refresh-results]")) {
+      await refreshSavedResults();
+      return;
+    }
+    const commandFilter = event.target.closest("[data-result-command-filter]");
+    if (commandFilter) return;
+    const open = event.target.closest("[data-open-result]");
+    if (open) {
+      try {
+        const detail = await api(`/api/results/${encodeURIComponent(open.dataset.openResult)}`);
+        state.savedResultDetail = detail;
+        body.innerHTML = savedResultsHtml();
+        bindSavedResultDetailRoot();
+      } catch (error) {
+        toast(error.message, "err");
+      }
+      return;
+    }
+    const remove = event.target.closest("[data-delete-result]");
+    if (remove) {
+      if (!confirmDestructive(t("results.deleteConfirm"))) return;
+      try {
+        await api(`/api/results/${encodeURIComponent(remove.dataset.deleteResult)}`, { method: "DELETE" });
+        if (state.savedResultDetail?.id === remove.dataset.deleteResult) state.savedResultDetail = null;
+        toast(t("results.deleted"), "ok");
+        await refreshSavedResults();
+        body.innerHTML = savedResultsHtml();
+        bindSavedResultDetailRoot();
+      } catch (error) {
+        toast(error.message, "err");
+      }
+      return;
+    }
+    if (event.target.closest("#close-saved-result-detail")) {
+      state.savedResultDetail = null;
+      body.innerHTML = savedResultsHtml();
+      bindSavedResultDetailRoot();
+    }
+  });
+  body.addEventListener("change", async (event) => {
+    const select = event.target.closest("[data-result-command-filter]");
+    if (!select) return;
+    state.savedResultCommand = select.value;
+    await refreshSavedResults();
+  });
+}
+
+function consoleEncryptionEnabled() {
+  return Boolean(state.preferences?.encrypt_results);
+}
+
+function consoleEncryptSwitchHtml() {
+  const checked = consoleEncryptionEnabled();
+  return `<label class="switch console-encrypt-switch" for="console-encrypt-result" title="${esc(t("console.encryptHint"))}">
+    <input id="console-encrypt-result" type="checkbox" data-run-encrypt ${checked ? "checked" : ""}>
+    <span class="switch-track"></span>
+    <span class="switch-label">${icon("shield")}<span>${esc(t("console.encryptResult"))}</span></span>
+  </label>`;
+}
+
+async function updateConsoleEncryption(enabled, checkbox) {
+  const previous = consoleEncryptionEnabled();
+  state.preferences = { ...(state.preferences || {}), encrypt_results: enabled };
+  try {
+    const data = await api("/api/settings", { method: "PUT", body: JSON.stringify({ encrypt_results: enabled }) });
+    if (data.defaults) state.preferencesDefaults = data.defaults;
+    if (data.preferences) state.preferences = { ...state.preferences, ...data.preferences };
+    toast(t(enabled ? "console.encryptionOn" : "console.encryptionOff"), "ok");
+  } catch (error) {
+    state.preferences = { ...(state.preferences || {}), encrypt_results: previous };
+    if (checkbox) checkbox.checked = previous;
+    toast(error.message, "err");
+  }
 }
 
 function renderConsole() {
   const route = parseRoute();
   const queryCommand = route.params.get("cmd");
   const queryGroup = route.params.get("group");
+  if (!state.consoleRestored) {
+    state.consoleRestored = true;
+    const saved = state.uiState || {};
+    if (!state.pickerFilter) state.pickerFilter = saved.consoleSearch || "";
+    if (!state.pickerGroup) state.pickerGroup = saved.consoleGroup || "";
+    if (!state.selectedCommandId && saved.consoleCommand && state.byId.has(saved.consoleCommand)) {
+      state.selectedCommandId = saved.consoleCommand;
+    }
+  }
   if (queryGroup) state.pickerGroup = queryGroup;
   if (queryCommand && state.byId.has(queryCommand)) {
     if (state.selectedCommandId !== queryCommand) {
       state.selectedCommandId = queryCommand;
       state.result = null;
     }
+    persistUiState({ consoleCommand: queryCommand });
   }
-  if (state.selectedCommandId && !state.byId.has(state.selectedCommandId)) state.selectedCommandId = null;
-  setTitle(t("console.title"));
+  if (state.pickerGroup) persistUiState({ consoleGroup: state.pickerGroup });
+  setTitle("Console");
   const selected = state.byId.get(state.selectedCommandId);
-  const groupsOptions = [`<option value="">${esc(t("console.all_groups"))}</option>`, ...state.groups.map((group) => `<option value="${esc(group.name)}" ${state.pickerGroup === group.name ? "selected" : ""}>${esc(group.name)} (${group.count})</option>`)].join("");
-  const modeButton = (mode, label) => `<button class="picker-mode ${state.consoleListMode === mode ? "active" : ""}" type="button" data-list-mode="${mode}" aria-pressed="${state.consoleListMode === mode ? "true" : "false"}">${esc(label)}</button>`;
+  const mode = state.uiState?.consoleMode || "all";
+  const groupsOptions = [`<option value="">${esc(t("console.allGroups"))}</option>`, ...state.groups.map((group) => `<option value="${esc(group.name)}" ${state.pickerGroup === group.name ? "selected" : ""}>${esc(group.name)} (${group.count})</option>`)].join("");
+  const favoriteCount = Array.isArray(state.uiState?.favorites) ? state.uiState.favorites.length : 0;
+  const recentCount = consoleHistoryEntries().length;
   $("#view").innerHTML = `
     <div class="page-head">
-      <div><h1>${esc(t("console.title"))}</h1><p>${esc(t("console.subtitle"))}</p></div>
-      ${state.pickerGroup ? `<button class="btn btn-ghost" id="clear-group">${icon("x")} ${esc(state.pickerGroup)}</button>` : ""}
+      <div><h1>${t("console.title")}</h1><p>${t("console.subtitle")}</p></div>
+      <div class="page-actions">
+        ${consoleEncryptSwitchHtml()}
+        ${state.pickerGroup ? `<button class="btn btn-ghost" id="clear-group">${icon("x")} ${esc(state.pickerGroup)}</button>` : ""}
+      </div>
     </div>
     <div class="console">
       <aside class="card picker">
-        <div class="search-box">${icon("search")}<input id="command-search" type="search" placeholder="${esc(t("console.search", { count: state.commands.length }))}" value="${esc(state.pickerFilter)}" autocomplete="off"></div>
-        <div class="picker-modes" role="group" aria-label="${esc(t("common.filters"))}">
-          ${modeButton("all", t("console.all"))}${modeButton("favorites", t("console.favorites"))}${modeButton("recent", t("console.recent"))}
+        <div class="search-box">${icon("search")}<input id="command-search" type="search" placeholder="${esc(t("console.search"))}" value="${esc(state.pickerFilter)}" autocomplete="off"></div>
+        <div class="picker-tools"><select id="picker-group" aria-label="${esc(t("console.groupFilter"))}">${groupsOptions}</select>${mode === "recent" && recentCount ? `<button class="btn btn-sm btn-ghost picker-clear" id="clear-console-history" type="button" title="${esc(t("console.clearHistory"))}" aria-label="${esc(t("console.clearHistory"))}">${icon("trash")}</button>` : ""}</div>
+        <div class="picker-tabs" role="tablist" aria-label="Command collections">
+          <button class="picker-tab ${mode === "all" ? "active" : ""}" type="button" role="tab" aria-selected="${mode === "all"}" data-picker-mode="all">${t("console.all")}</button>
+          <button class="picker-tab ${mode === "favorites" ? "active" : ""}" type="button" role="tab" aria-selected="${mode === "favorites"}" data-picker-mode="favorites">${t("console.favorites")} <span class="tab-count">${favoriteCount}</span></button>
+          <button class="picker-tab ${mode === "recent" ? "active" : ""}" type="button" role="tab" aria-selected="${mode === "recent"}" data-picker-mode="recent">${t("console.recent")} <span class="tab-count">${recentCount}</span></button>
         </div>
-        <div class="picker-tools"><select id="picker-group" aria-label="Filter commands by group">${groupsOptions}</select></div>
         <div class="picker-list" id="picker-list">${commandPickerRows(state.commands)}</div>
-        <div class="picker-hint">${esc(t("console.keys_hint"))}</div>
       </aside>
-      <div class="split-resizer" id="console-resizer" role="separator" aria-orientation="vertical" aria-label="Resize command list" tabindex="0"></div>
+      <div class="resize-handle console-resize" role="separator" aria-orientation="vertical" tabindex="0" aria-label="${esc(t("console.resize"))}" title="${esc(t("console.resize"))}"></div>
       <section class="card" id="console-main">${consoleMainHtml(selected)}</section>
-    </div>`;
-  const pickerList = $("#picker-list");
-  const searchInput = $("#command-search");
-  const updateList = (resetScroll = true) => {
-    if (!pickerList) return;
-    pickerList.innerHTML = commandPickerRows(state.commands);
-    if (resetScroll) {
-      pickerList.scrollTop = 0;
-      queueUIStateSave({ console_scroll: 0 }, 400);
-    }
-  };
-  searchInput?.addEventListener("input", (event) => {
-    state.pickerFilter = event.target.value;
-    queueUIStateSave({ console_picker_filter: state.pickerFilter }, 400);
-    updateList(true);
+    </div>
+    <section class="card saved-results-card" id="saved-results">
+      <div class="card-head"><h2>${icon("shield")} ${esc(t("results.savedTitle"))}</h2><span class="faint">${esc(t("results.encryptedBadge"))}</span></div>
+      <div class="card-body" id="saved-results-body">${savedResultsHtml()}</div>
+    </section>`;
+  state.consoleDraftValues = null;
+  $("#console-encrypt-result")?.addEventListener("change", (event) => {
+    updateConsoleEncryption(Boolean(event.target.checked), event.target);
   });
-  searchInput?.addEventListener("keydown", (event) => {
+  $("#command-search")?.addEventListener("input", (event) => {
+    state.pickerFilter = event.target.value;
+    persistUiState({ consoleSearch: state.pickerFilter });
+    const list = $("#picker-list");
+    if (list) {
+      list.innerHTML = commandPickerRows(state.commands);
+      list.scrollTop = 0;
+    }
+  });
+  $("#command-search")?.addEventListener("keydown", (event) => {
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      pickerList?.querySelector(".picker-item")?.focus();
-    } else if (event.key === "Escape" && searchInput.value) {
+      focusPickerRelative(null, 1);
+    } else if (event.key === "Enter") {
       event.preventDefault();
-      searchInput.value = "";
-      state.pickerFilter = "";
-      queueUIStateSave({ console_picker_filter: "" }, 300);
-      updateList(true);
+      const first = $("#picker-list .picker-item");
+      if (first) first.click();
     }
   });
   $("#picker-group")?.addEventListener("change", (event) => {
     state.pickerGroup = event.target.value;
-    queueUIStateSave({ console_picker_group: state.pickerGroup });
-    updateList(true);
-  });
-  $(".picker-modes")?.addEventListener("click", (event) => {
-    const button = event.target.closest("[data-list-mode]");
-    if (!button) return;
-    state.consoleListMode = button.dataset.listMode;
-    queueUIStateSave({ console_list_mode: state.consoleListMode });
-    $$(".picker-mode").forEach((item) => {
-      const active = item.dataset.listMode === state.consoleListMode;
-      item.classList.toggle("active", active);
-      item.setAttribute("aria-pressed", active ? "true" : "false");
-    });
-    updateList(true);
-  });
-  pickerList?.addEventListener("scroll", () => {
-    if (!pickerList) return;
-    queueUIStateSave({ console_scroll: Math.round(pickerList.scrollTop) }, 500);
-  });
-  pickerList?.addEventListener("click", (event) => {
-    const favoriteButton = event.target.closest("[data-favorite]");
-    if (favoriteButton) {
-      event.preventDefault();
-      event.stopPropagation();
-      toggleFavoriteCommand(favoriteButton.dataset.favorite);
-      return;
+    persistUiState({ consoleGroup: state.pickerGroup });
+    const list = $("#picker-list");
+    if (list) {
+      list.innerHTML = commandPickerRows(state.commands);
+      list.scrollTop = 0;
     }
+  });
+  $(".picker-tabs")?.addEventListener("click", (event) => {
+    const tab = event.target.closest("[data-picker-mode]");
+    if (!tab) return;
+    persistUiState({ consoleMode: tab.dataset.pickerMode });
+    updatePickerTabs();
+    refreshConsolePicker();
+    const list = $("#picker-list");
+    if (list) list.scrollTop = 0;
+  });
+  $("#clear-console-history")?.addEventListener("click", () => {
+    if (!confirmDestructive(t("console.clearHistoryConfirm"))) return;
+    persistUiState({ consoleHistory: [] });
+    updatePickerTabs();
+    refreshConsolePicker();
+    $("#clear-console-history")?.remove();
+    toast(t("console.historyCleared"), "ok");
+  });
+  $("#picker-list")?.addEventListener("click", (event) => {
     const button = event.target.closest("[data-command]");
     if (!button) return;
     const commandId = button.dataset.command;
-    if (state.selectedCommandId === commandId) return;
+    let draft = null;
+    if (button.dataset.historyIndex !== undefined) {
+      const entry = consoleHistoryEntries()[Number(button.dataset.historyIndex)];
+      if (entry) draft = entry.values || {};
+    }
+    if (state.selectedCommandId === commandId && !draft) return;
     state.selectedCommandId = commandId;
     state.result = null;
-    rememberCommand(commandId);
-    queueUIStateSave({ console_selected_command: commandId }, 150);
+    state.consoleDraftValues = draft;
     const params = new URLSearchParams();
     params.set("cmd", commandId);
     if (state.pickerGroup) params.set("group", state.pickerGroup);
     history.replaceState(null, "", `#console?${params.toString()}`);
+    persistUiState({ consoleCommand: commandId });
     updateConsoleSelection();
   });
-  pickerList?.addEventListener("keydown", (event) => {
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-    const items = $$(".picker-item", pickerList);
-    if (!items.length) return;
-    const currentIndex = items.indexOf(document.activeElement);
-    let nextIndex = 0;
-    if (event.key === "End") nextIndex = items.length - 1;
-    else if (event.key === "ArrowDown") nextIndex = currentIndex < 0 ? 0 : Math.min(items.length - 1, currentIndex + 1);
-    else if (event.key === "ArrowUp") nextIndex = currentIndex < 0 ? items.length - 1 : Math.max(0, currentIndex - 1);
-    event.preventDefault();
-    items[nextIndex]?.focus();
+  $("#picker-list")?.addEventListener("keydown", (event) => {
+    const current = event.target.closest(".picker-item");
+    if (!current) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      focusPickerRelative(current, 1);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      focusPickerRelative(current, -1);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      focusPickerRelative(current, "first");
+    } else if (event.key === "End") {
+      event.preventDefault();
+      focusPickerRelative(current, "last");
+    }
   });
   $("#clear-group")?.addEventListener("click", () => {
     state.pickerGroup = "";
-    queueUIStateSave({ console_picker_group: "" });
-    updateList(true);
-    if (state.pickerGroup === "") history.replaceState(null, "", state.selectedCommandId ? `#console?cmd=${encodeURIComponent(state.selectedCommandId)}` : "#console");
+    persistUiState({ consoleGroup: "" });
+    navigate("#console");
   });
-  initColumnResizer($("#console-resizer"), "console_column_width", "--console-sidebar-width", 220, 600);
   bindConsoleForm(selected);
-  if (pickerList && state.uiState.console_scroll) {
-    const savedScroll = Number(state.uiState.console_scroll) || 0;
-    requestAnimationFrame(() => { if (pickerList) pickerList.scrollTop = savedScroll; });
+  bindSavedResults();
+  refreshSavedResults();
+  bindSplitResize({
+    handle: $(".console-resize"),
+    container: $(".console"),
+    cssVar: "--console-picker-width",
+    stateKey: "consoleWidth",
+    min: 220,
+    max: 520,
+    fallback: 285,
+  });
+  if (state.focusConsoleSearch) {
+    state.focusConsoleSearch = false;
+    $("#command-search")?.focus();
   }
 }
 
@@ -495,7 +709,7 @@ function monitoringWidgetCardHtml(widget) {
   const runtime = widget.runtime || {};
   const series = Array.isArray(widget.series) ? widget.series : [];
   const chart = series.length
-    ? lineChart(series)
+    ? lineChart(series, widget.chart_type || "line")
     : '<div class="chart-empty">Waiting for the first sample…</div>';
   const samples = Number(widget.samples || 0);
   const success = Number(widget.success_pct || 0);
@@ -708,6 +922,12 @@ function openMonitoringWidgetModal(options = {}) {
           <datalist id="widget-group-list">${groupOptions}</datalist>
         </div>
         <div class="field">
+          <label class="field-label" for="widget-chart-type"><span class="label-main"><code>chart</code></span><span class="type-tag">visualization</span></label>
+          <select id="widget-chart-type">
+            ${[["line", "Line"], ["area", "Area"], ["bar", "Bar"]].map(([value, label]) => `<option value="${value}" ${(widget?.chart_type || "line") === value ? "selected" : ""}>${label}</option>`).join("")}
+          </select>
+        </div>
+        <div class="field">
           <label class="field-label" for="widget-enabled"><span class="label-main"><code>schedule</code></span></label>
           <label class="switch" for="widget-enabled"><input id="widget-enabled" type="checkbox" ${widget ? (widget.enabled !== false ? "checked" : "") : "checked"}><span class="switch-track"></span><span class="hint">Run automatically</span></label>
         </div>
@@ -744,6 +964,7 @@ function openMonitoringWidgetModal(options = {}) {
       interval_seconds: Number($("#widget-interval", body).value),
       group: $("#widget-group", body).value.trim() || "General",
       enabled: $("#widget-enabled", body).checked,
+      chart_type: $("#widget-chart-type", body)?.value || "line",
     };
     try {
       if (widget) {
@@ -1015,6 +1236,7 @@ function renderMonitoring() {
         <div class="card-head"><h2>${icon("globe")} Network tools</h2><span class="faint">${commands.length}</span></div>
         <div class="monitor-menu" id="monitor-menu">${menu}</div>
       </aside>
+      <div class="resize-handle monitor-resize" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize network tools list" title="Resize network tools list"></div>
       <section class="card" id="monitor-main">
         <div class="card-head"><h2>${icon("terminal")} <span class="mono">${esc(selected.id)}</span></h2><div class="command-head-meta">${commandBadges(selected)}</div></div>
         <div class="card-body">
@@ -1073,6 +1295,15 @@ function renderMonitoring() {
     const collected = collectValues(selected, form);
     if (collected.error) return toast(collected.error, "err");
     openMonitoringWidgetModal({ commandId: selected.id, values: collected.values });
+  });
+  bindSplitResize({
+    handle: $(".monitor-resize"),
+    container: $(".monitor-layout"),
+    cssVar: "--monitor-list-width",
+    stateKey: "monitorWidth",
+    min: 200,
+    max: 420,
+    fallback: 250,
   });
   setupMonitoringPolling();
 }
@@ -1211,6 +1442,164 @@ function renderLogs() {
   $("#logs-refresh")?.addEventListener("click", apply);
 }
 
+async function loadOwasp() {
+  const framework = state.owaspFramework || "all";
+  const query = framework && framework !== "all" ? `?framework=${encodeURIComponent(framework)}` : "";
+  state.owasp = await api(`/api/security/owasp${query}`);
+}
+
+function owaspStatusTone(status) {
+  if (status === "pass") return "ok";
+  if (status === "fail") return "err";
+  return "warn";
+}
+
+function owaspRiskTone(level) {
+  if (level === "critical") return "err";
+  if (level === "high" || level === "medium") return "warn";
+  return "ok";
+}
+
+async function downloadOwaspReport(format) {
+  const framework = state.owaspFramework || "all";
+  try {
+    const data = await api(`/api/security/owasp/export?format=${encodeURIComponent(format)}&framework=${encodeURIComponent(framework)}`);
+    downloadText(data.filename, data.content, data.content_type);
+    toast(t("owasp.exported"), "ok");
+  } catch (error) {
+    toast(error.message, "err");
+  }
+}
+
+function owaspAnalysisHtml(report) {
+  const analysis = report?.analysis || {};
+  const top = Array.isArray(analysis.top_findings) ? analysis.top_findings : [];
+  const risk = analysis.risk_level || "low";
+  return `<section class="card owasp-analysis">
+    <div class="card-head">
+      <h2>${icon("chart")} ${esc(t("owasp.analysis"))}</h2>
+      ${badge(owaspRiskTone(risk), `${t("owasp.risk")}: ${t(`owasp.risk.${risk}`)}`)}
+    </div>
+    <div class="card-body">
+      <div class="owasp-analysis-stats">
+        <span>${esc(t("owasp.findings"))}: <strong>${analysis.findings ?? top.length}</strong></span>
+        <span>${esc(t("owasp.project"))}: <strong>${analysis.scope?.project ?? 0}</strong></span>
+        <span>${esc(t("owasp.runtime"))}: <strong>${analysis.scope?.runtime ?? 0}</strong></span>
+        <span>${esc(t("owasp.recommendations"))}: <strong>${(analysis.recommendations || []).length}</strong></span>
+      </div>
+      ${top.length ? `<div class="owasp-findings">${top.slice(0, 8).map((finding) => `<div class="owasp-finding owasp-${esc(finding.status || "warn")}">
+        ${badge(owaspStatusTone(finding.status), t(`owasp.status.${finding.status || "warn"}`))}
+        ${badge(owaspRiskTone(finding.severity), finding.severity || "medium")}
+        <span class="faint">${esc(finding.framework || "")}</span>
+        <span class="mono">${esc(finding.category || "")}</span>
+        <strong>${esc(finding.title || finding.control_id || "")}</strong>
+        <span class="faint">${esc(finding.detail || "")}</span>
+      </div>`).join("")}</div>` : `<div class="empty">${esc(t("owasp.noFindings"))}</div>`}
+    </div>
+  </section>`;
+}
+
+function renderOwasp() {
+  setTitle("OWASP Top 10");
+  const report = state.owasp;
+  if (!report) {
+    $("#view").innerHTML = `<div class="empty"><span class="spinner"></span> ${esc(t("common.loading"))}</div>`;
+    return;
+  }
+  const summary = report.summary || {};
+  const frameworks = Array.isArray(report.frameworks) && report.frameworks.length
+    ? report.frameworks
+    : [{
+      framework: report.framework || "OWASP",
+      version: report.version || "",
+      status: report.status,
+      score: report.score,
+      summary: summary,
+      categories: Array.isArray(report.categories) ? report.categories : [],
+    }];
+  const active = state.owaspFramework || "all";
+  const filters = [
+    ["all", t("owasp.filterAll")],
+    ["web", t("owasp.filterWeb")],
+    ["genai", t("owasp.filterGenai")],
+    ["llm", t("owasp.filterLlm")],
+    ["agentic", t("owasp.filterAgentic")],
+  ];
+  $("#view").innerHTML = `
+    <div class="page-head">
+      <div><h1>${esc(t("owasp.title"))}</h1><p>${esc(t("owasp.subtitle"))}</p></div>
+      <div class="page-actions">
+        ${badge(owaspStatusTone(report.status), t(`owasp.status.${report.status || "warn"}`))}
+        <button class="btn" id="owasp-export-json" type="button">${icon("download")} <span>${esc(t("owasp.downloadJson"))}</span></button>
+        <button class="btn" id="owasp-export-markdown" type="button">${icon("download")} <span>${esc(t("owasp.downloadMarkdown"))}</span></button>
+        <button class="btn" id="owasp-refresh" type="button">${icon("refresh")} <span>${esc(t("owasp.refresh"))}</span></button>
+      </div>
+    </div>
+    <div class="owasp-filters" role="tablist" aria-label="${esc(t("owasp.frameworks"))}">
+      ${filters.map(([value, label]) => `<button class="btn btn-sm ${active === value ? "btn-primary" : ""}" type="button" data-owasp-framework="${value}">${esc(label)}</button>`).join("")}
+    </div>
+    <div class="stats">
+      ${statCard("shield", owaspStatusTone(report.status), `${report.score ?? 0}%`, t("owasp.score"))}
+      ${statCard("check-circle", "ok", summary.pass ?? 0, t("owasp.passCount"))}
+      ${statCard("alert", "warn", summary.warn ?? 0, t("owasp.warnCount"))}
+      ${statCard("x-circle", "err", summary.fail ?? 0, t("owasp.failCount"))}
+      ${statCard("layers", "", summary.categories ?? 0, t("owasp.categories"))}
+    </div>
+    <div class="owasp-meta faint">${esc(t("owasp.generated"))}: ${esc(fmtDateLong(report.generated_at))} · ${esc(report.framework || "OWASP")} ${esc(report.version || "")} · ${esc(t("owasp.total"))}: ${summary.total ?? 0}</div>
+    ${owaspAnalysisHtml(report)}
+    ${frameworks.map((framework) => {
+      const fwSummary = framework.summary || {};
+      const categories = Array.isArray(framework.categories) ? framework.categories : [];
+      return `<section class="owasp-framework">
+        <div class="card owasp-framework-head">
+          <div><h2>${icon("shield")} ${esc(framework.framework || "")} <span class="faint">${esc(framework.version || "")}</span></h2>
+            <span class="faint">${esc(t("owasp.total"))}: ${fwSummary.total ?? 0} · ${esc(t("owasp.passCount"))}: ${fwSummary.pass ?? 0} · ${esc(t("owasp.warnCount"))}: ${fwSummary.warn ?? 0} · ${esc(t("owasp.failCount"))}: ${fwSummary.fail ?? 0}</span>
+          </div>
+          <div class="owasp-framework-score">${badge(owaspStatusTone(framework.status), t(`owasp.status.${framework.status || "warn"}`))}<strong>${framework.score ?? 0}%</strong></div>
+        </div>
+        <div class="owasp-grid">
+          ${categories.map((category) => {
+            const checks = Array.isArray(category.checks) ? category.checks : [];
+            return `<section class="card owasp-card owasp-${esc(category.status || "warn")}">
+              <div class="card-head"><h2>${icon("shield")} ${esc(category.id || "")} · ${esc(category.name || "")}</h2>${badge(owaspStatusTone(category.status), t(`owasp.status.${category.status || "warn"}`))}</div>
+              <div class="card-body">
+                <p class="faint">${esc(category.summary || "")}</p>
+                <div class="owasp-checks">${checks.map((check) => `
+                  <div class="owasp-check ${esc(check.status || "warn")}">
+                    <div class="owasp-check-head">${badge(owaspStatusTone(check.status), t(`owasp.status.${check.status || "warn"}`))}<strong>${esc(check.title || check.id || "")}</strong><span class="faint">${esc(check.scope === "runtime" ? t("owasp.runtime") : t("owasp.project"))}</span></div>
+                    <div class="owasp-check-detail">${esc(check.detail || "")}</div>
+                    ${check.status !== "pass" && check.recommendation ? `<div class="owasp-recommendation">${icon("alert")} <span><strong>${esc(t("owasp.recommendation"))}:</strong> ${esc(check.recommendation)}</span></div>` : ""}
+                  </div>`).join("")}</div>
+              </div>
+            </section>`;
+          }).join("")}
+        </div>
+      </section>`;
+    }).join("")}`;
+  $("#owasp-refresh")?.addEventListener("click", async () => {
+    try {
+      await loadOwasp();
+      renderOwasp();
+      toast(t("owasp.refreshed"), "ok");
+    } catch (error) {
+      toast(error.message, "err");
+    }
+  });
+  $("#owasp-export-json")?.addEventListener("click", () => downloadOwaspReport("json"));
+  $("#owasp-export-markdown")?.addEventListener("click", () => downloadOwaspReport("markdown"));
+  $$("[data-owasp-framework]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      state.owaspFramework = button.dataset.owaspFramework || "all";
+      try {
+        await loadOwasp();
+        renderOwasp();
+      } catch (error) {
+        toast(error.message, "err");
+      }
+    });
+  });
+}
+
 function renderHelpCommandList() {
   const query = state.helpFilter.trim().toLowerCase();
   const matches = state.commands.filter((command) => !query || `${command.id} ${command.help}`.toLowerCase().includes(query)).slice(0, 120);
@@ -1248,10 +1637,12 @@ function renderHelp() {
         <p>The <strong>Settings</strong> tab stores preferences server-side: theme, compact density, showing charts, reduce motion, default start view, auto-refresh interval, result table and chart point limits, history/log defaults, destructive-action confirmations, command timeout, default export/report formats, monitoring chart history window and live chart refresh interval. Previews update immediately, unsaved changes are highlighted, and saving persists to owner-readable <code>preferences.json</code> in the dashboard state directory.</p>
       </div></section>
       <section class="card"><div class="card-head"><h2>${icon("shield")} Security & deployment</h2></div><div class="card-body">
-        <p>Set up password + TOTP before exposing the dashboard:</p>
-        <pre><code>nadzoring web auth setup
-nadzoring web serve --host 127.0.0.1 --port 8765</code></pre>
-        <p>The server binds loopback by default. Remote binding requires <code>--allow-remote</code> and configured auth; <code>--insecure-remote</code> is an explicit unsafe override. Put TLS (Caddy/nginx) in front, enable <code>--cookie-secure</code> and keep the auth file readable only by the service user. Sessions are HttpOnly, SameSite=Strict with bounded session storage; state-changing requests require a CSRF token, JSON content type and same-origin <code>Origin</code>/Fetch Metadata checks. Strict CSP, COOP/CORP, no-store API caching, rate-limited login and bounded query limits are enabled by default. Prometheus metrics are served on <code>/metrics</code> and can be protected with a bearer token via <code>NADZORING_METRICS_TOKEN</code>. Docker, Compose, Nginx, Prometheus, Grafana, Kubernetes and systemd deployment assets live in <code>deploy/</code> and are documented in the deployment guide.</p>
+        <p>Open the <a href="#owasp">OWASP 2026</a> view for a live self-audit across OWASP Top 10:2025, GenAI LLM 2026 and Agentic Applications 2026. Create a dashboard user (password + TOTP) before exposing the dashboard; the sign-in form appears only when a valid user exists:</p>
+        <pre><code>nadzoring web auth setup --username admin
+nadzoring web serve --host 127.0.0.1 --port 8765
+# local development without authentication:
+nadzoring web serve --debug</code></pre>
+        <p>The server binds loopback by default. Remote binding requires <code>--allow-remote</code> and configured auth; <code>--insecure-remote</code> is an explicit unsafe override, and <code>--debug</code> is loopback-only unless combined with it. Put TLS (Caddy/nginx) in front, enable <code>--cookie-secure</code> and keep the auth file readable only by the service user. Sessions are HttpOnly, SameSite=Strict with bounded session storage; state-changing requests require a CSRF token, JSON content type and same-origin <code>Origin</code>/Fetch Metadata checks. Strict CSP, COOP/CORP, no-store API caching, rate-limited login and bounded query limits are enabled by default. Prometheus metrics are served on <code>/metrics</code> and can be protected with a bearer token via <code>NADZORING_METRICS_TOKEN</code>. Docker, Compose, Nginx, Prometheus, Grafana, Kubernetes and systemd deployment assets live in <code>deploy/</code> and are documented in the deployment guide.</p>
       </div></section>
       <section class="card"><div class="card-head"><h2>${icon("command")} Keyboard shortcuts</h2></div><div class="card-body">
         <div class="kbd-list"><kbd>Ctrl / ⌘ + K</kbd><span>Global search palette (views and commands)</span><kbd>Ctrl / ⌘ + Enter</kbd><span>Run command from console or monitoring form</span><kbd>?</kbd><span>Open help</span><kbd>Esc</kbd><span>Close dialogs</span></div>
@@ -1274,13 +1665,20 @@ const SETTINGS_VIEW_OPTIONS = [
   ["dashboard", "Dashboard"],
   ["monitoring", "Network monitoring"],
   ["console", "Command console"],
-  ["alerts", "Alerts"],
+  ["crypto", "Cryptography"],
   ["pipelines", "Pipelines"],
-  ["thirdparty", "External tools"],
   ["reports", "Reports"],
   ["history", "Observation history"],
   ["logs", "Activity log"],
+  ["owasp", "OWASP Top 10"],
+  ["tools", "External tools"],
+  ["automation", "Automation"],
   ["help", "Help"],
+];
+
+const SETTINGS_LANGUAGE_OPTIONS = [
+  ["en", "English"],
+  ["ru", "Русский"],
 ];
 
 const SETTINGS_ACCENT_OPTIONS = [
@@ -1290,7 +1688,12 @@ const SETTINGS_ACCENT_OPTIONS = [
   ["violet", "Violet"],
   ["amber", "Amber"],
   ["rose", "Rose"],
+  ["emerald", "Emerald"],
+  ["indigo", "Indigo"],
 ];
+
+const SETTINGS_SCALE_OPTIONS = [[90, "90%"], [100, "100%"], [110, "110%"], [120, "120%"]];
+const SETTINGS_CORNER_OPTIONS = [["sharp", "Sharp"], ["default", "Default"], ["round", "Round"]];
 
 function settingsDefaults() {
   return state.preferencesDefaults || {
@@ -1312,14 +1715,28 @@ function settingsDefaults() {
     confirm_destructive: true,
     chart_points: 120,
     reduce_motion: false,
-    retention_runs: 100,
-    retention_artifact_days: 30,
-    retention_report_days: 30,
-    telegram_enabled: false,
-    telegram_bot_token: "",
-    telegram_chat_id: "",
-    telegram_events: ["pipeline_failed", "alert_triggered"],
-    ui_state: {},
+    retention_days: 0,
+    max_pipeline_runs: 100,
+    max_artifact_mb: 100,
+    crypto_mode: false,
+    crypto_symmetric_cipher: "aes-256-gcm",
+    crypto_key_algorithm: "rsa",
+    crypto_rsa_bits: 2048,
+    crypto_ec_curve: "secp256r1",
+    crypto_hash_algorithm: "sha256",
+    crypto_cert_days: 365,
+    crypto_tls_min_version: "1.2",
+    crypto_require_pfs: true,
+    crypto_min_key_bits: 2048,
+    crypto_allowed_hashes: ["sha256", "sha384", "sha512"],
+    crypto_ssh_algorithm: "ed25519",
+    ui_scale: 100,
+    corner_style: "default",
+    sidebar_collapsed: false,
+    ui_animations: true,
+    show_header_tabs: true,
+    encrypt_pipelines: false,
+    encrypt_results: false,
   };
 }
 
@@ -1328,43 +1745,39 @@ function settingsCurrent() {
 }
 
 function applySettingsPreview(preferences) {
+  applyLanguage(preferences.language || "en");
   applyTheme(preferences.theme, false);
   applyAccent(preferences.accent, false);
-  applyLanguage(preferences.language || "en", false);
   document.documentElement.dataset.density = preferences.compact ? "compact" : "comfortable";
+  document.documentElement.dataset.scale = String(preferences.ui_scale || 100);
+  document.documentElement.dataset.corners = preferences.corner_style || "default";
+  document.documentElement.dataset.animations = preferences.ui_animations === false ? "off" : "on";
   document.documentElement.classList.toggle("hide-charts", preferences.show_charts === false);
+  document.documentElement.classList.toggle("hide-header-tabs", preferences.show_header_tabs === false);
   document.documentElement.classList.toggle("reduce-motion", Boolean(preferences.reduce_motion));
+  if (typeof setSidebarCollapsed === "function") setSidebarCollapsed(Boolean(preferences.sidebar_collapsed), false);
+  if (typeof renderWorkspaceTabs === "function") renderWorkspaceTabs();
 }
 
 function fillSettingsForm(preferences) {
   const theme = document.querySelector(`input[name="setting-theme"][value="${preferences.theme}"]`);
   if (theme) theme.checked = true;
-  const accentValue = preferences.accent || "default";
-  const customAccent = /^#[0-9a-f]{6}$/i.test(accentValue);
-  const accent = document.querySelector(`input[name="setting-accent"][value="${customAccent ? "custom" : accentValue}"]`);
+  const currentAccent = preferences.accent || "default";
+  const isCustomAccent = /^#[0-9a-f]{6}$/i.test(currentAccent);
+  const accent = document.querySelector(`input[name="setting-accent"][value="${isCustomAccent ? "custom" : currentAccent}"]`);
   if (accent) accent.checked = true;
-  const customColor = $("#setting-accent-custom");
-  if (customColor) customColor.value = customAccent ? accentValue.toLowerCase() : "#7c3aed";
-  const customSwatch = $(".accent-custom");
-  if (customSwatch) customSwatch.style.background = customColor ? customColor.value : "#7c3aed";
+  const accentColor = $("#setting-accent-custom");
+  if (accentColor) accentColor.value = isCustomAccent ? currentAccent : "#3b82f6";
+  const customSwatch = $(".accent-custom-option .accent-swatch");
+  if (customSwatch) customSwatch.style.setProperty("--custom", accentColor?.value || "#3b82f6");
   const language = $("#setting-language");
   if (language) language.value = preferences.language || "en";
-  const retentionRuns = $("#setting-retention-runs");
-  if (retentionRuns) retentionRuns.value = String(preferences.retention_runs ?? 100);
-  const retentionArtifacts = $("#setting-retention-artifacts");
-  if (retentionArtifacts) retentionArtifacts.value = String(preferences.retention_artifact_days ?? 30);
-  const retentionReports = $("#setting-retention-reports");
-  if (retentionReports) retentionReports.value = String(preferences.retention_report_days ?? 30);
-  const telegramEnabled = $("#setting-telegram-enabled");
-  if (telegramEnabled) telegramEnabled.checked = Boolean(preferences.telegram_enabled);
-  const telegramToken = $("#setting-telegram-token");
-  if (telegramToken) telegramToken.value = preferences.telegram_bot_token || "";
-  const telegramChat = $("#setting-telegram-chat");
-  if (telegramChat) telegramChat.value = preferences.telegram_chat_id || "";
-  const telegramEvents = preferences.telegram_events || ["pipeline_failed", "alert_triggered"];
-  $$("[data-telegram-event]").forEach((checkbox) => {
-    checkbox.checked = telegramEvents.includes(checkbox.value);
-  });
+  const retentionDays = $("#setting-retention-days");
+  if (retentionDays) retentionDays.value = preferences.retention_days ?? 0;
+  const maxRuns = $("#setting-max-pipeline-runs");
+  if (maxRuns) maxRuns.value = preferences.max_pipeline_runs ?? 100;
+  const maxArtifacts = $("#setting-max-artifact-mb");
+  if (maxArtifacts) maxArtifacts.value = preferences.max_artifact_mb ?? 100;
   const compact = $("#setting-compact");
   if (compact) compact.checked = Boolean(preferences.compact);
   const charts = $("#setting-show-charts");
@@ -1393,6 +1806,49 @@ function fillSettingsForm(preferences) {
   if (chartPoints) chartPoints.value = String(preferences.chart_points || 120);
   const confirmDestructive = $("#setting-confirm-destructive");
   if (confirmDestructive) confirmDestructive.checked = preferences.confirm_destructive !== false;
+  const cryptoMode = $("#setting-crypto-mode");
+  if (cryptoMode) cryptoMode.checked = Boolean(preferences.crypto_mode);
+  const cryptoFields = [
+    ["setting-crypto-cipher", preferences.crypto_symmetric_cipher || "aes-256-gcm"],
+    ["setting-crypto-key-algorithm", preferences.crypto_key_algorithm || "rsa"],
+    ["setting-crypto-rsa-bits", preferences.crypto_rsa_bits ?? 2048],
+    ["setting-crypto-ec-curve", preferences.crypto_ec_curve || "secp256r1"],
+    ["setting-crypto-hash", preferences.crypto_hash_algorithm || "sha256"],
+    ["setting-crypto-cert-days", preferences.crypto_cert_days ?? 365],
+    ["setting-crypto-tls-version", preferences.crypto_tls_min_version || "1.2"],
+    ["setting-crypto-min-key-bits", preferences.crypto_min_key_bits ?? 2048],
+    ["setting-crypto-ssh-algorithm", preferences.crypto_ssh_algorithm || "ed25519"],
+  ];
+  for (const [id, value] of cryptoFields) {
+    const field = $(`#${id}`);
+    if (field) field.value = String(value);
+  }
+  const requirePfs = $("#setting-crypto-require-pfs");
+  if (requirePfs) requirePfs.checked = preferences.crypto_require_pfs !== false;
+  const allowedHashes = Array.isArray(preferences.crypto_allowed_hashes)
+    ? preferences.crypto_allowed_hashes
+    : ["sha256", "sha384", "sha512"];
+  document.querySelectorAll('input[name="setting-crypto-allowed-hashes"]').forEach((input) => {
+    input.checked = allowedHashes.includes(input.value);
+  });
+  const cryptoError = $("#setting-crypto-error");
+  if (cryptoError) cryptoError.textContent = "";
+  $("#setting-crypto-cert-days")?.classList.remove("invalid");
+  $("#setting-crypto-min-key-bits")?.classList.remove("invalid");
+  const uiScale = $("#setting-ui-scale");
+  if (uiScale) uiScale.value = String(preferences.ui_scale || 100);
+  const cornerStyle = $("#setting-corner-style");
+  if (cornerStyle) cornerStyle.value = preferences.corner_style || "default";
+  const sidebarCollapsed = $("#setting-sidebar-collapsed");
+  if (sidebarCollapsed) sidebarCollapsed.checked = Boolean(preferences.sidebar_collapsed);
+  const uiAnimations = $("#setting-ui-animations");
+  if (uiAnimations) uiAnimations.checked = preferences.ui_animations !== false;
+  const headerTabs = $("#setting-show-header-tabs");
+  if (headerTabs) headerTabs.checked = preferences.show_header_tabs !== false;
+  const encryptPipelines = $("#setting-encrypt-pipelines");
+  if (encryptPipelines) encryptPipelines.checked = Boolean(preferences.encrypt_pipelines);
+  const encryptResults = $("#setting-encrypt-results");
+  if (encryptResults) encryptResults.checked = Boolean(preferences.encrypt_results);
   const reportFormat = $("#setting-report-format");
   if (reportFormat) reportFormat.value = preferences.default_report_format || "html";
   const error = $("#setting-timeout-error");
@@ -1414,11 +1870,44 @@ function readSettingsForm() {
   if (timeoutError) {
     return { error: timeoutError };
   }
-  const accentChoice = checkedAccent ? checkedAccent.value : "default";
+  let accent = checkedAccent ? checkedAccent.value : "default";
+  if (accent === "custom") accent = ($("#setting-accent-custom")?.value || "#3b82f6").toLowerCase();
+  const retentionDays = Number($("#setting-retention-days")?.value ?? 0);
+  const maxRuns = Number($("#setting-max-pipeline-runs")?.value ?? 100);
+  const maxArtifacts = Number($("#setting-max-artifact-mb")?.value ?? 100);
+  const retentionError = !Number.isInteger(retentionDays) || retentionDays < 0 || retentionDays > 3650
+    ? "Retention days must be an integer from 0 to 3650"
+    : !Number.isInteger(maxRuns) || maxRuns < 1 || maxRuns > 1000
+      ? "Maximum pipeline runs must be an integer from 1 to 1000"
+      : !Number.isInteger(maxArtifacts) || maxArtifacts < 1 || maxArtifacts > 10240
+        ? "Artifact budget must be an integer from 1 to 10240 MB"
+        : "";
+  const retentionErrorNode = $("#setting-retention-error");
+  if (retentionErrorNode) retentionErrorNode.textContent = retentionError;
+  if (retentionError) {
+    return { error: retentionError };
+  }
+  const certDays = Number($("#setting-crypto-cert-days")?.value ?? 365);
+  const minKeyBits = Number($("#setting-crypto-min-key-bits")?.value ?? 2048);
+  const allowedHashNodes = [...document.querySelectorAll('input[name="setting-crypto-allowed-hashes"]:checked')];
+  const cryptoError = !Number.isInteger(certDays) || certDays < 1 || certDays > 3650
+    ? "Certificate validity must be an integer from 1 to 3650 days"
+    : !Number.isInteger(minKeyBits) || minKeyBits < 1024 || minKeyBits > 16384
+      ? "Minimum key size must be an integer from 1024 to 16384 bits"
+      : allowedHashNodes.length === 0
+        ? "Select at least one allowed hash algorithm"
+        : "";
+  const cryptoErrorNode = $("#setting-crypto-error");
+  if (cryptoErrorNode) cryptoErrorNode.textContent = cryptoError;
+  $("#setting-crypto-cert-days")?.classList.toggle("invalid", cryptoError.includes("Certificate"));
+  $("#setting-crypto-min-key-bits")?.classList.toggle("invalid", cryptoError.includes("Minimum key"));
+  if (cryptoError) {
+    return { error: cryptoError };
+  }
   return {
     preferences: {
       theme: checkedTheme ? checkedTheme.value : "dark",
-      accent: accentChoice === "custom" ? ($("#setting-accent-custom")?.value || "#7c3aed") : accentChoice,
+      accent,
       language: $("#setting-language")?.value || "en",
       compact: Boolean($("#setting-compact")?.checked),
       show_charts: Boolean($("#setting-show-charts")?.checked),
@@ -1433,15 +1922,30 @@ function readSettingsForm() {
       logs_default_limit: Number($("#setting-logs-limit")?.value || 200),
       default_report_format: $("#setting-report-format")?.value || "html",
       confirm_destructive: Boolean($("#setting-confirm-destructive")?.checked),
+      crypto_mode: Boolean($("#setting-crypto-mode")?.checked),
       chart_points: Number($("#setting-chart-points")?.value || 120),
       reduce_motion: Boolean($("#setting-reduce-motion")?.checked),
-      retention_runs: Number($("#setting-retention-runs")?.value || 100),
-      retention_artifact_days: Number($("#setting-retention-artifacts")?.value || 30),
-      retention_report_days: Number($("#setting-retention-reports")?.value || 30),
-      telegram_enabled: Boolean($("#setting-telegram-enabled")?.checked),
-      telegram_bot_token: String($("#setting-telegram-token")?.value || "").trim(),
-      telegram_chat_id: String($("#setting-telegram-chat")?.value || "").trim(),
-      telegram_events: $$("[data-telegram-event]:checked").map((checkbox) => checkbox.value),
+      retention_days: retentionDays,
+      max_pipeline_runs: maxRuns,
+      max_artifact_mb: maxArtifacts,
+      crypto_symmetric_cipher: $("#setting-crypto-cipher")?.value || "aes-256-gcm",
+      crypto_key_algorithm: $("#setting-crypto-key-algorithm")?.value || "rsa",
+      crypto_rsa_bits: Number($("#setting-crypto-rsa-bits")?.value || 2048),
+      crypto_ec_curve: $("#setting-crypto-ec-curve")?.value || "secp256r1",
+      crypto_hash_algorithm: $("#setting-crypto-hash")?.value || "sha256",
+      crypto_cert_days: certDays,
+      crypto_tls_min_version: $("#setting-crypto-tls-version")?.value || "1.2",
+      crypto_require_pfs: Boolean($("#setting-crypto-require-pfs")?.checked),
+      crypto_min_key_bits: minKeyBits,
+      crypto_allowed_hashes: allowedHashNodes.map((input) => input.value),
+      crypto_ssh_algorithm: $("#setting-crypto-ssh-algorithm")?.value || "ed25519",
+      ui_scale: Number($("#setting-ui-scale")?.value || 100),
+      corner_style: $("#setting-corner-style")?.value || "default",
+      sidebar_collapsed: Boolean($("#setting-sidebar-collapsed")?.checked),
+      ui_animations: $("#setting-ui-animations")?.checked !== false,
+      show_header_tabs: $("#setting-show-header-tabs")?.checked !== false,
+      encrypt_pipelines: Boolean($("#setting-encrypt-pipelines")?.checked),
+      encrypt_results: Boolean($("#setting-encrypt-results")?.checked),
     },
   };
 }
@@ -1450,7 +1954,7 @@ function updateSettingsDirtyUI() {
   const node = $("#settings-dirty-state");
   if (node) {
     node.className = `badge ${state.settingsDirty ? "warn" : "muted"}`;
-    node.textContent = state.settingsDirty ? t("settings.unsaved") : t("settings.saved");
+    node.textContent = state.settingsDirty ? "Unsaved changes" : "All changes saved";
   }
   const saveButton = $("#settings-save");
   if (saveButton) saveButton.classList.toggle("btn-primary", state.settingsDirty);
@@ -1489,107 +1993,22 @@ function optionValues(choices, current) {
   return values.sort((a, b) => a - b);
 }
 
-function tokensRowsHtml() {
-  const tokens = state.tokens || [];
-  if (!tokens.length) return `<div class="empty small-empty">No API tokens yet.</div>`;
-  return `<div class="table-wrap"><table class="result-table token-table"><thead><tr><th>${esc(t("common.name"))}</th><th>${esc(t("settings.token_role"))}</th><th>Prefix</th><th>Created</th><th>Last used</th><th>Expires</th><th></th></tr></thead><tbody>${tokens.map((token) => `<tr><td><strong>${esc(token.name)}</strong></td><td>${badge(token.role === "admin" ? "accent" : "muted", token.role)}</td><td><code>${esc(token.prefix)}…</code></td><td class="faint">${esc(fmtDate(token.created_at))}</td><td class="faint">${esc(token.last_used_at ? fmtDate(token.last_used_at) : "—")}</td><td class="faint">${esc(token.expires_at ? fmtDate(token.expires_at) : "—")}</td><td><button class="btn btn-sm btn-danger" type="button" data-revoke-token="${esc(token.id)}">${esc(t("settings.token_revoke"))}</button></td></tr>`).join("")}</tbody></table></div>`;
-}
-
-function openTokenSecretModal(token, secret) {
-  const body = openModal(t("settings.token_secret_title"), `
-    <p>${esc(t("settings.token_secret_hint"))}</p>
-    <div class="token-secret-wrap"><pre class="token-secret" id="token-secret-value">${esc(secret)}</pre><button class="btn btn-sm" type="button" id="copy-token-secret">${icon("copy")} <span>${esc(t("common.copy"))}</span></button></div>
-    <p class="faint">${esc(token.name)} · ${esc(token.role)} · ${esc(token.prefix)}…</p>
-    <div class="modal-actions"><button class="btn btn-primary" type="button" data-close>${esc(t("common.close"))}</button></div>`);
-  $("#copy-token-secret", body)?.addEventListener("click", () => copyText(secret));
-}
-
-async function createTokenFromSettings() {
-  const name = String($("#token-name")?.value || "").trim();
-  const role = $("#token-role")?.value || "viewer";
-  const expiryRaw = String($("#token-expiry")?.value || "").trim();
-  if (!name) return toast("Token name is required", "err");
-  let expiresInDays = null;
-  if (expiryRaw) {
-    expiresInDays = Number(expiryRaw);
-    if (!Number.isInteger(expiresInDays) || expiresInDays < 1 || expiresInDays > 3650) {
-      return toast("Expiry must be an integer from 1 to 3650 days", "err");
-    }
-  }
-  try {
-    const data = await api("/api/tokens", {
-      method: "POST",
-      body: JSON.stringify({ name, role, expires_in_days: expiresInDays }),
-    });
-    state.tokens = [...(state.tokens || []), data.token];
-    const list = $("#tokens-list");
-    if (list) list.innerHTML = tokensRowsHtml();
-    if ($("#token-name")) $("#token-name").value = "";
-    if ($("#token-expiry")) $("#token-expiry").value = "";
-    openTokenSecretModal(data.token, data.secret);
-  } catch (error) {
-    toast(error.message, "err");
-  }
-}
-
-async function revokeTokenFromSettings(tokenId) {
-  if (!confirmDestructive("Revoke this API token?")) return;
-  try {
-    await api(`/api/tokens/${encodeURIComponent(tokenId)}`, { method: "DELETE", body: "{}" });
-    state.tokens = (state.tokens || []).filter((token) => token.id !== tokenId);
-    const list = $("#tokens-list");
-    if (list) list.innerHTML = tokensRowsHtml();
-    toast("API token revoked", "ok");
-  } catch (error) {
-    toast(error.message, "err");
-  }
-}
-
-async function createBackupExport() {
-  try {
-    const data = await api("/api/backup/export");
-    downloadText("nadzoring-backup.json", JSON.stringify(data, null, 2));
-    toast("Backup exported", "ok");
-  } catch (error) {
-    toast(error.message, "err");
-  }
-}
-
-async function importBackupFromSettings() {
-  const file = $("#backup-import-file")?.files?.[0];
-  if (!file) return toast("Choose a backup file", "err");
-  const mode = $("#backup-import-mode")?.value || "merge";
-  try {
-    const backup = JSON.parse(await file.text());
-    const result = await api("/api/backup/import", {
-      method: "POST",
-      body: JSON.stringify({ mode, backup }),
-    });
-    toast(t("settings.backup_imported"), "ok");
-    await loadSettings();
-    renderSettings();
-    setTimeout(() => {
-      const counts = result.counts || {};
-      toast(`Pipelines: ${counts.pipelines || 0}, runs: ${counts.pipeline_runs || 0}, widgets: ${counts.widgets || 0}, alerts: ${counts.alerts || 0}`, "ok");
-    }, 150);
-  } catch (error) {
-    toast(error.message, "err");
-  }
-}
-
-async function runRetentionNow() {
-  try {
-    const stats = await api("/api/retention/run", { method: "POST", body: "{}" });
-    toast(`${t("settings.cleanup_done")}: ${stats.runs_removed} runs, ${stats.artifacts_removed} artifacts, ${stats.reports_removed} reports`, "ok");
-  } catch (error) {
-    toast(error.message, "err");
-  }
-}
-
 function renderSettings() {
-  setTitle(t("settings.title"));
+  setTitle("Settings");
   state.settingsDirty = false;
   const preferences = settingsCurrent();
+  const ui = state.uiState || defaultUiState();
+  const settingsTab = ["appearance", "behavior", "crypto", "security", "integrations"].includes(ui.settingsTab) ? ui.settingsTab : "appearance";
+  const applySettingsTab = (root, key) => {
+    for (const button of $$("[data-settings-tab]", root)) {
+      const active = button.dataset.settingsTab === key;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-selected", active ? "true" : "false");
+    }
+    for (const card of $$("[data-settings-group]", root)) {
+      card.classList.toggle("hidden", card.dataset.settingsGroup !== key);
+    }
+  };
   const auth = state.auth || {};
   const formats = state.exportFormats && state.exportFormats.length
     ? state.exportFormats
@@ -1605,224 +2024,264 @@ function renderSettings() {
   const reportFormatLabels = { html: "HTML", html_table: "HTML table", json: "JSON", csv: "CSV", markdown: "Markdown" };
   const currentReportFormat = reportFormats.includes(preferences.default_report_format) ? preferences.default_report_format : "html";
   if (!reportFormats.includes(currentReportFormat)) reportFormats.push(currentReportFormat);
-  const accentValue = preferences.accent || "default";
-  const customAccent = /^#[0-9a-f]{6}$/i.test(accentValue) ? accentValue.toLowerCase() : "#7c3aed";
-  const telegramEvents = preferences.telegram_events || ["pipeline_failed", "alert_triggered"];
-  const telegramEventLabels = {
-    pipeline_failed: "Pipeline failed",
-    pipeline_passed: "Pipeline passed",
-    command_failed: "Command failed",
-    alert_triggered: "Alert triggered",
-  };
-  const viewLabels = {
-    dashboard: "Dashboard",
-    monitoring: "Network monitoring",
-    console: "Command console",
-    alerts: "Alerts",
-    pipelines: "Pipelines",
-    thirdparty: "External tools",
-    reports: "Reports",
-    history: "Observation history",
-    logs: "Activity log",
-    help: "Help",
-  };
   $("#view").innerHTML = `
     <div class="page-head">
-      <div><h1>${esc(t("settings.title"))}</h1><p>${esc(t("settings.subtitle"))}</p></div>
+      <div><h1>${t("view.settings")}</h1><p>Configure appearance, accent colours, language, startup behaviour, refresh, network monitoring, command timeout, retention, tables and exports. Preferences are stored server-side in the dashboard state directory with owner-only permissions.</p></div>
       <div class="page-actions">
-        <span class="badge muted" id="settings-dirty-state">${esc(t("settings.saved"))}</span>
-        <button class="btn" id="settings-reset" type="button">${icon("refresh")} <span>${esc(t("settings.reset"))}</span></button>
-        <button class="btn" id="settings-save" type="button">${icon("save")} <span>${esc(t("settings.save"))}</span></button>
+        <span class="badge muted" id="settings-dirty-state">All changes saved</span>
+        <button class="btn" id="settings-reset" type="button">${icon("refresh")} <span>Reset defaults</span></button>
+        <button class="btn" id="settings-save" type="button">${icon("save")} <span>${t("common.save")}</span></button>
       </div>
     </div>
+    ${tabsHtml([
+      ["appearance", "Appearance", "settings"],
+      ["behavior", "Behavior & monitoring", "activity"],
+      ["crypto", "Cryptography", "lock"],
+      ["security", "Security & storage", "shield"],
+      ["integrations", "Integrations", "globe"],
+    ], settingsTab, "data-settings-tab", "Settings sections")}
     <div class="settings-grid">
-      <section class="card">
-        <div class="card-head"><h2>${icon("settings")} ${esc(t("settings.appearance"))}</h2></div>
+      <section class="card" data-settings-group="appearance">
+        <div class="card-head"><h2>${icon("settings")} ${t("settings.appearance")}</h2></div>
         <div class="card-body">
           <div class="setting-row">
-            <div><strong>${esc(t("settings.theme"))}</strong><span>${esc(t("settings.theme_hint"))}</span></div>
-            <div class="segmented-control" role="radiogroup" aria-label="${esc(t("settings.theme"))}">
-              <label class="seg-option"><input type="radio" name="setting-theme" value="dark" ${preferences.theme !== "light" ? "checked" : ""}><span>${esc(t("settings.dark"))}</span></label>
-              <label class="seg-option"><input type="radio" name="setting-theme" value="light" ${preferences.theme === "light" ? "checked" : ""}><span>${esc(t("settings.light"))}</span></label>
+            <div><strong>${t("settings.theme")}</strong><span>${t("settings.themeHint")}</span></div>
+            <div class="segmented-control" role="radiogroup" aria-label="${t("settings.theme")}">
+              <label class="seg-option"><input type="radio" name="setting-theme" value="dark" ${preferences.theme !== "light" ? "checked" : ""}><span>${currentLanguage === "ru" ? "Тёмная" : "Dark"}</span></label>
+              <label class="seg-option"><input type="radio" name="setting-theme" value="light" ${preferences.theme === "light" ? "checked" : ""}><span>${currentLanguage === "ru" ? "Светлая" : "Light"}</span></label>
             </div>
           </div>
           <div class="setting-row">
-            <div><strong>${esc(t("settings.accent"))}</strong><span>${esc(t("settings.accent_hint"))}</span></div>
-            <div class="accent-picker" role="radiogroup" aria-label="${esc(t("settings.accent"))}">
-              ${SETTINGS_ACCENT_OPTIONS.map(([value, label]) => `<label class="accent-option" title="${label}"><input type="radio" name="setting-accent" value="${value}" aria-label="${label}" ${accentValue === value ? "checked" : ""}><span class="accent-swatch accent-${value}"></span></label>`).join("")}
-              <label class="accent-option accent-custom-option" title="${esc(t("settings.custom_accent"))}"><input type="radio" name="setting-accent" value="custom" aria-label="${esc(t("settings.custom_accent"))}" ${customAccent === accentValue ? "checked" : ""}><span class="accent-swatch accent-custom" style="background:${customAccent}"></span></label>
-              <input class="accent-color-input" id="setting-accent-custom" type="color" value="${customAccent}" aria-label="${esc(t("settings.custom_accent"))}" title="${esc(t("settings.custom_accent"))}">
+            <div><strong>${t("settings.accent")}</strong><span>${t("settings.accentHint")}</span></div>
+            <div class="accent-picker" role="radiogroup" aria-label="${t("settings.accent")}">
+              ${SETTINGS_ACCENT_OPTIONS.map(([value, label]) => `<label class="accent-option" title="${label}"><input type="radio" name="setting-accent" value="${value}" aria-label="${label}" ${(!/^#[0-9a-f]{6}$/i.test(preferences.accent || "") && (preferences.accent || "default") === value) ? "checked" : ""}><span class="accent-swatch accent-${value}"></span></label>`).join("")}
+              <label class="accent-option accent-custom-option" title="${t("settings.customAccent")}"><input type="radio" name="setting-accent" value="custom" aria-label="${t("settings.customAccent")}" ${/^#[0-9a-f]{6}$/i.test(preferences.accent || "") ? "checked" : ""}><span class="accent-swatch accent-custom"></span></label>
+              <input class="accent-color-input" id="setting-accent-custom" type="color" value="${/^#[0-9a-f]{6}$/i.test(preferences.accent || "") ? esc(preferences.accent) : "#3b82f6"}" aria-label="${t("settings.customAccent")}" title="${t("settings.customAccent")}">
             </div>
           </div>
           <div class="setting-row">
-            <div><strong>${esc(t("settings.language"))}</strong><span>${esc(t("settings.language_hint"))}</span></div>
-            <select id="setting-language" aria-label="${esc(t("settings.language"))}">
-              <option value="en" ${(preferences.language || "en") === "en" ? "selected" : ""}>English</option>
-              <option value="ru" ${preferences.language === "ru" ? "selected" : ""}>Русский</option>
-            </select>
+            <div><strong>${t("settings.language")}</strong><span>${t("settings.languageHint")}</span></div>
+            <select id="setting-language">${SETTINGS_LANGUAGE_OPTIONS.map(([value, label]) => `<option value="${value}" ${(preferences.language || "en") === value ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>
           </div>
           <div class="setting-row">
-            <div><strong>${esc(t("settings.compact"))}</strong><span>${esc(t("settings.compact_hint"))}</span></div>
+            <div><strong>Compact density</strong><span>Reduce spacing, padding and table row height</span></div>
             <label class="switch" for="setting-compact"><input id="setting-compact" type="checkbox" ${preferences.compact ? "checked" : ""}><span class="switch-track"></span></label>
           </div>
           <div class="setting-row">
-            <div><strong>${esc(t("settings.charts"))}</strong><span>${esc(t("settings.charts_hint"))}</span></div>
+            <div><strong>Show charts</strong><span>Display latency, duration and status charts in supported views</span></div>
             <label class="switch" for="setting-show-charts"><input id="setting-show-charts" type="checkbox" ${preferences.show_charts !== false ? "checked" : ""}><span class="switch-track"></span></label>
           </div>
           <div class="setting-row">
-            <div><strong>${esc(t("settings.motion"))}</strong><span>${esc(t("settings.motion_hint"))}</span></div>
+            <div><strong>Reduce motion</strong><span>Disable view animations and transitions for calmer interaction</span></div>
             <label class="switch" for="setting-reduce-motion"><input id="setting-reduce-motion" type="checkbox" ${preferences.reduce_motion ? "checked" : ""}><span class="switch-track"></span></label>
+          </div>
+          <div class="setting-row">
+            <div><strong>Interface scale</strong><span>Scale the whole dashboard between 90% and 120%</span></div>
+            <select id="setting-ui-scale">${SETTINGS_SCALE_OPTIONS.map(([value, label]) => `<option value="${value}" ${Number(preferences.ui_scale || 100) === value ? "selected" : ""}>${label}</option>`).join("")}</select>
+          </div>
+          <div class="setting-row">
+            <div><strong>Corner style</strong><span>Control border-radius of cards, inputs and buttons</span></div>
+            <select id="setting-corner-style">${SETTINGS_CORNER_OPTIONS.map(([value, label]) => `<option value="${value}" ${(preferences.corner_style || "default") === value ? "selected" : ""}>${label}</option>`).join("")}</select>
+          </div>
+          <div class="setting-row">
+            <div><strong>Collapsed sidebar</strong><span>Start with a compact icon-only sidebar; toggle anytime from the header button</span></div>
+            <label class="switch" for="setting-sidebar-collapsed"><input id="setting-sidebar-collapsed" type="checkbox" ${preferences.sidebar_collapsed ? "checked" : ""}><span class="switch-track"></span></label>
+          </div>
+          <div class="setting-row">
+            <div><strong>${t("settings.animations")}</strong><span>${t("settings.animationsHint")}</span></div>
+            <label class="switch" for="setting-ui-animations"><input id="setting-ui-animations" type="checkbox" ${preferences.ui_animations !== false ? "checked" : ""}><span class="switch-track"></span></label>
+          </div>
+          <div class="setting-row">
+            <div><strong>${t("settings.headerTabs")}</strong><span>${t("settings.headerTabsHint")}</span></div>
+            <label class="switch" for="setting-show-header-tabs"><input id="setting-show-header-tabs" type="checkbox" ${preferences.show_header_tabs !== false ? "checked" : ""}><span class="switch-track"></span></label>
           </div>
         </div>
       </section>
-      <section class="card">
-        <div class="card-head"><h2>${icon("dashboard")} ${esc(t("settings.behaviour"))}</h2></div>
+      <section class="card" data-settings-group="behavior">
+        <div class="card-head"><h2>${icon("dashboard")} Startup & refresh</h2></div>
         <div class="card-body">
           <div class="setting-row">
-            <div><strong>${esc(t("settings.default_view"))}</strong><span>${esc(t("settings.default_view_hint"))}</span></div>
-            <select id="setting-default-view">${SETTINGS_VIEW_OPTIONS.map(([value, label]) => `<option value="${value}" ${preferences.default_view === value ? "selected" : ""}>${esc(value === "default_view" ? label : (viewLabels[value] || label))}</option>`).join("")}</select>
+            <div><strong>Default view</strong><span>Opened when the dashboard loads without a hash</span></div>
+            <select id="setting-default-view">${SETTINGS_VIEW_OPTIONS.map(([value, label]) => `<option value="${value}" ${preferences.default_view === value ? "selected" : ""}>${esc(localizeTitle(label))}</option>`).join("")}</select>
           </div>
           <div class="setting-row">
-            <div><strong>${esc(t("settings.auto_refresh"))}</strong><span>${esc(t("settings.auto_refresh_hint"))}</span></div>
-            <select id="setting-auto-refresh">${refreshOptions.map((value) => `<option value="${value}" ${Number(preferences.auto_refresh_seconds || 0) === value ? "selected" : ""}>${value === 0 ? esc(t("common.disabled")) : `${value} s`}</option>`).join("")}</select>
+            <div><strong>Dashboard auto-refresh</strong><span>Reload overview, history, logs and reports in the background when the page is visible and idle</span></div>
+            <select id="setting-auto-refresh">${refreshOptions.map((value) => `<option value="${value}" ${Number(preferences.auto_refresh_seconds || 0) === value ? "selected" : ""}>${value === 0 ? "Disabled" : `${value} s`}</option>`).join("")}</select>
           </div>
           <div class="setting-row">
-            <div><strong>${esc(t("settings.table_rows"))}</strong><span>${esc(t("settings.table_rows_hint"))}</span></div>
-            <select id="setting-table-rows">${[50, 100, 250, 500].map((value) => `<option value="${value}" ${Number(preferences.table_rows || 250) === value ? "selected" : ""}>${value}</option>`).join("")}</select>
+            <div><strong>Result table rows</strong><span>Maximum rows rendered in structured result tables</span></div>
+            <select id="setting-table-rows">${[50, 100, 250, 500].map((value) => `<option value="${value}" ${Number(preferences.table_rows || 250) === value ? "selected" : ""}>${value} rows</option>`).join("")}</select>
           </div>
           <div class="setting-row">
-            <div><strong>${esc(t("settings.history_hours"))}</strong><span>${esc(t("settings.history_hours_hint"))}</span></div>
-            <select id="setting-history-hours">${defaultHistoryOptions.map((value) => `<option value="${value}" ${Number(preferences.history_default_hours || 24) === value ? "selected" : ""}>${value} h</option>`).join("")}</select>
+            <div><strong>History default window</strong><span>Initial time window loaded by the Observation history view</span></div>
+            <select id="setting-history-hours">${defaultHistoryOptions.map((value) => `<option value="${value}" ${Number(preferences.history_default_hours || 24) === value ? "selected" : ""}>${value === 1 ? "1 hour" : `${value} hours`}</option>`).join("")}</select>
           </div>
           <div class="setting-row">
-            <div><strong>${esc(t("settings.logs_limit"))}</strong><span>${esc(t("settings.logs_limit_hint"))}</span></div>
-            <select id="setting-logs-limit">${logLimitOptions.map((value) => `<option value="${value}" ${Number(preferences.logs_default_limit || 200) === value ? "selected" : ""}>${value}</option>`).join("")}</select>
+            <div><strong>Activity log limit</strong><span>Default number of events requested by the Activity log view</span></div>
+            <select id="setting-logs-limit">${logLimitOptions.map((value) => `<option value="${value}" ${Number(preferences.logs_default_limit || 200) === value ? "selected" : ""}>${value} events</option>`).join("")}</select>
           </div>
           <div class="setting-row">
-            <div><strong>${esc(t("settings.chart_points"))}</strong><span>${esc(t("settings.chart_points_hint"))}</span></div>
-            <select id="setting-chart-points">${chartPointOptions.map((value) => `<option value="${value}" ${Number(preferences.chart_points || 120) === value ? "selected" : ""}>${value}</option>`).join("")}</select>
+            <div><strong>Chart points</strong><span>Maximum points retained per history and monitoring series</span></div>
+            <select id="setting-chart-points">${chartPointOptions.map((value) => `<option value="${value}" ${Number(preferences.chart_points || 120) === value ? "selected" : ""}>${value} points</option>`).join("")}</select>
           </div>
           <div class="setting-row">
-            <div><strong>${esc(t("settings.confirm_destructive"))}</strong><span>${esc(t("settings.confirm_hint"))}</span></div>
+            <div><strong>Confirm destructive actions</strong><span>Ask before deleting charts, pipelines, reports or other stored objects</span></div>
             <label class="switch" for="setting-confirm-destructive"><input id="setting-confirm-destructive" type="checkbox" ${preferences.confirm_destructive !== false ? "checked" : ""}><span class="switch-track"></span></label>
           </div>
         </div>
       </section>
-      <section class="card">
-        <div class="card-head"><h2>${icon("globe")} ${esc(t("settings.monitoring"))}</h2></div>
+      <section class="card" data-settings-group="behavior">
+        <div class="card-head"><h2>${icon("globe")} Network monitoring</h2></div>
         <div class="card-body">
           <div class="setting-row">
-            <div><strong>${esc(t("settings.monitoring_hours"))}</strong><span>${esc(t("settings.monitoring_hours_hint"))}</span></div>
-            <select id="setting-monitoring-hours">${historyOptions.map((value) => `<option value="${value}" ${Number(preferences.monitoring_history_hours || 24) === value ? "selected" : ""}>${value} h</option>`).join("")}</select>
+            <div><strong>Chart history window</strong><span>Time span shown in monitoring charts and observation charts (1–168 hours)</span></div>
+            <select id="setting-monitoring-hours">${historyOptions.map((value) => `<option value="${value}" ${Number(preferences.monitoring_history_hours || 24) === value ? "selected" : ""}>${value === 1 ? "1 hour" : `${value} hours`}</option>`).join("")}</select>
           </div>
           <div class="setting-row">
-            <div><strong>${esc(t("settings.monitoring_refresh"))}</strong><span>${esc(t("settings.monitoring_refresh_hint"))}</span></div>
-            <select id="setting-monitoring-refresh">${monitoringRefreshOptions.map((value) => `<option value="${value}" ${Number(preferences.monitoring_refresh_seconds ?? 5) === value ? "selected" : ""}>${value === 0 ? esc(t("common.disabled")) : `${value} s`}</option>`).join("")}</select>
+            <div><strong>Live chart refresh</strong><span>Poll monitoring charts and redraw them while Network monitoring is open</span></div>
+            <select id="setting-monitoring-refresh">${monitoringRefreshOptions.map((value) => `<option value="${value}" ${Number(preferences.monitoring_refresh_seconds ?? 5) === value ? "selected" : ""}>${value === 0 ? "Disabled" : `${value} s`}</option>`).join("")}</select>
           </div>
         </div>
       </section>
-      <section class="card">
-        <div class="card-head"><h2>${icon("terminal")} ${esc(t("settings.execution"))}</h2></div>
+      <section class="card" data-settings-group="behavior">
+        <div class="card-head"><h2>${icon("terminal")} Execution & export</h2></div>
         <div class="card-body">
           <div class="setting-row">
-            <div><strong>${esc(t("settings.timeout"))}</strong><span>${esc(t("settings.timeout_hint"))}</span></div>
+            <div><strong>Default command timeout</strong><span>Applied to command runs, reports and monitoring samples (1–600 seconds)</span></div>
             <div class="setting-control">
               <input id="setting-run-timeout" type="number" min="1" max="600" step="1" value="${esc(preferences.run_timeout ?? 120)}" aria-describedby="setting-timeout-error">
               <span class="field-error" id="setting-timeout-error" aria-live="polite"></span>
             </div>
           </div>
           <div class="setting-row">
-            <div><strong>${esc(t("settings.export_format"))}</strong><span>${esc(t("settings.export_hint"))}</span></div>
+            <div><strong>Default export format</strong><span>Preselected in result Export controls</span></div>
             <select id="setting-export-format">${formats.map((value) => `<option value="${esc(value)}" ${preferences.default_export_format === value ? "selected" : ""}>${esc(exportFormatLabel(value))}</option>`).join("")}</select>
           </div>
           <div class="setting-row">
-            <div><strong>${esc(t("settings.report_format"))}</strong><span>${esc(t("settings.report_hint"))}</span></div>
+            <div><strong>Default report format</strong><span>Preselected in the report generator when supported</span></div>
             <select id="setting-report-format">${reportFormats.map((value) => `<option value="${esc(value)}" ${currentReportFormat === value ? "selected" : ""}>${esc(reportFormatLabels[value] || value)}</option>`).join("")}</select>
           </div>
         </div>
       </section>
-      <section class="card settings-wide">
-        <div class="card-head"><h2>${icon("clock")} ${esc(t("settings.retention"))}</h2></div>
+      <section class="card settings-wide" data-settings-group="crypto">
+        <div class="card-head"><h2>${icon("lock")} ${t("settings.crypto")}</h2><span class="faint">${t("settings.cryptoHint")}</span></div>
         <div class="card-body">
-          <div class="settings-grid settings-grid-inner">
-            <div class="setting-row">
-              <div><strong>${esc(t("settings.retention_runs"))}</strong><span>${esc(t("settings.retention_runs_hint"))}</span></div>
-              <input id="setting-retention-runs" type="number" min="1" max="1000" step="1" value="${esc(preferences.retention_runs ?? 100)}">
+          <div class="setting-row">
+            <div><strong>${t("settings.cryptoMode")}</strong><span>${t("settings.cryptoModeHint")}</span></div>
+            <label class="switch" for="setting-crypto-mode"><input id="setting-crypto-mode" type="checkbox" ${preferences.crypto_mode ? "checked" : ""}><span class="switch-track"></span></label>
+          </div>
+          <div class="setting-row">
+            <div><strong>${t("settings.symmetricCipher")}</strong><span>${t("settings.symmetricCipherHint")}</span></div>
+            <select id="setting-crypto-cipher">${["aes-256-gcm", "chacha20-poly1305"].map((value) => `<option value="${value}" ${(preferences.crypto_symmetric_cipher || "aes-256-gcm") === value ? "selected" : ""}>${value}</option>`).join("")}</select>
+          </div>
+          <div class="setting-row">
+            <div><strong>${t("settings.keyAlgorithm")}</strong><span>${t("settings.keyAlgorithmHint")}</span></div>
+            <div class="retention-controls">
+              <select id="setting-crypto-key-algorithm">${["rsa", "ec", "ed25519", "ed448"].map((value) => `<option value="${value}" ${(preferences.crypto_key_algorithm || "rsa") === value ? "selected" : ""}>${value}</option>`).join("")}</select>
+              <select id="setting-crypto-rsa-bits">${[2048, 3072, 4096, 8192].map((value) => `<option value="${value}" ${Number(preferences.crypto_rsa_bits || 2048) === value ? "selected" : ""}>RSA ${value}</option>`).join("")}</select>
+              <select id="setting-crypto-ec-curve">${["secp256r1", "secp384r1", "secp521r1"].map((value) => `<option value="${value}" ${(preferences.crypto_ec_curve || "secp256r1") === value ? "selected" : ""}>${value}</option>`).join("")}</select>
             </div>
-            <div class="setting-row">
-              <div><strong>${esc(t("settings.retention_artifact_days"))}</strong><span>${esc(t("settings.retention_artifact_hint"))}</span></div>
-              <input id="setting-retention-artifacts" type="number" min="1" max="365" step="1" value="${esc(preferences.retention_artifact_days ?? 30)}">
+          </div>
+          <div class="setting-row">
+            <div><strong>${t("settings.hashAlgorithm")}</strong><span>${t("settings.hashAlgorithmHint")}</span></div>
+            <select id="setting-crypto-hash">${["sha256", "sha384", "sha512"].map((value) => `<option value="${value}" ${(preferences.crypto_hash_algorithm || "sha256") === value ? "selected" : ""}>${value}</option>`).join("")}</select>
+          </div>
+          <div class="setting-row">
+            <div><strong>${t("settings.sshAlgorithm")}</strong><span>${t("settings.sshAlgorithmHint")}</span></div>
+            <select id="setting-crypto-ssh-algorithm">${["ed25519", "rsa"].map((value) => `<option value="${value}" ${(preferences.crypto_ssh_algorithm || "ed25519") === value ? "selected" : ""}>${value}</option>`).join("")}</select>
+          </div>
+          <div class="setting-row">
+            <div><strong>${t("settings.certDays")}</strong><span>${t("settings.certDaysHint")}</span></div>
+            <div class="setting-control">
+              <input id="setting-crypto-cert-days" type="number" min="1" max="3650" step="1" value="${esc(preferences.crypto_cert_days ?? 365)}" aria-describedby="setting-crypto-error">
+              <span class="field-error" id="setting-crypto-error" aria-live="polite"></span>
             </div>
-            <div class="setting-row">
-              <div><strong>${esc(t("settings.retention_report_days"))}</strong><span>${esc(t("settings.retention_report_hint"))}</span></div>
-              <input id="setting-retention-reports" type="number" min="1" max="365" step="1" value="${esc(preferences.retention_report_days ?? 30)}">
+          </div>
+          <div class="setting-row">
+            <div><strong>${t("settings.tlsMinVersion")}</strong><span>${t("settings.tlsMinVersionHint")}</span></div>
+            <div class="retention-controls">
+              <select id="setting-crypto-tls-version">${["1.2", "1.3"].map((value) => `<option value="${value}" ${(preferences.crypto_tls_min_version || "1.2") === value ? "selected" : ""}>TLS ${value}</option>`).join("")}</select>
+              <label><span>${t("settings.minKeyBits")}</span><input id="setting-crypto-min-key-bits" type="number" min="1024" max="16384" step="256" value="${esc(preferences.crypto_min_key_bits ?? 2048)}"></label>
             </div>
-            <div class="setting-row">
-              <div><strong>${esc(t("settings.cleanup_now"))}</strong><span>${esc(t("settings.retention"))}</span></div>
-              <button class="btn" id="run-retention" type="button">${icon("trash")} <span>${esc(t("settings.cleanup_now"))}</span></button>
+          </div>
+          <div class="setting-row">
+            <div><strong>${t("settings.requirePfs")}</strong><span>${t("settings.requirePfsHint")}</span></div>
+            <label class="switch" for="setting-crypto-require-pfs"><input id="setting-crypto-require-pfs" type="checkbox" ${preferences.crypto_require_pfs !== false ? "checked" : ""}><span class="switch-track"></span></label>
+          </div>
+          <div class="setting-row">
+            <div><strong>${t("settings.allowedHashes")}</strong><span>${t("settings.allowedHashesHint")}</span></div>
+            <div class="retention-controls">
+              ${["sha256", "sha384", "sha512"].map((value) => `<label class="check-pill"><input type="checkbox" name="setting-crypto-allowed-hashes" value="${value}" ${(Array.isArray(preferences.crypto_allowed_hashes) ? preferences.crypto_allowed_hashes : ["sha256", "sha384", "sha512"]).includes(value) ? "checked" : ""}><span>${value}</span></label>`).join("")}
             </div>
           </div>
         </div>
       </section>
-      <section class="card settings-wide">
-        <div class="card-head"><h2>${icon("bell")} ${esc(t("settings.telegram"))}</h2></div>
+      <section class="card settings-wide" data-settings-group="crypto">
+        <div class="card-head"><h2>${icon("key")} ${t("settings.workbench")}</h2><span class="faint">${t("settings.workbenchHint")}</span></div>
         <div class="card-body">
+          <div class="auth-note" style="margin-bottom:12px">${icon("shield")}<span>${t("settings.workbenchNote")}</span></div>
           <div class="setting-row">
-            <div><strong>${esc(t("settings.telegram_enabled"))}</strong><span>${esc(t("settings.telegram_enabled_hint"))}</span></div>
-            <label class="switch" for="setting-telegram-enabled"><input id="setting-telegram-enabled" type="checkbox" ${preferences.telegram_enabled ? "checked" : ""}><span class="switch-track"></span></label>
+            <div><strong>${t("settings.symmetricTools")}</strong><span>${t("settings.symmetricToolsHint")}</span></div>
+            <div class="crypto-workbench">
+              <textarea id="crypto-sym-input" rows="2" placeholder="${t("settings.cryptoTextPlaceholder")}"></textarea>
+              <input id="crypto-sym-passphrase" type="password" autocomplete="off" placeholder="${t("settings.passphrasePlaceholder")}">
+              <select id="crypto-sym-algorithm">
+                <option value="">${t("settings.cipherFromSettings")}</option>
+                <option value="aes-256-gcm">aes-256-gcm</option>
+                <option value="chacha20-poly1305">chacha20-poly1305</option>
+              </select>
+              <div class="widget-library-actions">
+                <button class="btn btn-sm btn-primary" id="crypto-encrypt-btn" type="button">${icon("lock")} <span>${t("settings.encrypt")}</span></button>
+                <button class="btn btn-sm" id="crypto-decrypt-btn" type="button">${icon("key")} <span>${t("settings.decrypt")}</span></button>
+                <button class="btn btn-sm" id="crypto-copy-output" type="button">${icon("copy")} <span>${t("common.copy")}</span></button>
+              </div>
+              <textarea id="crypto-sym-output" rows="3" readonly placeholder="${t("settings.cryptoOutputPlaceholder")}"></textarea>
+            </div>
           </div>
           <div class="setting-row">
-            <div><strong>${esc(t("settings.telegram_token"))}</strong><span>${esc(t("settings.telegram_token_hint"))}</span></div>
-            <div class="secret-wrap settings-secret"><input id="setting-telegram-token" type="password" autocomplete="off" value="${esc(preferences.telegram_bot_token || "")}"><button class="icon-btn" type="button" data-toggle-secret data-target="setting-telegram-token" aria-label="Show value">${icon("eye")}</button></div>
-          </div>
-          <div class="setting-row">
-            <div><strong>${esc(t("settings.telegram_chat"))}</strong><span>${esc(t("settings.telegram_chat_hint"))}</span></div>
-            <input id="setting-telegram-chat" type="text" value="${esc(preferences.telegram_chat_id || "")}" placeholder="123456789 or @channel">
-          </div>
-          <div class="setting-row">
-            <div><strong>${esc(t("settings.telegram_events"))}</strong><span>${esc(t("settings.telegram_events_hint"))}</span></div>
-            <div class="telegram-events">${Object.entries(telegramEventLabels).map(([value, label]) => `<label class="checkbox"><input type="checkbox" data-telegram-event value="${value}" ${telegramEvents.includes(value) ? "checked" : ""}> ${esc(label)}</label>`).join("")}</div>
+            <div><strong>${t("settings.keyAndCertTools")}</strong><span>${t("settings.keyAndCertToolsHint")}</span></div>
+            <div class="crypto-workbench">
+              <div class="widget-library-actions">
+                <button class="btn btn-sm" id="crypto-keypair-btn" type="button">${icon("key")} <span>${t("settings.generateKeypair")}</span></button>
+                <input id="crypto-cert-cn" type="text" placeholder="example.com" aria-label="Certificate common name">
+                <input id="crypto-cert-san" type="text" placeholder="san1.example.com, san2.example.com" aria-label="Certificate SAN list">
+                <button class="btn btn-sm" id="crypto-cert-btn" type="button">${icon("file")} <span>${t("settings.createCertificate")}</span></button>
+              </div>
+              <textarea id="crypto-key-output" rows="4" readonly placeholder="${t("settings.cryptoOutputPlaceholder")}"></textarea>
+            </div>
           </div>
         </div>
       </section>
-      <section class="card settings-wide">
-        <div class="card-head"><h2>${icon("upload")} ${esc(t("settings.backup"))}</h2></div>
-        <div class="card-body">
-          <p class="faint">${esc(t("settings.backup_hint"))}</p>
-          <div class="backup-actions">
-            <button class="btn" id="backup-export" type="button">${icon("download")} <span>${esc(t("settings.backup_export"))}</span></button>
-            <input id="backup-import-file" type="file" accept=".json,application/json">
-            <select id="backup-import-mode" aria-label="${esc(t("settings.backup_mode"))}">
-              <option value="merge">${esc(t("settings.merge"))}</option>
-              <option value="replace">${esc(t("settings.replace"))}</option>
-            </select>
-            <button class="btn" id="backup-import-btn" type="button">${icon("upload")} <span>${esc(t("settings.backup_import"))}</span></button>
-          </div>
-        </div>
-      </section>
-      <section class="card settings-wide">
-        <div class="card-head"><h2>${icon("key")} ${esc(t("settings.tokens"))}</h2></div>
-        <div class="card-body">
-          <p class="faint">${esc(t("settings.tokens_hint"))}</p>
-          <div class="token-create-row">
-            <input id="token-name" type="text" placeholder="${esc(t("settings.token_name"))}" aria-label="${esc(t("settings.token_name"))}">
-            <select id="token-role" aria-label="${esc(t("settings.token_role"))}"><option value="viewer">viewer</option><option value="operator">operator</option><option value="admin">admin</option></select>
-            <input id="token-expiry" type="number" min="1" max="3650" step="1" placeholder="${esc(t("settings.token_expiry"))}" aria-label="${esc(t("settings.token_expiry"))}">
-            <button class="btn btn-primary" id="token-create" type="button">${icon("plus")} <span>${esc(t("settings.token_create"))}</span></button>
-          </div>
-          <div id="tokens-list">${tokensRowsHtml()}</div>
-        </div>
-      </section>
-      <section class="card settings-wide">
+      <section class="card settings-wide" data-settings-group="security">
         <div class="card-head"><h2>${icon("shield")} Security & storage</h2></div>
         <div class="card-body">
           <div class="auth-note" style="margin-bottom:12px">${icon("shield")}<span>${auth.required ? `Signed in as <strong>${esc(auth.username || "admin")}</strong>. Session cookies are HttpOnly and SameSite=Strict${auth.totp_enabled ? ", TOTP is enabled" : ""}. Requests are protected with CSRF tokens, Origin checks and strict security headers.` : "Local loopback mode: authentication is disabled. Run <code>nadzoring web auth setup</code> before exposing the dashboard."}</span></div>
+          <div class="setting-row">
+            <div><strong>${t("settings.retention")}</strong><span>${t("settings.retentionHint")}</span></div>
+            <div class="retention-controls">
+              <label><span>${t("settings.retentionDays")}</span><input id="setting-retention-days" type="number" min="0" max="3650" step="1" value="${esc(preferences.retention_days ?? 0)}"></label>
+              <label><span>${t("settings.maxRuns")}</span><input id="setting-max-pipeline-runs" type="number" min="1" max="1000" step="1" value="${esc(preferences.max_pipeline_runs ?? 100)}"></label>
+              <label><span>${t("settings.maxArtifacts")}</span><input id="setting-max-artifact-mb" type="number" min="1" max="10240" step="1" value="${esc(preferences.max_artifact_mb ?? 100)}"></label>
+              <button class="btn btn-sm" id="settings-prune-now" type="button">${icon("trash")} <span>${t("settings.pruneNow")}</span></button>
+              <span class="field-error" id="setting-retention-error" aria-live="polite"></span>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div><strong>${t("settings.encryptPipelines")}</strong><span>${t("settings.encryptPipelinesHint")}</span></div>
+            <label class="switch" for="setting-encrypt-pipelines"><input id="setting-encrypt-pipelines" type="checkbox" ${preferences.encrypt_pipelines ? "checked" : ""}><span class="switch-track"></span></label>
+          </div>
+          <div class="setting-row">
+            <div><strong>${t("settings.encryptResults")}</strong><span>${t("settings.encryptResultsHint")}</span></div>
+            <label class="switch" for="setting-encrypt-results"><input id="setting-encrypt-results" type="checkbox" ${preferences.encrypt_results ? "checked" : ""}><span class="switch-track"></span></label>
+          </div>
+          <div class="auth-note" style="margin-bottom:12px">${icon("key")}<span>${t("settings.encryptionKeyNote")}</span></div>
+          <div class="setting-row"><div><strong>OWASP Top 10 self-audit</strong><span>Inspect source controls and runtime hardening against OWASP Top 10:2025 + GenAI/Agentic 2026</span></div><a class="btn btn-sm" href="#owasp">Open audit</a></div>
           <div class="setting-row"><div><strong>Activity audit log</strong><span>Review command, monitoring, report, pipeline and login events</span></div><a class="btn btn-sm" href="#logs">Open log</a></div>
           <div class="setting-row"><div><strong>Deployment & security guide</strong><span>Reverse proxy, TLS, systemd and hardening notes</span></div><a class="btn btn-sm" href="#help">Open help</a></div>
           <div class="setting-row"><div><strong>Version</strong><span>Dashboard API and static bundle</span></div><span class="mono faint">v${esc(state.health?.version || "—")}</span></div>
         </div>
       </section>
-      <section class="card settings-wide">
+      <section class="card settings-wide" data-settings-group="integrations">
         <div class="card-head"><h2>${icon("activity")} Integrations & deployment</h2><span class="faint">Prometheus, Grafana, Docker, Nginx, Kubernetes</span></div>
         <div class="card-body">
           <div class="setting-row"><div><strong>Prometheus metrics endpoint</strong><span>Scrape command, history, run and monitoring widget metrics from this dashboard.</span></div><span class="badge ${integrations.metrics_enabled ? "ok" : "muted"}">${integrations.metrics_enabled ? "Enabled" : "Disabled"}</span></div>
@@ -1841,12 +2300,115 @@ function renderSettings() {
   $(".settings-grid")?.addEventListener("change", updatePreview);
   $(".settings-grid")?.addEventListener("input", updatePreview);
   $("#setting-accent-custom")?.addEventListener("input", (event) => {
-    const radio = document.querySelector('input[name="setting-accent"][value="custom"]');
-    if (radio) radio.checked = true;
-    const swatch = $(".accent-custom");
-    if (swatch) swatch.style.background = event.target.value;
+    const custom = document.querySelector('input[name="setting-accent"][value="custom"]');
+    if (custom) custom.checked = true;
+    const swatch = $(".accent-custom-option .accent-swatch");
+    if (swatch) swatch.style.setProperty("--custom", event.target.value);
+    updatePreview();
+  });
+  $("#settings-prune-now")?.addEventListener("click", async () => {
+    try {
+      const data = await api("/api/retention/prune", { method: "POST", body: "{}" });
+      const removed = data.removed || {};
+      toast(`${t("settings.pruned")}: ${Object.entries(removed).map(([key, value]) => `${key} ${value}`).join(", ")}`, "ok");
+    } catch (error) {
+      toast(error.message, "err");
+    }
   });
   $("#copy-metrics-url")?.addEventListener("click", () => copyText(`${location.origin}${integrations.metrics_path || "/metrics"}`));
+  const setCryptoOutput = (value) => {
+    const output = $("#crypto-key-output");
+    if (output) output.value = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  };
+  const currentCryptoDefaults = () => {
+    const { preferences: values, error } = readSettingsForm();
+    if (error) {
+      toast(error, "err");
+      return null;
+    }
+    return values;
+  };
+  $("#crypto-encrypt-btn")?.addEventListener("click", async () => {
+    const text = $("#crypto-sym-input")?.value || "";
+    const passphrase = $("#crypto-sym-passphrase")?.value || "";
+    const algorithm = $("#crypto-sym-algorithm")?.value || "";
+    const body = { text, passphrase, ...(algorithm ? { algorithm } : {}) };
+    try {
+      const data = await api("/api/crypto/encrypt", { method: "POST", body: JSON.stringify(body) });
+      const output = $("#crypto-sym-output");
+      if (output) output.value = data.token;
+      toast("Encrypted", "ok");
+    } catch (error) {
+      toast(error.message, "err");
+    }
+  });
+  $("#crypto-decrypt-btn")?.addEventListener("click", async () => {
+    const token = (($("#crypto-sym-input")?.value || "") || ($("#crypto-sym-output")?.value || "")).trim();
+    const passphrase = $("#crypto-sym-passphrase")?.value || "";
+    try {
+      const data = await api("/api/crypto/decrypt", { method: "POST", body: JSON.stringify({ token, passphrase }) });
+      const output = $("#crypto-sym-output");
+      if (output) output.value = data.plaintext;
+      toast("Decrypted", "ok");
+    } catch (error) {
+      toast(error.message, "err");
+    }
+  });
+  $("#crypto-copy-output")?.addEventListener("click", () => {
+    const output = $("#crypto-sym-output");
+    if (output) copyText(output.value || "");
+  });
+  $("#crypto-keypair-btn")?.addEventListener("click", async () => {
+    const values = currentCryptoDefaults();
+    if (!values) return;
+    try {
+      const data = await api("/api/crypto/keypair", {
+        method: "POST",
+        body: JSON.stringify({
+          algorithm: values.crypto_key_algorithm,
+          key_size: values.crypto_rsa_bits,
+          curve: values.crypto_ec_curve,
+        }),
+      });
+      setCryptoOutput(data);
+      toast("Key pair generated", "ok");
+    } catch (error) {
+      toast(error.message, "err");
+    }
+  });
+  $("#crypto-cert-btn")?.addEventListener("click", async () => {
+    const values = currentCryptoDefaults();
+    if (!values) return;
+    const commonName = ($("#crypto-cert-cn")?.value || "").trim();
+    const san = ($("#crypto-cert-san")?.value || "").split(",").map((item) => item.trim()).filter(Boolean);
+    try {
+      const data = await api("/api/crypto/certificate", {
+        method: "POST",
+        body: JSON.stringify({
+          common_name: commonName,
+          ...(san.length ? { san } : {}),
+          days: values.crypto_cert_days,
+          algorithm: values.crypto_key_algorithm,
+          key_size: values.crypto_rsa_bits,
+          curve: values.crypto_ec_curve,
+          hash_algorithm: values.crypto_hash_algorithm,
+        }),
+      });
+      setCryptoOutput(data);
+      toast("Certificate created", "ok");
+    } catch (error) {
+      toast(error.message, "err");
+    }
+  });
+  const settingsTabs = $(".tabs[aria-label='Settings sections']");
+  settingsTabs?.addEventListener("click", (event) => {
+    const tab = event.target.closest("[data-settings-tab]");
+    if (!tab) return;
+    const key = tab.dataset.settingsTab;
+    persistUiState({ settingsTab: key });
+    applySettingsTab($("#view"), key);
+  });
+  applySettingsTab($("#view"), settingsTab);
   $("#settings-save")?.addEventListener("click", () => saveSettings());
   $("#settings-reset")?.addEventListener("click", async () => {
     const defaults = settingsDefaults();
@@ -1854,365 +2416,5 @@ function renderSettings() {
     applySettingsPreview(defaults);
     await saveSettings("Defaults restored");
   });
-  $("#run-retention")?.addEventListener("click", () => runRetentionNow());
-  $("#backup-export")?.addEventListener("click", () => createBackupExport());
-  $("#backup-import-btn")?.addEventListener("click", () => importBackupFromSettings());
-  $("#token-create")?.addEventListener("click", () => createTokenFromSettings());
-  $("#tokens-list")?.addEventListener("click", (event) => {
-    const button = event.target.closest("[data-revoke-token]");
-    if (button) revokeTokenFromSettings(button.dataset.revokeToken);
-  });
   updateSettingsDirtyUI();
-}
-
-async function loadAlerts() {
-  const data = await api("/api/alerts");
-  state.alerts = data.rules || [];
-  state.alertEvents = data.events || [];
-  return state.alerts;
-}
-
-function alertMetricsForSource(source) {
-  return source === "runs"
-    ? [["ok", "alerts.metric_ok"], ["duration_ms", "alerts.metric_duration"], ["exit_code", "alerts.metric_exit"]]
-    : [["status", "alerts.metric_status"], ["latency_ms", "alerts.metric_latency"]];
-}
-
-function alertOperatorsForMetric(metric) {
-  if (metric === "ok") return ["==", "!="];
-  if (metric === "status") return ["==", "!=", "contains", "not_contains"];
-  return [">", ">=", "<", "<=", "==", "!="];
-}
-
-function alertRuleCard(rule) {
-  const valueLabel = rule.last_value !== null && rule.last_value !== undefined ? ` · ${String(rule.last_value)}` : "";
-  const last = rule.last_triggered_at ? fmtDate(rule.last_triggered_at) : "—";
-  return `<div class="alert-card ${rule.enabled ? "" : "disabled"}">
-    <div class="alert-card-icon ${esc(rule.severity)}">${icon("bell")}</div>
-    <div class="alert-card-main">
-      <div class="alert-card-title"><strong>${esc(rule.name)}</strong>${badge(rule.severity === "critical" ? "err" : rule.severity === "warning" ? "warn" : "info", rule.severity)}${rule.enabled ? "" : badge("muted", t("common.disabled"))}</div>
-      <div class="alert-rule-expression"><span class="mono">${esc(rule.source)}:${esc(rule.metric)}</span> ${esc(rule.operator)} <strong>${esc(String(rule.threshold))}</strong>${rule.target ? ` @ ${esc(rule.target)}` : ""}</div>
-      <div class="faint">Last: ${esc(last)}${esc(valueLabel)} · ${t("alerts.cooldown")}: ${rule.cooldown_minutes}m</div>
-    </div>
-    <div class="alert-card-actions">
-      <button class="icon-btn" type="button" data-alert-toggle="${esc(rule.id)}" title="${rule.enabled ? t("common.disabled") : t("common.enabled")}">${icon(rule.enabled ? "eye" : "eye-off")}</button>
-      <button class="icon-btn" type="button" data-alert-edit="${esc(rule.id)}" title="${t("common.edit")}">${icon("edit")}</button>
-      <button class="icon-btn" type="button" data-alert-delete="${esc(rule.id)}" title="${t("common.delete")}">${icon("trash")}</button>
-    </div>
-  </div>`;
-}
-
-function renderAlerts() {
-  setTitle(t("alerts.title"));
-  const rules = state.alerts || [];
-  const events = state.alertEvents || [];
-  $("#view").innerHTML = `
-    <div class="page-head">
-      <div><h1>${esc(t("alerts.title"))}</h1><p>${esc(t("alerts.subtitle"))}</p></div>
-      <div class="page-actions">
-        <button class="btn" id="alerts-check" type="button">${icon("refresh")} <span>${esc(t("alerts.check_now"))}</span></button>
-        <button class="btn btn-primary" id="alerts-new" type="button">${icon("plus")} <span>${esc(t("alerts.new"))}</span></button>
-      </div>
-    </div>
-    <div class="alerts-layout">
-      <section class="stack">
-        ${rules.length ? rules.map(alertRuleCard).join("") : `<div class="empty card">${icon("bell")}${esc(t("alerts.empty"))}</div>`}
-      </section>
-      <aside class="card">
-        <div class="card-head"><h2>${icon("activity")} ${esc(t("alerts.events"))}</h2></div>
-        <div class="card-body tight">${events.length ? `<div class="alert-event-list">${events.map((event) => {
-          const data = event.data && typeof event.data === "object" ? event.data : {};
-          const severity = String(data.severity || "info");
-          return `<div class="alert-event ${esc(severity)}"><div>${badge(severity === "critical" ? "err" : severity === "warning" ? "warn" : "info", severity)}<strong>${esc(event.message || "Alert")}</strong></div><small class="faint">${esc(fmtDateLong(event.timestamp))}</small></div>`;
-        }).join("")}</div>` : `<div class="empty">${esc(t("alerts.no_events"))}</div>`}</div>
-      </aside>
-    </div>`;
-  $("#alerts-new")?.addEventListener("click", () => openAlertModal());
-  $("#alerts-check")?.addEventListener("click", async (event) => {
-    const button = event.currentTarget;
-    button.disabled = true;
-    try {
-      await api("/api/alerts/check", { method: "POST", body: "{}" });
-      await loadAlerts();
-      toast(t("alerts.checked"), "ok");
-      renderAlerts();
-    } catch (error) {
-      toast(error.message, "err");
-    } finally {
-      button.disabled = false;
-    }
-  });
-  $(".alerts-layout")?.addEventListener("click", async (event) => {
-    const edit = event.target.closest("[data-alert-edit]");
-    if (edit) {
-      const rule = (state.alerts || []).find((item) => item.id === edit.dataset.alertEdit);
-      if (rule) openAlertModal(rule);
-      return;
-    }
-    const toggle = event.target.closest("[data-alert-toggle]");
-    if (toggle) {
-      const rule = (state.alerts || []).find((item) => item.id === toggle.dataset.alertToggle);
-      if (!rule) return;
-      try {
-        await api(`/api/alerts/${encodeURIComponent(rule.id)}`, { method: "PUT", body: JSON.stringify({ enabled: !rule.enabled }) });
-        await loadAlerts();
-        renderAlerts();
-      } catch (error) {
-        toast(error.message, "err");
-      }
-      return;
-    }
-    const remove = event.target.closest("[data-alert-delete]");
-    if (remove) {
-      const rule = (state.alerts || []).find((item) => item.id === remove.dataset.alertDelete);
-      if (!rule || !confirmDestructive(`Delete alert rule “${rule.name}”?`)) return;
-      try {
-        await api(`/api/alerts/${encodeURIComponent(rule.id)}`, { method: "DELETE", body: "{}" });
-        await loadAlerts();
-        toast(t("alerts.deleted"), "ok");
-        renderAlerts();
-      } catch (error) {
-        toast(error.message, "err");
-      }
-    }
-  });
-}
-
-function openAlertModal(rule = null) {
-  const initial = rule || {
-    name: "", enabled: true, source: "history", metric: "status", target: "",
-    operator: "==", threshold: "", severity: "warning", cooldown_minutes: 15,
-  };
-  const body = openModal(rule ? t("alerts.edit_title") : t("alerts.create_title"), `
-    <div class="form-grid">
-      <div class="field"><label class="field-label" for="alert-name"><span class="label-main">${esc(t("common.name"))}</span></label><input id="alert-name" type="text" value="${esc(initial.name)}"></div>
-      <div class="field"><label class="field-label" for="alert-target"><span class="label-main">${esc(t("alerts.target"))}</span><span class="type-tag">${esc(t("common.optional"))}</span></label><input id="alert-target" type="text" value="${esc(initial.target || "")}" placeholder="${esc(t("alerts.target_hint"))}"></div>
-      <div class="field"><label class="field-label" for="alert-source"><span class="label-main">${esc(t("alerts.source"))}</span></label><select id="alert-source"><option value="history">${esc(t("alerts.source_history"))}</option><option value="runs">${esc(t("alerts.source_runs"))}</option></select></div>
-      <div class="field"><label class="field-label" for="alert-metric"><span class="label-main">${esc(t("alerts.metric"))}</span></label><select id="alert-metric"></select></div>
-      <div class="field"><label class="field-label" for="alert-operator"><span class="label-main">${esc(t("alerts.operator"))}</span></label><select id="alert-operator"></select></div>
-      <div class="field"><label class="field-label" for="alert-threshold"><span class="label-main">${esc(t("alerts.threshold"))}</span></label><div id="alert-threshold-wrap"></div></div>
-      <div class="field"><label class="field-label" for="alert-severity"><span class="label-main">${esc(t("alerts.severity"))}</span></label><select id="alert-severity"><option value="info">info</option><option value="warning">warning</option><option value="critical">critical</option></select></div>
-      <div class="field"><label class="field-label" for="alert-cooldown"><span class="label-main">${esc(t("alerts.cooldown"))}</span></label><input id="alert-cooldown" type="number" min="0" max="1440" step="1" value="${esc(initial.cooldown_minutes ?? 15)}"></div>
-      <div class="field"><label class="checkbox"><input id="alert-enabled" type="checkbox" ${initial.enabled ? "checked" : ""}> ${esc(t("alerts.enabled"))}</label></div>
-    </div>
-    <div class="modal-actions"><button class="btn" type="button" data-close>${esc(t("common.cancel"))}</button><button class="btn btn-primary" type="button" id="confirm-alert">${icon("check")} ${esc(rule ? t("common.update") : t("common.create"))}</button></div>`, { wide: true });
-  const sourceSelect = $("#alert-source", body);
-  const metricSelect = $("#alert-metric", body);
-  const operatorSelect = $("#alert-operator", body);
-  const thresholdWrap = $("#alert-threshold-wrap", body);
-  const severitySelect = $("#alert-severity", body);
-  sourceSelect.value = initial.source;
-  severitySelect.value = initial.severity;
-  const syncFields = () => {
-    const source = sourceSelect.value;
-    metricSelect.innerHTML = alertMetricsForSource(source).map(([value, key]) => `<option value="${value}">${esc(t(key))}</option>`).join("");
-    const preferredMetric = initial.metric && alertMetricsForSource(source).some(([value]) => value === initial.metric) ? initial.metric : metricSelect.options[0].value;
-    metricSelect.value = preferredMetric;
-    syncOperators();
-  };
-  const syncOperators = (preserve = false) => {
-    const metric = metricSelect.value;
-    const operators = alertOperatorsForMetric(metric);
-    const previous = preserve ? operatorSelect.value : initial.operator;
-    operatorSelect.innerHTML = operators.map((value) => `<option value="${esc(value)}">${esc(value)}</option>`).join("");
-    operatorSelect.value = operators.includes(previous) ? previous : operators[0];
-    const currentThreshold = thresholdWrap.querySelector("input, select");
-    const previousThreshold = preserve && currentThreshold ? currentThreshold.value : initial.threshold;
-    if (metric === "ok") {
-      thresholdWrap.innerHTML = `<select id="alert-threshold"><option value="true">true</option><option value="false">false</option></select>`;
-      thresholdWrap.querySelector("select").value = previousThreshold === false || previousThreshold === "false" ? "false" : "true";
-    } else {
-      thresholdWrap.innerHTML = `<input id="alert-threshold" type="${metric === "status" ? "text" : "number"}" step="any" value="${esc(previousThreshold ?? "")}">`;
-    }
-  };
-  syncFields();
-  sourceSelect.addEventListener("change", () => { initial.metric = null; initial.operator = null; initial.threshold = ""; syncFields(); });
-  metricSelect.addEventListener("change", () => { initial.threshold = ""; syncOperators(false); });
-  $("#confirm-alert", body).addEventListener("click", async () => {
-    const name = $("#alert-name", body).value.trim();
-    if (!name) return toast(t("common.name") + " is required", "err");
-    const source = sourceSelect.value;
-    const metric = metricSelect.value;
-    const rawThreshold = $("#alert-threshold", body).value;
-    let threshold;
-    if (metric === "ok") threshold = rawThreshold === "true";
-    else if (metric === "status") threshold = rawThreshold.trim();
-    else threshold = Number(rawThreshold);
-    const cooldown = Number($("#alert-cooldown", body).value || 0);
-    const payload = {
-      name,
-      enabled: $("#alert-enabled", body).checked,
-      source,
-      metric,
-      target: $("#alert-target", body).value.trim(),
-      operator: operatorSelect.value,
-      threshold,
-      severity: severitySelect.value,
-      cooldown_minutes: cooldown,
-    };
-    try {
-      if (rule) await api(`/api/alerts/${encodeURIComponent(rule.id)}`, { method: "PUT", body: JSON.stringify(payload) });
-      else await api("/api/alerts", { method: "POST", body: JSON.stringify(payload) });
-      closeModal();
-      await loadAlerts();
-      toast(t("alerts.saved"), "ok");
-      renderAlerts();
-    } catch (error) {
-      toast(error.message, "err");
-    }
-  });
-}
-
-async function loadThirdparty() {
-  const data = await api("/api/thirdparty");
-  state.thirdpartyTools = data.tools || [];
-  state.thirdpartyDefaultTimeout = data.default_timeout ?? 30;
-  state.thirdpartyDirty = false;
-  return state.thirdpartyTools;
-}
-
-function thirdpartySummary(tool) {
-  const args = (tool.args || []).map((item) => `<code>${esc(item)}</code>`).join(" ") || `<span class="faint">none</span>`;
-  const presets = Object.keys(tool.presets || {});
-  return `<div class="tool-card ${tool.enabled ? "" : "disabled"}">
-    <div class="tool-icon">${icon("tool")}</div>
-    <div class="tool-main">
-      <div class="tool-title"><strong>${esc(tool.name)}</strong><span class="mono faint">${esc(tool.binary)}</span>${badge(tool.enabled ? "ok" : "muted", tool.enabled ? t("common.enabled") : t("common.disabled"))}${tool.timeout ? badge("muted", `${tool.timeout}s`) : ""}</div>
-      <p class="tool-description">${esc(tool.description || "—")}</p>
-      <div class="tool-meta"><span>${esc(t("thirdparty.args"))}: ${args}</span>${presets.length ? `<span>${esc(t("thirdparty.presets"))}: ${presets.map(esc).join(", ")}</span>` : ""}</div>
-    </div>
-    <div class="tool-actions">
-      <button class="icon-btn" type="button" data-tool-edit="${esc(tool.name)}" title="${esc(t("common.edit"))}">${icon("edit")}</button>
-      <button class="icon-btn" type="button" data-tool-delete="${esc(tool.name)}" title="${esc(t("common.delete"))}">${icon("trash")}</button>
-    </div>
-  </div>`;
-}
-
-function renderThirdparty() {
-  setTitle(t("thirdparty.title"));
-  const tools = state.thirdpartyTools || [];
-  $("#view").innerHTML = `
-    <div class="page-head">
-      <div><h1>${esc(t("thirdparty.title"))}</h1><p>${esc(t("thirdparty.subtitle"))}</p></div>
-      <div class="page-actions">
-        <button class="btn" id="thirdparty-reload" type="button">${icon("refresh")} <span>${esc(t("thirdparty.reset"))}</span></button>
-        <button class="btn" id="thirdparty-add" type="button">${icon("plus")} <span>${esc(t("thirdparty.add"))}</span></button>
-        <button class="btn btn-primary" id="thirdparty-save" type="button">${icon("save")} <span>${esc(t("thirdparty.save"))}</span></button>
-      </div>
-    </div>
-    <div class="card thirdparty-default-row">
-      <div><strong>${esc(t("thirdparty.default_timeout"))}</strong><span class="faint">${esc(t("thirdparty.hint"))}</span></div>
-      <input id="thirdparty-default-timeout" type="number" min="1" max="3600" step="any" value="${esc(state.thirdpartyDefaultTimeout)}">
-    </div>
-    <div class="tool-list">${tools.length ? tools.map(thirdpartySummary).join("") : `<div class="empty card">${icon("tool")}${esc(t("thirdparty.empty"))}</div>`}</div>`;
-  $("#thirdparty-reload")?.addEventListener("click", async () => {
-    try { await loadThirdparty(); renderThirdparty(); } catch (error) { toast(error.message, "err"); }
-  });
-  $("#thirdparty-add")?.addEventListener("click", () => openToolModal());
-  $("#thirdparty-save")?.addEventListener("click", () => saveThirdparty());
-  $("#thirdparty-default-timeout")?.addEventListener("input", () => { state.thirdpartyDirty = true; });
-  $(".tool-list")?.addEventListener("click", (event) => {
-    const edit = event.target.closest("[data-tool-edit]");
-    if (edit) {
-      const tool = (state.thirdpartyTools || []).find((item) => item.name === edit.dataset.toolEdit);
-      if (tool) openToolModal(tool);
-      return;
-    }
-    const remove = event.target.closest("[data-tool-delete]");
-    if (remove) {
-      const tool = (state.thirdpartyTools || []).find((item) => item.name === remove.dataset.toolDelete);
-      if (!tool || !confirmDestructive(`Delete external tool “${tool.name}”?`)) return;
-      state.thirdpartyTools = state.thirdpartyTools.filter((item) => item.name !== tool.name);
-      state.thirdpartyDirty = true;
-      renderThirdparty();
-    }
-  });
-}
-
-function listTextToArray(value) {
-  return String(value || "").split(/[\n,]+/).map((item) => item.trim()).filter(Boolean);
-}
-
-function presetsToText(presets) {
-  return Object.entries(presets || {}).map(([name, args]) => `${name}: ${Array.isArray(args) ? args.join(", ") : ""}`).join("\n");
-}
-
-function parsePresetsText(text) {
-  const presets = {};
-  for (const line of String(text || "").split(/\r?\n/).map((item) => item.trim()).filter(Boolean)) {
-    const index = line.indexOf(":");
-    if (index <= 0) return { error: `Preset line must use name: args — ${line}` };
-    const name = line.slice(0, index).trim();
-    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(name)) return { error: `Invalid preset name: ${name}` };
-    if (presets[name]) return { error: `Duplicate preset: ${name}` };
-    presets[name] = line.slice(index + 1).split(",").map((item) => item.trim()).filter(Boolean);
-  }
-  return { presets };
-}
-
-function openToolModal(tool = null) {
-  const initial = tool || { name: "", binary: "", description: "", enabled: true, args: [], allowed_args: [], blocked_args: [], timeout: null, presets: {} };
-  const body = openModal(tool ? t("thirdparty.edit_title") : t("thirdparty.add_title"), `
-    <div class="form-grid">
-      <div class="field"><label class="field-label" for="tool-name"><span class="label-main">${esc(t("thirdparty.tool"))}</span></label><input id="tool-name" type="text" value="${esc(initial.name)}" placeholder="nmap / my-tool" ${tool ? "disabled" : ""}></div>
-      <div class="field"><label class="field-label" for="tool-binary"><span class="label-main">${esc(t("thirdparty.binary"))}</span></label><input id="tool-binary" type="text" value="${esc(initial.binary)}" placeholder="/usr/bin/nmap"></div>
-      <div class="field"><label class="field-label" for="tool-description"><span class="label-main">${esc(t("thirdparty.description"))}</span><span class="type-tag">${esc(t("common.optional"))}</span></label><input id="tool-description" type="text" value="${esc(initial.description || "")}"></div>
-      <div class="field"><label class="field-label" for="tool-timeout"><span class="label-main">${esc(t("thirdparty.timeout"))}</span><span class="type-tag">${esc(t("common.optional"))}</span></label><input id="tool-timeout" type="number" min="0" max="3600" step="any" value="${esc(initial.timeout ?? "")}" placeholder="inherit"></div>
-      <div class="field"><label class="checkbox"><input id="tool-enabled" type="checkbox" ${initial.enabled ? "checked" : ""}> ${esc(t("thirdparty.enabled"))}</label></div>
-    </div>
-    <div class="form-grid" style="margin-top:12px">
-      <div class="field"><label class="field-label" for="tool-args"><span class="label-main">${esc(t("thirdparty.args"))}</span><span class="type-tag">1 per line / comma</span></label><textarea id="tool-args" rows="3">${esc((initial.args || []).join("\n"))}</textarea></div>
-      <div class="field"><label class="field-label" for="tool-allowed"><span class="label-main">${esc(t("thirdparty.allowed"))}</span><span class="type-tag">${esc(t("common.optional"))}</span></label><textarea id="tool-allowed" rows="3">${esc((initial.allowed_args || []).join("\n"))}</textarea></div>
-      <div class="field"><label class="field-label" for="tool-blocked"><span class="label-main">${esc(t("thirdparty.blocked"))}</span><span class="type-tag">${esc(t("common.optional"))}</span></label><textarea id="tool-blocked" rows="3">${esc((initial.blocked_args || []).join("\n"))}</textarea></div>
-      <div class="field"><label class="field-label" for="tool-presets"><span class="label-main">${esc(t("thirdparty.presets"))}</span><span class="type-tag">${esc(t("common.optional"))}</span></label><textarea id="tool-presets" rows="3" placeholder="quick: -T4, -F">${esc(presetsToText(initial.presets || {}))}</textarea></div>
-    </div>
-    <p class="faint">${esc(t("thirdparty.hint"))}</p>
-    <div class="modal-actions"><button class="btn" type="button" data-close>${esc(t("common.cancel"))}</button><button class="btn btn-primary" type="button" id="confirm-tool">${icon("check")} ${esc(tool ? t("common.update") : t("common.create"))}</button></div>`, { wide: true });
-  $("#confirm-tool", body).addEventListener("click", () => {
-    const name = $("#tool-name", body).value.trim();
-    const binary = $("#tool-binary", body).value.trim();
-    if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(name)) return toast("Invalid tool name", "err");
-    if (!binary) return toast("Binary is required", "err");
-    const timeoutRaw = $("#tool-timeout", body).value.trim();
-    const timeout = timeoutRaw === "" ? null : Number(timeoutRaw);
-    if (timeout !== null && (!Number.isFinite(timeout) || timeout <= 0 || timeout > 3600)) return toast("Timeout must be between 0 and 3600 seconds", "err");
-    const parsedPresets = parsePresetsText($("#tool-presets", body).value);
-    if (parsedPresets.error) return toast(parsedPresets.error, "err");
-    const updated = {
-      name,
-      binary,
-      description: $("#tool-description", body).value.trim(),
-      enabled: $("#tool-enabled", body).checked,
-      args: listTextToArray($("#tool-args", body).value),
-      allowed_args: listTextToArray($("#tool-allowed", body).value),
-      blocked_args: listTextToArray($("#tool-blocked", body).value),
-      timeout,
-      presets: parsedPresets.presets,
-    };
-    if (!tool && (state.thirdpartyTools || []).some((item) => item.name === name)) return toast("Tool already exists", "err");
-    state.thirdpartyTools = tool
-      ? state.thirdpartyTools.map((item) => (item.name === tool.name ? updated : item))
-      : [...(state.thirdpartyTools || []), updated];
-    state.thirdpartyDirty = true;
-    closeModal();
-    renderThirdparty();
-  });
-}
-
-async function saveThirdparty() {
-  const defaultTimeout = Number($("#thirdparty-default-timeout")?.value || state.thirdpartyDefaultTimeout || 30);
-  if (!Number.isFinite(defaultTimeout) || defaultTimeout <= 0 || defaultTimeout > 3600) return toast("Default timeout must be between 0 and 3600 seconds", "err");
-  try {
-    const payload = await api("/api/thirdparty", {
-      method: "PUT",
-      body: JSON.stringify({ tools: state.thirdpartyTools || [], default_timeout: defaultTimeout }),
-    });
-    state.thirdpartyTools = payload.tools || state.thirdpartyTools;
-    state.thirdpartyDefaultTimeout = payload.default_timeout ?? defaultTimeout;
-    state.thirdpartyDirty = false;
-    toast(t("thirdparty.saved"), "ok");
-    renderThirdparty();
-  } catch (error) {
-    toast(error.message, "err");
-  }
 }

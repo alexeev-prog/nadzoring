@@ -1,4 +1,4 @@
-"""Built-in portable pipeline templates for dashboard and CLI use."""
+"""Built-in portable pipeline templates shipped with the dashboard."""
 
 from __future__ import annotations
 
@@ -8,53 +8,54 @@ from typing import Any
 PIPELINE_TEMPLATES: tuple[dict[str, Any], ...] = (
     {
         "id": "dns-audit",
-        "name": "DNS audit",
-        "description": "IDN normalization, DNS health check and TLS certificate verification.",
-        "tags": ("dns", "tls"),
+        "name": "DNS & IDN audit",
+        "description": "Resolve common records and validate TLS for a domain",
         "document": {
             "version": 1,
-            "name": "DNS audit",
-            "description": "Check DNS health and TLS certificate status for one domain.",
-            "stop_on_error": False,
-            "timeout": 120.0,
+            "name": "DNS & IDN audit",
+            "description": "Resolve DNS records, check IDN handling and validate TLS",
+            "stop_on_error": True,
+            "timeout": 60.0,
             "inputs": {"domain": "example.com"},
-            "variables": {"profile": "standard"},
+            "variables": {"source": "template:dns-audit"},
             "stages": [
                 {
-                    "name": "Resolve",
-                    "description": "Validate the domain and inspect DNS records",
+                    "name": "DNS",
+                    "description": "Resolve records and validate IDN names",
                     "steps": [
                         {
-                            "id": "idn",
-                            "label": "Normalize IDN",
-                            "command": "dns idn",
-                            "values": {"names": ["{{inputs.domain}}"]},
+                            "id": "resolve",
+                            "label": "Resolve DNS records",
+                            "command": "dns resolve",
+                            "values": {
+                                "domains": ["{{inputs.domain}}"],
+                                "record_types": ["A", "AAAA", "MX", "TXT"],
+                            },
                             "artifacts": [
-                                {
-                                    "name": "idn-summary.json",
-                                    "content": {"domain": "{{inputs.domain}}", "result": "{{steps.idn.data}}"},
-                                },
+                                {"name": "dns-resolve.txt", "content": "{{steps.resolve.stdout}}"},
                             ],
                         },
                         {
-                            "id": "health",
-                            "label": "DNS health",
-                            "command": "dns health",
-                            "values": {"domain": "{{inputs.domain}}"},
-                            "condition": "{{steps.idn.ok}} == true",
+                            "id": "idn",
+                            "label": "Check IDN names",
+                            "command": "dns idn",
+                            "values": {"names": ["{{inputs.domain}}"]},
+                            "condition": "{{steps.resolve.ok}} == true",
                         },
                     ],
                 },
                 {
-                    "name": "Verify",
-                    "description": "Inspect TLS when DNS health passed",
+                    "name": "TLS",
+                    "description": "Validate certificate details",
                     "steps": [
                         {
                             "id": "tls",
-                            "label": "TLS certificate",
+                            "label": "Check TLS certificate",
                             "command": "security check-ssl",
-                            "values": {"domains": ["{{inputs.domain}}"]},
-                            "condition": "{{steps.health.ok}} == true",
+                            "values": {"domains": ["{{inputs.domain}}"], "days_before": 30},
+                            "artifacts": [
+                                {"name": "tls-summary.json", "content": "{{steps.tls.stdout}}"},
+                            ],
                         },
                     ],
                 },
@@ -63,116 +64,82 @@ PIPELINE_TEMPLATES: tuple[dict[str, Any], ...] = (
     },
     {
         "id": "web-health",
-        "name": "Web health",
-        "description": "HTTP status, HSTS policy and HTTP latency probe for a URL.",
-        "tags": ("http", "monitoring"),
+        "name": "Web health check",
+        "description": "Check HTTP status, headers and HSTS for a URL",
         "document": {
             "version": 1,
-            "name": "Web health",
-            "description": "Probe HTTP availability, HSTS and latency for a URL.",
+            "name": "Web health check",
+            "description": "Check HTTP status, security headers and HSTS",
             "stop_on_error": False,
-            "timeout": 90.0,
+            "timeout": 45.0,
             "inputs": {"url": "https://example.com"},
-            "variables": {},
+            "variables": {"source": "template:web-health"},
             "stages": [
                 {
-                    "name": "HTTP",
-                    "description": "Status and HSTS checks",
+                    "name": "Reachability",
+                    "description": "Confirm the endpoint responds",
                     "steps": [
                         {
                             "id": "status",
                             "label": "HTTP status",
                             "command": "http status",
+                            "values": {"urls": ["{{inputs.url}}"], "cycles": 1},
+                        },
+                    ],
+                },
+                {
+                    "name": "Security",
+                    "description": "Inspect headers and HSTS",
+                    "steps": [
+                        {
+                            "id": "headers",
+                            "label": "Security headers",
+                            "command": "security check-headers",
                             "values": {"urls": ["{{inputs.url}}"]},
+                            "condition": "{{steps.status.ok}} == true",
                         },
                         {
                             "id": "hsts",
-                            "label": "HSTS headers",
+                            "label": "HSTS policy",
                             "command": "security check-hsts",
                             "values": {"urls": ["{{inputs.url}}"]},
                             "condition": "{{steps.status.ok}} == true",
                         },
                     ],
                 },
-                {
-                    "name": "Latency",
-                    "description": "HTTP ping sample",
-                    "steps": [
-                        {
-                            "id": "ping",
-                            "label": "HTTP ping",
-                            "command": "network-base http-ping",
-                            "values": {"urls": ["{{inputs.url}}"], "timeout": 10},
-                        },
-                    ],
-                },
             ],
         },
     },
     {
-        "id": "network-recon",
-        "name": "Network recon",
-        "description": "Reachability and fast TCP port scan for one host.",
-        "tags": ("network", "recon"),
+        "id": "network-baseline",
+        "name": "Network baseline",
+        "description": "Ping a matrix of hosts and capture interface configuration",
         "document": {
             "version": 1,
-            "name": "Network recon",
-            "description": "Ping a host and run a fast TCP port scan.",
+            "name": "Network baseline",
+            "description": "Ping multiple targets with matrix expansion and record local interfaces",
             "stop_on_error": False,
-            "timeout": 180.0,
-            "inputs": {"host": "example.com"},
-            "variables": {},
+            "timeout": 30.0,
+            "inputs": {"hosts": ["127.0.0.1", "localhost"]},
+            "variables": {"source": "template:network-baseline"},
             "stages": [
                 {
-                    "name": "Discovery",
-                    "description": "Reachability and port scan",
+                    "name": "Baseline",
+                    "description": "Collect reachability and local interface data",
                     "steps": [
                         {
                             "id": "ping",
-                            "label": "Ping host",
+                            "label": "Ping target",
                             "command": "network-base ping",
-                            "values": {"addresses": ["{{inputs.host}}"], "timeout": 10},
+                            "values": {"addresses": ["{{matrix.host}}"]},
+                            "matrix": {"host": ["127.0.0.1", "localhost"]},
                         },
                         {
-                            "id": "ports",
-                            "label": "Port scan",
-                            "command": "network-base port-scan",
-                            "values": {"targets": ["{{inputs.host}}"], "mode": "fast", "ports": "80,443,8080"},
-                        },
-                    ],
-                },
-            ],
-        },
-    },
-    {
-        "id": "matrix-endpoints",
-        "name": "Matrix endpoint checks",
-        "description": "Run HTTP status checks across a matrix of target URLs.",
-        "tags": ("matrix", "http"),
-        "document": {
-            "version": 1,
-            "name": "Matrix endpoint checks",
-            "description": "Check a matrix of URLs concurrently across matrix combinations.",
-            "stop_on_error": False,
-            "timeout": 60.0,
-            "inputs": {},
-            "variables": {},
-            "stages": [
-                {
-                    "name": "Matrix",
-                    "description": "HTTP checks over target matrix",
-                    "steps": [
-                        {
-                            "id": "status",
-                            "label": "HTTP status",
-                            "command": "http status",
-                            "matrix": {"target": ["https://example.com", "https://example.org"]},
-                            "values": {"urls": ["{{matrix.target}}"]},
+                            "id": "interface",
+                            "label": "Local interfaces",
+                            "command": "network-base interface",
                             "artifacts": [
-                                {
-                                    "name": "status.json",
-                                    "content": {"target": "{{matrix.target}}"},
-                                },
+                                {"name": "interfaces.txt", "content": "{{steps.interface.stdout}}"},
                             ],
                         },
                     ],
@@ -181,28 +148,105 @@ PIPELINE_TEMPLATES: tuple[dict[str, Any], ...] = (
         },
     },
     {
-        "id": "external-tool-check",
-        "name": "External tool check",
-        "description": "Verify availability of a configured thirdparty program.",
-        "tags": ("thirdparty",),
+        "id": "crypto-handshake",
+        "name": "Cryptographic handshake",
+        "description": "Generate key material, a self-signed certificate and integrity hashes",
         "document": {
             "version": 1,
-            "name": "External tool check",
-            "description": "Check whether a configured external program is available.",
+            "name": "Cryptographic handshake",
+            "description": "Generate local key material, certificate, secure randomness and hashes",
             "stop_on_error": True,
-            "timeout": 30.0,
-            "inputs": {"tool": "nmap"},
-            "variables": {},
+            "timeout": 60.0,
+            "inputs": {"domain": "example.local", "message": "Nadzoring secure handshake"},
+            "variables": {"source": "template:crypto-handshake"},
             "stages": [
                 {
-                    "name": "Tools",
-                    "description": "Thirdparty availability",
+                    "name": "Key material",
+                    "description": "Generate a signing SSH key and a self-signed certificate",
                     "steps": [
                         {
-                            "id": "check",
-                            "label": "Check external tool",
-                            "command": "thirdparty check",
-                            "values": {"tool_name": "{{inputs.tool}}"},
+                            "id": "ssh",
+                            "label": "Generate SSH key pair",
+                            "command": "crypto ssh-keygen",
+                            "values": {"algorithm": "ed25519", "comment": "{{inputs.domain}}"},
+                            "artifacts": [
+                                {"name": "ssh-fingerprint.txt", "content": "{{steps.ssh.data.0.fingerprint}}"},
+                            ],
+                        },
+                        {
+                            "id": "cert",
+                            "label": "Create self-signed certificate",
+                            "command": "crypto cert-create",
+                            "values": {
+                                "common_name": "{{inputs.domain}}",
+                                "san": ["{{inputs.domain}}"],
+                                "days": 90,
+                                "algorithm": "ec",
+                                "curve": "secp256r1",
+                                "hash_algorithm": "sha256",
+                            },
+                        },
+                    ],
+                },
+                {
+                    "name": "Integrity",
+                    "description": "Hash the message and generate secure random bytes",
+                    "steps": [
+                        {
+                            "id": "hash",
+                            "label": "Hash the message",
+                            "command": "security hash",
+                            "values": {"value": "{{inputs.message}}", "algorithm": "sha256"},
+                            "condition": "{{steps.cert.ok}} == true",
+                        },
+                        {
+                            "id": "random",
+                            "label": "Generate random bytes",
+                            "command": "crypto random",
+                            "values": {"num_bytes": 32, "encoding": "hex"},
+                            "artifacts": [
+                                {"name": "random-hex.txt", "content": "{{steps.random.stdout}}"},
+                            ],
+                        },
+                    ],
+                },
+            ],
+        },
+    },
+    {
+        "id": "crypto-audit",
+        "name": "Crypto policy audit",
+        "description": "Inspect a certificate, audit TLS and check SSH banner for a host",
+        "document": {
+            "version": 1,
+            "name": "Crypto policy audit",
+            "description": "TLS policy, SSH banner and random material checks",
+            "stop_on_error": False,
+            "timeout": 45.0,
+            "inputs": {"host": "example.com", "port": 443},
+            "variables": {"source": "template:crypto-audit"},
+            "stages": [
+                {
+                    "name": "TLS",
+                    "description": "Audit TLS negotiation and certificate policy",
+                    "steps": [
+                        {
+                            "id": "tls",
+                            "label": "TLS audit",
+                            "command": "crypto tls-audit",
+                            "values": {"host": "{{inputs.host}}", "port": 443},
+                        },
+                    ],
+                },
+                {
+                    "name": "SSH",
+                    "description": "Probe the SSH banner",
+                    "steps": [
+                        {
+                            "id": "ssh",
+                            "label": "SSH banner",
+                            "command": "crypto ssh-banner",
+                            "values": {"host": "{{inputs.host}}", "port": 22},
                         },
                     ],
                 },
@@ -212,30 +256,38 @@ PIPELINE_TEMPLATES: tuple[dict[str, Any], ...] = (
 )
 
 
-def template_summaries() -> list[dict[str, Any]]:
-    """Return lightweight metadata for all built-in templates."""
-    return [
-        {
+def list_templates() -> list[dict[str, Any]]:
+    """Return template summaries safe for API listings."""
+    summaries: list[dict[str, Any]] = []
+    for template in PIPELINE_TEMPLATES:
+        document = template["document"]
+        stages = document.get("stages") or []
+        steps = sum(len(stage.get("steps") or []) for stage in stages)
+        summaries.append({
             "id": template["id"],
             "name": template["name"],
             "description": template["description"],
-            "tags": list(template["tags"]),
-        }
-        for template in PIPELINE_TEMPLATES
-    ]
+            "stages": len(stages),
+            "steps": steps,
+        })
+    return summaries
 
 
-def template_ids() -> tuple[str, ...]:
-    """Return built-in template identifiers."""
-    return tuple(str(template["id"]) for template in PIPELINE_TEMPLATES)
+def get_template(template_id: str, *, name: str | None = None) -> dict[str, Any]:
+    """Return a deep copy of a template document, optionally renamed.
 
-
-def template_document(template_id: str, *, name: str | None = None) -> dict[str, Any]:
-    """Return a deep copy of a template document, optionally renamed."""
+    Raises:
+        ValueError: When the template id is unknown.
+        TypeError: When an override name is not a string.
+    """
     template = next((item for item in PIPELINE_TEMPLATES if item["id"] == template_id), None)
     if template is None:
         raise ValueError(f"Unknown pipeline template: {template_id}")
-    document = copy.deepcopy(template["document"])
-    if name:
-        document["name"] = name
+    document: dict[str, Any] = copy.deepcopy(template["document"])
+    if name is not None:
+        if not isinstance(name, str):
+            raise TypeError("template name must be a string")
+        cleaned = name.strip()
+        if cleaned:
+            document["name"] = cleaned
     return document

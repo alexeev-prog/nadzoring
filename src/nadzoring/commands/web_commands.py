@@ -115,6 +115,61 @@ def auth_status(auth_file: str | None) -> list[dict[str, Any]]:
     return [row]
 
 
+def _validate_remote_bind(
+    auth_file: Path,
+    host: str,
+    *,
+    allow_remote: bool,
+    insecure_remote: bool,
+    debug: bool,
+    quiet: bool,
+) -> None:
+    """Refuse unsafe remote bindings and validate the credential store."""
+    if _is_loopback(host):
+        return
+    if not allow_remote and not insecure_remote:
+        raise click.ClickException(
+            "Refusing to bind a non-loopback address without --allow-remote; "
+            "the dashboard can execute local commands.",
+        )
+    if debug and not insecure_remote:
+        raise click.ClickException(
+            "--debug disables authentication and is only allowed on loopback; "
+            "pass --insecure-remote to override (unsafe).",
+        )
+    auth_configured = not debug and auth_file.is_file()
+    if not auth_configured and not insecure_remote:
+        raise click.ClickException(
+            "Refusing a remote bind without authentication. Run `nadzoring web auth setup` "
+            "first or pass --insecure-remote to override (unsafe).",
+        )
+    if not auth_configured:
+        if not quiet:
+            click.secho(
+                "Warning: the dashboard is reachable from the network and has no authentication.",
+                fg="yellow",
+                err=True,
+            )
+        return
+    from nadzoring.web.auth import AuthError, load_auth
+
+    try:
+        loaded = load_auth(auth_file)
+    except AuthError as exc:
+        raise click.ClickException(f"Invalid authentication store: {exc}") from exc
+    if loaded is None and not insecure_remote:
+        raise click.ClickException("Authentication store is missing; cannot allow remote access.")
+
+
+def _serve_mode(auth_file: Path, *, debug: bool) -> str:
+    """Return the startup banner mode label."""
+    if debug:
+        return "debug mode, authentication disabled"
+    if auth_file.is_file():
+        return "authentication enabled"
+    return "local, no authentication"
+
+
 @web_group.command(name="serve")
 @common_cli_options(include_quiet=True)
 @click.option("--host", default=None, help="Bind address (default: [web].host or 127.0.0.1).")
@@ -144,6 +199,11 @@ def auth_status(auth_file: str | None) -> list[dict[str, Any]]:
     default=None,
     help="Mark session cookies Secure (enable behind HTTPS).",
 )
+@click.option(
+    "--debug",
+    is_flag=True,
+    help="Run without authentication (developer mode; loopback only unless --insecure-remote).",
+)
 def serve_command(
     host: str | None,
     port: int | None,
@@ -157,9 +217,9 @@ def serve_command(
     session_hours: float | None,
     cookie_secure: bool | None,
     quiet: bool,
+    debug: bool = False,
 ) -> list[dict[str, Any]]:
     """Start the local dashboard server."""
-    from nadzoring.web.auth import AuthError, load_auth
     from nadzoring.web.server import run_server, settings_from_config
 
     config = active_config()
@@ -172,34 +232,18 @@ def serve_command(
         log_file=log_file,
         session_hours=session_hours,
         cookie_secure=cookie_secure,
+        disable_auth=debug,
     )
-    if not _is_loopback(resolved_host):
-        if not allow_remote and not insecure_remote:
-            raise click.ClickException(
-                "Refusing to bind a non-loopback address without --allow-remote; "
-                "the dashboard can execute local commands.",
-            )
-        auth_configured = settings.auth_file.is_file()
-        if not auth_configured and not insecure_remote:
-            raise click.ClickException(
-                "Refusing a remote bind without authentication. Run `nadzoring web auth setup` "
-                "first or pass --insecure-remote to override (unsafe).",
-            )
-        if auth_configured:
-            try:
-                loaded = load_auth(settings.auth_file)
-            except AuthError as exc:
-                raise click.ClickException(f"Invalid authentication store: {exc}") from exc
-            if loaded is None and not insecure_remote:
-                raise click.ClickException("Authentication store is missing; cannot allow remote access.")
-        elif not quiet:
-            click.secho(
-                "Warning: the dashboard is reachable from the network and has no authentication.",
-                fg="yellow",
-                err=True,
-            )
+    _validate_remote_bind(
+        settings.auth_file,
+        resolved_host,
+        allow_remote=allow_remote,
+        insecure_remote=insecure_remote,
+        debug=debug,
+        quiet=quiet,
+    )
     if not quiet:
-        mode = "authentication enabled" if settings.auth_file.is_file() else "local, no authentication"
+        mode = _serve_mode(settings.auth_file, debug=debug)
         click.echo(f"Nadzoring dashboard: http://{resolved_host}:{resolved_port} ({mode})")
     run_server(resolved_host, resolved_port, open_browser=open_browser, settings=settings)
     return []

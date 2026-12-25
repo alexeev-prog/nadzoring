@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
-import copy
 import json
 import re
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+from nadzoring.config import (
+    SUPPORTED_EC_CURVES,
+    SUPPORTED_HASHES,
+    SUPPORTED_KEY_ALGORITHMS,
+    SUPPORTED_SSH_ALGORITHMS,
+    SUPPORTED_SYMMETRIC_CIPHERS,
+    TLS_VERSION_CHOICES,
+)
 from nadzoring.logger import get_logger
 from nadzoring.web.export import EXPORT_FORMATS
 from nadzoring.web.storage import atomic_write_json
@@ -19,13 +26,15 @@ ALLOWED_VIEWS: tuple[str, ...] = (
     "dashboard",
     "console",
     "monitoring",
+    "crypto",
     "pipelines",
     "reports",
     "history",
     "logs",
-    "alerts",
-    "thirdparty",
+    "owasp",
     "help",
+    "tools",
+    "automation",
     "settings",
 )
 TABLE_ROW_CHOICES: tuple[int, ...] = (50, 100, 250, 500)
@@ -33,36 +42,30 @@ HISTORY_HOUR_CHOICES: tuple[int, ...] = (1, 6, 24, 72, 168)
 LOG_LIMIT_CHOICES: tuple[int, ...] = (50, 100, 200, 500)
 CHART_POINT_CHOICES: tuple[int, ...] = (60, 120, 240, 480)
 REPORT_FORMAT_CHOICES: tuple[str, ...] = ("html", "html_table", "json", "csv", "markdown")
+RSA_BITS_CHOICES: tuple[int, ...] = (2048, 3072, 4096, 8192)
 _THEMES: tuple[str, ...] = ("dark", "light")
-ACCENT_CHOICES: tuple[str, ...] = ("default", "blue", "teal", "violet", "amber", "rose")
+ACCENT_CHOICES: tuple[str, ...] = ("default", "blue", "teal", "violet", "amber", "rose", "emerald", "indigo")
+UI_SCALE_CHOICES: tuple[int, ...] = (90, 100, 110, 120)
+CORNER_STYLE_CHOICES: tuple[str, ...] = ("sharp", "default", "round")
 LANGUAGE_CHOICES: tuple[str, ...] = ("en", "ru")
-TELEGRAM_EVENTS: tuple[str, ...] = ("pipeline_failed", "pipeline_passed", "command_failed", "alert_triggered")
-_ACCENT_HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
-_TELEGRAM_TOKEN_RE = re.compile(r"^\d+:[A-Za-z0-9_-]{10,}$")
-_TELEGRAM_CHAT_RE = re.compile(r"^(-?\d+|@[A-Za-z0-9_]{4,})$")
-_UI_STRING_LIMITS: dict[str, int] = {
-    "console_selected_command": 100,
-    "console_picker_group": 100,
-    "console_picker_filter": 200,
-    "selected_pipeline_id": 100,
+_HEX_ACCENT_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_MAX_UI_STATE_BYTES: int = 65_536
+_MAX_UI_STATE_KEYS: int = 200
+_LEGACY_KEYS: frozenset[str] = frozenset({
+    "retention_runs",
+    "retention_artifact_days",
+    "retention_report_days",
+    "telegram_enabled",
+    "telegram_bot_token",
+    "telegram_chat_id",
+    "telegram_events",
+})
+_LEGACY_VIEW_MAP: dict[str, str] = {"alerts": "automation", "thirdparty": "tools"}
+_LEGACY_TELEGRAM_EVENTS: dict[str, str] = {
+    "pipeline_failed": "pipeline_failure",
+    "command_failed": "command_failure",
+    "alert_triggered": "alert",
 }
-_UI_CHOICE_VALUES: dict[str, tuple[str, ...]] = {
-    "console_list_mode": ("all", "favorites", "recent"),
-}
-_UI_INT_LIMITS: dict[str, tuple[int, int]] = {
-    "console_scroll": (0, 2_000_000),
-    "console_column_width": (220, 600),
-    "pipeline_column_width": (220, 500),
-    "monitor_column_width": (200, 500),
-}
-_UI_LIST_LIMITS: dict[str, tuple[int, int]] = {
-    "favorite_commands": (50, 100),
-    "recent_commands": (30, 100),
-    "open_sections": (50, 100),
-}
-_UI_STATE_KEYS: frozenset[str] = frozenset(
-    {*_UI_STRING_LIMITS, *_UI_CHOICE_VALUES, *_UI_INT_LIMITS, *_UI_LIST_LIMITS},
-)
 
 
 @dataclass(frozen=True)
@@ -72,7 +75,7 @@ class DashboardPreferences:
     Attributes:
         theme: Initial colour theme (``dark`` or ``light``).
         accent: Accent colour preset (``default``, ``blue``, ``teal``,
-            ``violet``, ``amber`` or ``rose``) or a custom ``#RRGGBB`` colour.
+            ``violet``, ``amber`` or ``rose``) or a custom ``#rrggbb`` hex.
         language: Interface language (``en`` or ``ru``).
         default_view: View opened when no hash is present.
         run_timeout: Default command timeout in seconds (1-600).
@@ -89,14 +92,30 @@ class DashboardPreferences:
         confirm_destructive: Ask before deleting stored objects in the UI.
         chart_points: Maximum points retained per chart series.
         reduce_motion: Disable transitions and animations.
-        retention_runs: Number of pipeline runs retained in history (1-1000).
-        retention_artifact_days: Age in days after which pipeline artifacts are pruned.
-        retention_report_days: Age in days after which generated reports are pruned.
-        telegram_enabled: Send configured event notifications through Telegram.
-        telegram_bot_token: Telegram Bot API token.
-        telegram_chat_id: Target Telegram chat id or public channel handle.
-        telegram_events: Notification event names enabled for Telegram.
-        ui_state: Persisted UI state (console, layout, favorites and column sizes).
+        retention_days: Delete stored observations, events, reports, runs and
+            artifacts older than this many days; ``0`` disables age pruning.
+        max_pipeline_runs: Maximum pipeline run records retained.
+        max_artifact_mb: Maximum total size of stored pipeline artifacts in MiB.
+        crypto_mode: Enable strict dashboard cryptographic security headers.
+        crypto_symmetric_cipher: Default authenticated symmetric cipher.
+        crypto_key_algorithm: Default asymmetric key algorithm.
+        crypto_rsa_bits: Default RSA key size in bits.
+        crypto_ec_curve: Default elliptic curve.
+        crypto_hash_algorithm: Default hash for certificates and signatures.
+        crypto_cert_days: Default self-signed certificate validity in days.
+        crypto_tls_min_version: Minimum accepted TLS version for policy audits.
+        crypto_require_pfs: Require forward-secret cipher suites in policy audits.
+        crypto_min_key_bits: Minimum RSA/DSA key size for policy audits.
+        crypto_allowed_hashes: Allowed certificate signature hashes.
+        crypto_ssh_algorithm: Default SSH key algorithm.
+        ui_scale: Interface scale percentage (90, 100, 110 or 120).
+        corner_style: Corner radius style (``sharp``, ``default`` or ``round``).
+        sidebar_collapsed: Start with a compact icon-only sidebar.
+        ui_animations: Enable cascading transitions and graph animations.
+        show_header_tabs: Show the header workspace tab bar.
+        encrypt_pipelines: Encrypt stored pipelines, versions, runs and artifacts.
+        encrypt_results: Automatically store command results encrypted at rest.
+        ui_state: Persisted per-dashboard UI state (filters, layout, favorites).
     """
 
     theme: str = "dark"
@@ -117,13 +136,28 @@ class DashboardPreferences:
     confirm_destructive: bool = True
     chart_points: int = 120
     reduce_motion: bool = False
-    retention_runs: int = 100
-    retention_artifact_days: int = 30
-    retention_report_days: int = 30
-    telegram_enabled: bool = False
-    telegram_bot_token: str = ""
-    telegram_chat_id: str = ""
-    telegram_events: list[str] = field(default_factory=lambda: ["pipeline_failed", "alert_triggered"])
+    retention_days: int = 0
+    max_pipeline_runs: int = 100
+    max_artifact_mb: int = 100
+    crypto_mode: bool = False
+    crypto_symmetric_cipher: str = "aes-256-gcm"
+    crypto_key_algorithm: str = "rsa"
+    crypto_rsa_bits: int = 2048
+    crypto_ec_curve: str = "secp256r1"
+    crypto_hash_algorithm: str = "sha256"
+    crypto_cert_days: int = 365
+    crypto_tls_min_version: str = "1.2"
+    crypto_require_pfs: bool = True
+    crypto_min_key_bits: int = 2048
+    crypto_allowed_hashes: tuple[str, ...] = SUPPORTED_HASHES
+    crypto_ssh_algorithm: str = "ed25519"
+    ui_scale: int = 100
+    corner_style: str = "default"
+    sidebar_collapsed: bool = False
+    ui_animations: bool = True
+    show_header_tabs: bool = True
+    encrypt_pipelines: bool = False
+    encrypt_results: bool = False
     ui_state: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, object]:
@@ -147,14 +181,29 @@ class DashboardPreferences:
             "confirm_destructive": self.confirm_destructive,
             "chart_points": self.chart_points,
             "reduce_motion": self.reduce_motion,
-            "retention_runs": self.retention_runs,
-            "retention_artifact_days": self.retention_artifact_days,
-            "retention_report_days": self.retention_report_days,
-            "telegram_enabled": self.telegram_enabled,
-            "telegram_bot_token": self.telegram_bot_token,
-            "telegram_chat_id": self.telegram_chat_id,
-            "telegram_events": list(self.telegram_events),
-            "ui_state": copy.deepcopy(self.ui_state),
+            "retention_days": self.retention_days,
+            "max_pipeline_runs": self.max_pipeline_runs,
+            "max_artifact_mb": self.max_artifact_mb,
+            "crypto_mode": self.crypto_mode,
+            "crypto_symmetric_cipher": self.crypto_symmetric_cipher,
+            "crypto_key_algorithm": self.crypto_key_algorithm,
+            "crypto_rsa_bits": self.crypto_rsa_bits,
+            "crypto_ec_curve": self.crypto_ec_curve,
+            "crypto_hash_algorithm": self.crypto_hash_algorithm,
+            "crypto_cert_days": self.crypto_cert_days,
+            "crypto_tls_min_version": self.crypto_tls_min_version,
+            "crypto_require_pfs": self.crypto_require_pfs,
+            "crypto_min_key_bits": self.crypto_min_key_bits,
+            "crypto_allowed_hashes": list(self.crypto_allowed_hashes),
+            "crypto_ssh_algorithm": self.crypto_ssh_algorithm,
+            "ui_scale": self.ui_scale,
+            "corner_style": self.corner_style,
+            "sidebar_collapsed": self.sidebar_collapsed,
+            "ui_animations": self.ui_animations,
+            "show_header_tabs": self.show_header_tabs,
+            "encrypt_pipelines": self.encrypt_pipelines,
+            "encrypt_results": self.encrypt_results,
+            "ui_state": self.ui_state,
         }
 
 
@@ -182,145 +231,62 @@ def default_preferences(*, run_timeout: float = 120.0) -> DashboardPreferences:
     return DashboardPreferences(run_timeout=float(run_timeout))
 
 
-def _accent_value(payload: dict[str, Any], current: str) -> str:
-    """Validate a preset accent name or a custom hex colour."""
-    if "accent" not in payload:
-        return current
-    value = payload["accent"]
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(
-            f"accent must be one of: {', '.join(ACCENT_CHOICES)} or a #RRGGBB colour",
-        )
-    normalized = value.strip()
-    if normalized in ACCENT_CHOICES:
-        return normalized
-    if _ACCENT_HEX_RE.fullmatch(normalized):
-        return normalized.lower()
-    raise ValueError(
-        f"accent must be one of: {', '.join(ACCENT_CHOICES)} or a #RRGGBB colour",
-    )
-
-
-def _bounded_int_value(
-    payload: dict[str, Any],
-    key: str,
-    current: int,
-    minimum: int,
-    maximum: int,
-) -> int:
-    """Validate an optional integer in an inclusive range."""
-    if key not in payload:
-        return current
-    value = payload[key]
-    if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
-        raise ValueError(f"{key} must be an integer from {minimum} to {maximum}")
-    return value
-
-
-def _telegram_text_value(
-    payload: dict[str, Any],
-    key: str,
-    current: str,
-    *,
-    max_length: int,
-    pattern: re.Pattern[str],
-    error: str,
-) -> str:
-    """Validate an optional Telegram string field."""
-    if key not in payload:
-        return current
-    value = payload[key]
-    if not isinstance(value, str):
-        raise TypeError(f"{key} must be a string")
-    text = value.strip()
-    if len(text) > max_length:
-        raise ValueError(f"{key} must be at most {max_length} characters")
-    if text and not pattern.fullmatch(text):
-        raise ValueError(error)
-    return text
-
-
-def _telegram_events_value(payload: dict[str, Any], current: list[str]) -> list[str]:
-    """Validate the enabled Telegram notification event names."""
-    if "telegram_events" not in payload:
-        return list(current)
-    value = payload["telegram_events"]
-    if not isinstance(value, list):
-        raise TypeError("telegram_events must be a list")
-    if len(value) > len(TELEGRAM_EVENTS):
-        raise ValueError("telegram_events contains too many entries")
-    events: list[str] = []
-    for item in value:
-        if not isinstance(item, str) or item not in TELEGRAM_EVENTS:
-            raise ValueError(f"telegram_events entries must be one of: {', '.join(TELEGRAM_EVENTS)}")
-        if item in events:
-            raise ValueError("telegram_events must not contain duplicates")
-        events.append(item)
-    return events
-
-
-def _ui_state_value(payload: Any, current: dict[str, Any]) -> dict[str, Any]:
-    """Validate a partial UI-state patch and merge it into the current state."""
+def migrate_preferences_payload(payload: Any) -> Any:
+    """Translate legacy preference keys and view names to the current schema."""
     if not isinstance(payload, dict):
-        raise TypeError("'ui_state' must be an object")
-    merged: dict[str, Any] = copy.deepcopy(current)
-    for key, value in payload.items():
-        if key not in _UI_STATE_KEYS:
-            raise ValueError(f"Unknown ui_state key: {key}")
-        if key in _UI_STRING_LIMITS:
-            limit = _UI_STRING_LIMITS[key]
-            if not isinstance(value, str):
-                raise TypeError(f"ui_state.{key} must be a string")
-            if len(value) > limit:
-                raise ValueError(f"ui_state.{key} must be at most {limit} characters")
-            if any(ord(character) < 32 or ord(character) == 127 for character in value):
-                raise ValueError(f"ui_state.{key} contains control characters")
-            merged[key] = value
-        elif key in _UI_CHOICE_VALUES:
-            choices = _UI_CHOICE_VALUES[key]
-            if not isinstance(value, str) or value not in choices:
-                raise ValueError(f"ui_state.{key} must be one of: {', '.join(choices)}")
-            merged[key] = value
-        elif key in _UI_INT_LIMITS:
-            minimum, maximum = _UI_INT_LIMITS[key]
-            if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
-                raise ValueError(f"ui_state.{key} must be an integer from {minimum} to {maximum}")
-            merged[key] = value
-        else:
-            limit_count, limit_length = _UI_LIST_LIMITS[key]
-            if not isinstance(value, list):
-                raise TypeError(f"ui_state.{key} must be a list")
-            if len(value) > limit_count:
-                raise ValueError(f"ui_state.{key} must contain at most {limit_count} entries")
-            items: list[str] = []
-            for item in value:
-                if not isinstance(item, str):
-                    raise TypeError(f"ui_state.{key} entries must be strings")
-                if not item or len(item) > limit_length:
-                    raise ValueError(f"ui_state.{key} entries must be 1-{limit_length} characters")
-                if any(ord(character) < 32 or ord(character) == 127 for character in item):
-                    raise ValueError(f"ui_state.{key} entries contain control characters")
-                if item not in items:
-                    items.append(item)
-            merged[key] = items
-    return merged
+        return payload
+    migrated = {key: value for key, value in payload.items() if key not in _LEGACY_KEYS}
+    default_view = migrated.get("default_view")
+    if isinstance(default_view, str) and default_view in _LEGACY_VIEW_MAP:
+        migrated["default_view"] = _LEGACY_VIEW_MAP[default_view]
+    retention_runs = payload.get("retention_runs")
+    if (
+        "max_pipeline_runs" not in migrated
+        and isinstance(retention_runs, int)
+        and not isinstance(retention_runs, bool)
+    ):
+        migrated["max_pipeline_runs"] = max(1, min(1000, retention_runs))
+    artifact_days = payload.get("retention_artifact_days")
+    if (
+        "retention_days" not in migrated
+        and isinstance(artifact_days, int)
+        and not isinstance(artifact_days, bool)
+    ):
+        migrated["retention_days"] = max(0, min(3650, artifact_days))
+    return migrated
 
 
-def update_ui_state(current: DashboardPreferences, payload: Any) -> DashboardPreferences:
-    """Merge and validate a partial UI-state patch into preferences.
-
-    Args:
-        current: Existing dashboard preferences.
-        payload: Partial UI-state mapping.
-
-    Returns:
-        Updated preferences preserving every other setting.
-
-    Raises:
-        TypeError: When the patch has an invalid container or scalar type.
-        ValueError: When a key is unknown or a value is out of bounds.
-    """
-    return replace(current, ui_state=_ui_state_value(payload, current.ui_state))
+def legacy_telegram_payload(path: str | Path) -> dict[str, Any] | None:
+    """Extract legacy Telegram settings from an old preferences file, if present."""
+    destination = Path(path).expanduser()
+    try:
+        raw = json.loads(destination.read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    token = raw.get("telegram_bot_token")
+    chat_id = raw.get("telegram_chat_id")
+    if not isinstance(token, str) or not token.strip():
+        return None
+    if not isinstance(chat_id, str) or not chat_id.strip():
+        return None
+    enabled_raw = raw.get("telegram_enabled")
+    raw_events = raw.get("telegram_events")
+    events: list[str] = []
+    if isinstance(raw_events, list):
+        for item in raw_events:
+            mapped = _LEGACY_TELEGRAM_EVENTS.get(item) if isinstance(item, str) else None
+            if mapped is not None and mapped not in events:
+                events.append(mapped)
+    if not events:
+        events = ["pipeline_failure", "monitoring_failure", "alert"]
+    return {
+        "telegram_enabled": bool(enabled_raw),
+        "telegram_bot_token": token.strip(),
+        "telegram_chat_id": chat_id.strip(),
+        "events": events,
+    }
 
 
 def _choice_value(payload: dict[str, Any], key: str, current: str, allowed: tuple[str, ...]) -> str:
@@ -331,6 +297,41 @@ def _choice_value(payload: dict[str, Any], key: str, current: str, allowed: tupl
     if not isinstance(value, str) or value not in allowed:
         raise ValueError(f"{key} must be one of: {', '.join(allowed)}")
     return value
+
+
+def _accent_value(payload: dict[str, Any], current: str) -> str:
+    """Validate an accent preset name or custom hex colour."""
+    if "accent" not in payload:
+        return current
+    value = payload["accent"]
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in ACCENT_CHOICES:
+            return normalized
+        if _HEX_ACCENT_RE.fullmatch(normalized):
+            return normalized
+    allowed = ", ".join(ACCENT_CHOICES)
+    raise ValueError(f"accent must be one of: {allowed} or a #RRGGBB colour")
+
+
+def _ui_state_value(payload: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
+    """Validate bounded JSON-compatible UI state."""
+    if "ui_state" not in payload:
+        return current
+    value = payload["ui_state"]
+    if not isinstance(value, dict):
+        raise TypeError("ui_state must be an object")
+    if len(value) > _MAX_UI_STATE_KEYS:
+        raise ValueError(f"ui_state supports at most {_MAX_UI_STATE_KEYS} keys")
+    try:
+        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False)
+    except TypeError as exc:
+        raise TypeError("ui_state must contain JSON-compatible values") from exc
+    except ValueError as exc:
+        raise ValueError("ui_state must contain finite numbers") from exc
+    if len(encoded.encode("utf-8")) > _MAX_UI_STATE_BYTES:
+        raise ValueError(f"ui_state must be at most {_MAX_UI_STATE_BYTES} bytes")
+    return cast(dict[str, Any], json.loads(encoded))
 
 
 def _bool_value(payload: dict[str, Any], key: str, *, current: bool) -> bool:
@@ -378,6 +379,25 @@ def _int_choice_value(
     return value
 
 
+def _int_range_value(
+    payload: dict[str, Any],
+    key: str,
+    current: int,
+    *,
+    minimum: int,
+    maximum: int,
+) -> int:
+    """Validate an optional bounded integer setting."""
+    if key not in payload:
+        return current
+    value = payload[key]
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{key} must be an integer from {minimum} to {maximum}")
+    if not minimum <= value <= maximum:
+        raise ValueError(f"{key} must be an integer from {minimum} to {maximum}")
+    return value
+
+
 def _table_rows_value(payload: dict[str, Any], current: int) -> int:
     """Validate the result table row limit."""
     return _int_choice_value(payload, "table_rows", current, TABLE_ROW_CHOICES)
@@ -391,6 +411,25 @@ def _monitoring_hours_value(payload: dict[str, Any], current: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 168:
         raise ValueError("monitoring_history_hours must be an integer from 1 to 168")
     return value
+
+
+def _hash_list_value(payload: dict[str, Any], current: tuple[str, ...]) -> tuple[str, ...]:
+    """Validate the allowed certificate signature hash list."""
+    if "crypto_allowed_hashes" not in payload:
+        return current
+    value = payload["crypto_allowed_hashes"]
+    if not isinstance(value, list):
+        raise TypeError("crypto_allowed_hashes must be a list of hash algorithms")
+    allowed_text = ", ".join(SUPPORTED_HASHES)
+    selected: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or item not in SUPPORTED_HASHES:
+            raise ValueError(f"crypto_allowed_hashes must be a non-empty subset of: {allowed_text}")
+        if item not in selected:
+            selected.append(item)
+    if not selected:
+        raise ValueError(f"crypto_allowed_hashes must be a non-empty subset of: {allowed_text}")
+    return tuple(selected)
 
 
 def _monitoring_refresh_value(payload: dict[str, Any], current: int) -> int:
@@ -423,32 +462,10 @@ def update_preferences(current: DashboardPreferences, payload: Any) -> Dashboard
     for key in payload:
         if key not in allowed:
             raise ValueError(f"Unknown setting: {key}")
-    theme = _choice_value(payload, "theme", current.theme, _THEMES)
-    accent = _accent_value(payload, current.accent)
-    language = _choice_value(payload, "language", current.language, LANGUAGE_CHOICES)
-    telegram_enabled = _bool_value(payload, "telegram_enabled", current=current.telegram_enabled)
-    telegram_token = _telegram_text_value(
-        payload,
-        "telegram_bot_token",
-        current.telegram_bot_token,
-        max_length=256,
-        pattern=_TELEGRAM_TOKEN_RE,
-        error="telegram_bot_token must look like '<bot_id>:<secret>'",
-    )
-    telegram_chat = _telegram_text_value(
-        payload,
-        "telegram_chat_id",
-        current.telegram_chat_id,
-        max_length=100,
-        pattern=_TELEGRAM_CHAT_RE,
-        error="telegram_chat_id must be a numeric chat id or @channel",
-    )
-    if telegram_enabled and (not telegram_token or not telegram_chat):
-        raise ValueError("telegram_bot_token and telegram_chat_id are required when Telegram notifications are enabled")
     return DashboardPreferences(
-        theme=theme,
-        accent=accent,
-        language=language,
+        theme=_choice_value(payload, "theme", current.theme, _THEMES),
+        accent=_accent_value(payload, current.accent),
+        language=_choice_value(payload, "language", current.language, LANGUAGE_CHOICES),
         default_view=_choice_value(payload, "default_view", current.default_view, ALLOWED_VIEWS),
         run_timeout=_timeout_value(payload, current.run_timeout),
         auto_refresh_seconds=_auto_refresh_value(payload, current.auto_refresh_seconds),
@@ -484,14 +501,78 @@ def update_preferences(current: DashboardPreferences, payload: Any) -> Dashboard
         confirm_destructive=_bool_value(payload, "confirm_destructive", current=current.confirm_destructive),
         chart_points=_int_choice_value(payload, "chart_points", current.chart_points, CHART_POINT_CHOICES),
         reduce_motion=_bool_value(payload, "reduce_motion", current=current.reduce_motion),
-        retention_runs=_bounded_int_value(payload, "retention_runs", current.retention_runs, 1, 1000),
-        retention_artifact_days=_bounded_int_value(payload, "retention_artifact_days", current.retention_artifact_days, 1, 365),
-        retention_report_days=_bounded_int_value(payload, "retention_report_days", current.retention_report_days, 1, 365),
-        telegram_enabled=telegram_enabled,
-        telegram_bot_token=telegram_token,
-        telegram_chat_id=telegram_chat,
-        telegram_events=_telegram_events_value(payload, current.telegram_events),
-        ui_state=_ui_state_value(payload["ui_state"], current.ui_state) if "ui_state" in payload else copy.deepcopy(current.ui_state),
+        retention_days=_int_range_value(payload, "retention_days", current.retention_days, minimum=0, maximum=3650),
+        max_pipeline_runs=_int_range_value(
+            payload,
+            "max_pipeline_runs",
+            current.max_pipeline_runs,
+            minimum=1,
+            maximum=1000,
+        ),
+        max_artifact_mb=_int_range_value(
+            payload,
+            "max_artifact_mb",
+            current.max_artifact_mb,
+            minimum=1,
+            maximum=10240,
+        ),
+        crypto_mode=_bool_value(payload, "crypto_mode", current=current.crypto_mode),
+        crypto_symmetric_cipher=_choice_value(
+            payload,
+            "crypto_symmetric_cipher",
+            current.crypto_symmetric_cipher,
+            SUPPORTED_SYMMETRIC_CIPHERS,
+        ),
+        crypto_key_algorithm=_choice_value(
+            payload,
+            "crypto_key_algorithm",
+            current.crypto_key_algorithm,
+            SUPPORTED_KEY_ALGORITHMS,
+        ),
+        crypto_rsa_bits=_int_choice_value(payload, "crypto_rsa_bits", current.crypto_rsa_bits, RSA_BITS_CHOICES),
+        crypto_ec_curve=_choice_value(payload, "crypto_ec_curve", current.crypto_ec_curve, SUPPORTED_EC_CURVES),
+        crypto_hash_algorithm=_choice_value(
+            payload,
+            "crypto_hash_algorithm",
+            current.crypto_hash_algorithm,
+            SUPPORTED_HASHES,
+        ),
+        crypto_cert_days=_int_range_value(
+            payload,
+            "crypto_cert_days",
+            current.crypto_cert_days,
+            minimum=1,
+            maximum=3650,
+        ),
+        crypto_tls_min_version=_choice_value(
+            payload,
+            "crypto_tls_min_version",
+            current.crypto_tls_min_version,
+            TLS_VERSION_CHOICES,
+        ),
+        crypto_require_pfs=_bool_value(payload, "crypto_require_pfs", current=current.crypto_require_pfs),
+        crypto_min_key_bits=_int_range_value(
+            payload,
+            "crypto_min_key_bits",
+            current.crypto_min_key_bits,
+            minimum=1024,
+            maximum=16384,
+        ),
+        crypto_allowed_hashes=_hash_list_value(payload, current.crypto_allowed_hashes),
+        crypto_ssh_algorithm=_choice_value(
+            payload,
+            "crypto_ssh_algorithm",
+            current.crypto_ssh_algorithm,
+            SUPPORTED_SSH_ALGORITHMS,
+        ),
+        ui_scale=_int_choice_value(payload, "ui_scale", current.ui_scale, UI_SCALE_CHOICES),
+        corner_style=_choice_value(payload, "corner_style", current.corner_style, CORNER_STYLE_CHOICES),
+        sidebar_collapsed=_bool_value(payload, "sidebar_collapsed", current=current.sidebar_collapsed),
+        ui_animations=_bool_value(payload, "ui_animations", current=current.ui_animations),
+        show_header_tabs=_bool_value(payload, "show_header_tabs", current=current.show_header_tabs),
+        encrypt_pipelines=_bool_value(payload, "encrypt_pipelines", current=current.encrypt_pipelines),
+        encrypt_results=_bool_value(payload, "encrypt_results", current=current.encrypt_results),
+        ui_state=_ui_state_value(payload, current.ui_state),
     )
 
 
@@ -515,7 +596,7 @@ def load_preferences(path: str | Path, *, default_run_timeout: float = 120.0) ->
         logger.warning("Cannot read dashboard preferences %s: %s", destination, exc)
         return base
     try:
-        return update_preferences(base, raw)
+        return update_preferences(base, migrate_preferences_payload(raw))
     except (TypeError, ValueError) as exc:
         logger.warning("Invalid dashboard preferences %s: %s", destination, exc)
         return base

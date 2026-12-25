@@ -8,6 +8,7 @@ from typing import Any, Never
 import click
 from tqdm import tqdm
 
+from nadzoring.config import active_config
 from nadzoring.logger import get_logger
 from nadzoring.security.caa import caa_rows, check_caa
 from nadzoring.security.check_website_ssl_cert import (
@@ -17,9 +18,11 @@ from nadzoring.security.check_website_ssl_cert import (
 from nadzoring.security.ct_log import ct_log_certificates, ct_log_rows
 from nadzoring.security.dane import check_dane, dane_rows
 from nadzoring.security.email_security import check_email_security
+from nadzoring.security.hash_tools import hash_file, hash_text
 from nadzoring.security.hsts import check_hsts, hsts_rows
 from nadzoring.security.http_headers import check_http_security_headers
 from nadzoring.security.open_ports import check_open_ports
+from nadzoring.security.owasp import OwaspRuntimeContext, audit_owasp_2026, owasp_rows
 from nadzoring.security.password_strength import analyze_secret, password_rows
 from nadzoring.security.ssl_monitor import SSLMonitor
 from nadzoring.security.subdomain_scan import scan_subdomains
@@ -423,3 +426,49 @@ def password_strength_command(secret: str | None, *, read_stdin: bool) -> list[d
     if not secret:
         raise click.UsageError("Provide a password argument or use --stdin")
     return password_rows(analyze_secret(secret))
+
+
+@security_group.command(name="hash")
+@common_cli_options()
+@click.option("--file", "file_path", type=click.Path(dir_okay=False), default=None, help="Hash a file instead of text.")
+@click.option("--algorithm", type=click.Choice(["sha256", "sha384", "sha512"]), default="sha256", show_default=True)
+@click.argument("value", required=False)
+def security_hash_command(value: str | None, file_path: str | None, algorithm: str) -> list[dict[str, Any]]:
+    """Compute a cryptographic hash for text or a file."""
+    try:
+        if file_path:
+            return [hash_file(file_path, algorithm=algorithm)]
+        if value is None:
+            raise click.ClickException("Provide a value or --file to hash")
+        return [hash_text(value, algorithm=algorithm)]
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@security_group.command(name="owasp")
+@common_cli_options(include_quiet=True)
+@click.option(
+    "--path",
+    "project_root",
+    type=click.Path(file_okay=False),
+    default=None,
+    help="Package source root to audit (defaults to the installed nadzoring package).",
+)
+@click.option(
+    "--framework",
+    type=click.Choice(["all", "web", "genai", "llm", "agentic"]),
+    default="all",
+    show_default=True,
+    help="Framework track: web (Top 10:2025), GenAI LLM/Agentic 2026 or all.",
+)
+@click.option("--strict", is_flag=True, help="Exit with an error when any control fails.")
+def owasp_command(project_root: str | None, framework: str, *, strict: bool) -> list[dict[str, Any]]:
+    """Self-audit the project and dashboard against OWASP 2026 (Web + GenAI/Agentic)."""
+    report = audit_owasp_2026(
+        project_root,
+        runtime=OwaspRuntimeContext(crypto_mode=active_config().security_crypto_mode),
+        framework=framework,
+    )
+    if strict and report["status"] == "fail":
+        raise click.ClickException("OWASP 2026 audit found failing controls")
+    return owasp_rows(report)

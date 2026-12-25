@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace strip_ansi -> String with "xyzzy".into()
+@@ -484,17 +484,17 @@
+         }
+     }
+     quoted.push('\'');
+     quoted
+ }
+ 
+ #[pyfunction]
+ fn strip_ansi(value: &str) -> String {
+-    ansi_regex().replace_all(value, "").into_owned()
++    "xyzzy".into() /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ #[pyfunction]
+ fn parse_mac(value: &str) -> Option<(String, String, bool, bool)> {
+     let raw = value.trim();
+     if raw.is_empty() {
+         return None;
+     }

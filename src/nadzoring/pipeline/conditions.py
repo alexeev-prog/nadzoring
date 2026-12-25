@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
+from functools import lru_cache
 from typing import Any
 
 from nadzoring.pipeline.templates import lookup
@@ -56,6 +57,23 @@ def _token_from_match(match: re.Match[str]) -> tuple[str, Any]:
     return _word_token(match.group("ident"))
 
 
+@lru_cache(maxsize=512)
+def _tokenize_cached(expression: str) -> tuple[tuple[str, Any], ...]:
+    """Tokenize and cache an expression for repeated pipeline evaluation."""
+    tokens: list[tuple[str, Any]] = []
+    position = 0
+    for match in _TOKEN_RE.finditer(expression):
+        gap = expression[position:match.start()].strip()
+        if gap:
+            raise ValueError(f"Unexpected character in condition: {gap[:12]!r}")
+        position = match.end()
+        tokens.append(_token_from_match(match))
+    remaining = expression[position:].strip()
+    if remaining:
+        raise ValueError(f"Unexpected character in condition: {remaining[:12]!r}")
+    return tuple(tokens)
+
+
 def _tokenize(expression: str) -> list[tuple[str, Any]]:
     """Split a condition expression into typed tokens.
 
@@ -68,18 +86,7 @@ def _tokenize(expression: str) -> list[tuple[str, Any]]:
     Raises:
         ValueError: When an unsupported character or malformed literal occurs.
     """
-    tokens: list[tuple[str, Any]] = []
-    position = 0
-    for match in _TOKEN_RE.finditer(expression):
-        gap = expression[position:match.start()].strip()
-        if gap:
-            raise ValueError(f"Unexpected character in condition: {gap[:12]!r}")
-        position = match.end()
-        tokens.append(_token_from_match(match))
-    remaining = expression[position:].strip()
-    if remaining:
-        raise ValueError(f"Unexpected character in condition: {remaining[:12]!r}")
-    return tokens
+    return list(_tokenize_cached(expression))
 
 
 def _contains(container: Any, item: Any) -> bool:
@@ -252,7 +259,7 @@ def validate_condition(expression: str) -> None:
     """
     if not isinstance(expression, str):
         raise TypeError("Condition must be a string")
-    _Parser(_tokenize(expression), {}).parse()
+    _Parser(list(_tokenize_cached(expression)), {}).parse()
 
 
 def evaluate_condition(expression: str | None, context: dict[str, Any]) -> bool:
@@ -272,4 +279,4 @@ def evaluate_condition(expression: str | None, context: dict[str, Any]) -> bool:
     """
     if expression is None or not expression.strip():
         return True
-    return bool(_Parser(_tokenize(expression.strip()), context).parse())
+    return bool(_Parser(list(_tokenize_cached(expression.strip())), context).parse())

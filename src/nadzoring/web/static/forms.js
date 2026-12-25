@@ -163,54 +163,50 @@ function commandFormFields(command, defaults, prefix = "", excludeParams = null)
 
 function shellQuote(value) {
   const text = String(value ?? "");
-  if (/^[A-Za-z0-9_./:@%+=,{}\[\]-]+$/.test(text)) return text;
+  if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(text)) return text;
   return `'${text.replaceAll("'", "'\\''")}'`;
 }
 
-function cliValueText(value) {
-  if (typeof value === "boolean") return value ? "true" : "false";
-  if (value === null || value === undefined) return "";
-  return String(value);
+function runtimeSelectHtml(prefix = "", selected = "auto") {
+  const available = Boolean(state.nativeAvailable);
+  const options = [
+    ["auto", "Auto (Rust if installed)"],
+    ["native", "Rust native"],
+    ["python", "Python fallback"],
+  ];
+  return `<label class="runtime-select" title="Accelerated helper runtime"><span class="faint">Runtime</span><select id="${prefix}runtime" data-runtime aria-label="Runtime">
+    ${options.map(([value, label]) => `<option value="${value}" ${String(selected) === value ? "selected" : ""} ${value === "native" && !available ? 'disabled title="Install nadzoring[native] to enable Rust"' : ""}>${label}</option>`).join("")}
+  </select></label>`;
 }
 
-function buildCliCommand(command, values = {}) {
-  const parts = ["nadzoring", ...(command.path || String(command.id || "").split(" "))];
+function buildCliCommand(command, values = {}, runtime = "auto") {
+  const parts = ["nadzoring"];
+  if (runtime && runtime !== "auto") parts.push("--runtime", runtime);
+  parts.push(...(Array.isArray(command.path) && command.path.length ? command.path : String(command.id || "").split(/\s+/)));
+  const ignored = new Set(["watch", "output", "save", "no_color", "proxy", "quiet", "verbose"]);
+  const truthy = (value) => value === true || value === 1 || ["1", "true", "yes", "on"].includes(String(value).toLowerCase());
   for (const param of command.params || []) {
-    if (param.hidden) continue;
-    const value = values ? values[param.name] : undefined;
-    if (param.kind === "argument") {
-      if (Array.isArray(value)) {
-        for (const item of value) {
-          if (item !== "" && item !== null && item !== undefined) parts.push(shellQuote(cliValueText(item)));
-        }
-      } else if (value !== "" && value !== null && value !== undefined) {
-        parts.push(shellQuote(cliValueText(value)));
-      }
-      continue;
-    }
-    const opt = param.long_opt || (param.opts && param.opts[0]) || `--${param.name}`;
+    if (param.hidden || ignored.has(param.name)) continue;
+    const value = values[param.name];
     if (param.is_flag) {
-      if (value) parts.push(opt);
+      if (truthy(value) && param.long_opt) parts.push(param.long_opt);
       continue;
     }
-    if (param.type && param.type.kind === "bool") {
-      parts.push(opt, cliValueText(value === undefined ? Boolean(param.default) : Boolean(value)));
-      continue;
-    }
-    if (param.count) {
-      const count = Math.max(0, Number(value) || 0);
-      for (let index = 0; index < count; index += 1) parts.push(opt);
-      continue;
-    }
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        if (item !== "" && item !== null && item !== undefined) parts.push(opt, shellQuote(cliValueText(item)));
+    if (param.kind === "argument") {
+      const items = Array.isArray(value) ? value : [value];
+      for (const item of items) {
+        if (item !== null && item !== undefined && String(item) !== "") parts.push(item);
       }
       continue;
     }
-    if (value !== undefined && value !== null && value !== "") parts.push(opt, shellQuote(cliValueText(value)));
+    const items = Array.isArray(value) ? value : [value];
+    for (const item of items) {
+      if (item !== null && item !== undefined && String(item) !== "" && param.long_opt) {
+        parts.push(param.long_opt, item);
+      }
+    }
   }
-  return parts.join(" ");
+  return parts.map(shellQuote).join(" ");
 }
 
 function commandForm(command, options = {}) {
@@ -222,12 +218,12 @@ function commandForm(command, options = {}) {
     <form class="command-form" id="${prefix}command-form" data-command="${esc(command.id)}" autocomplete="off">
       ${commandFormFields(command, defaults, prefix, options.excludeParams || null)}
       <div class="form-actions">
-        <button class="btn btn-primary" type="submit" id="${prefix}run-command">${icon("play")} <span>${t("common.run")}</span></button>
-        <button class="btn" type="button" id="${prefix}copy-cli">${icon("copy")} <span>${t("common.copy_cli")}</span></button>
-        <button class="btn" type="button" id="${prefix}add-pipeline">${icon("pipeline")} <span>${typeof t === "function" ? t("common.add_to_pipeline") : "Add to pipeline"}</span></button>
-        <button class="btn" type="button" id="${prefix}generate-report" ${command.supports_reports ? "" : 'disabled title="This command cannot generate reports"'}>${icon("report")} <span>Generate report</span></button>
+        <button class="btn btn-primary" type="submit" id="${prefix}run-command">${icon("play")} <span>${t("console.run")}</span></button>
+        <button class="btn" type="button" id="${prefix}copy-cli">${icon("copy")} <span>${t("console.copyCli")}</span></button>
+        <button class="btn" type="button" id="${prefix}add-pipeline">${icon("pipeline")} <span>${t("console.addPipeline")}</span></button>
+        <button class="btn" type="button" id="${prefix}generate-report" ${command.supports_reports ? "" : 'disabled title="This command cannot generate reports"'}>${icon("report")} <span>${t("console.report")}</span></button>
         ${options.extraActions || ""}
-        <span class="spacer"></span><span class="form-note">Ctrl/⌘ + Enter to run</span>
+        <span class="spacer"></span>${runtimeSelectHtml(prefix)}<span class="form-note">Ctrl/⌘ + Enter to run</span>
       </div>
     </form>
     <div id="${esc(resultId)}" class="result-root">${result ? resultHtml(result) : ""}</div>`;
@@ -305,6 +301,13 @@ function validateScalar(param, rawValue) {
   return { value: text };
 }
 
+function splitArgumentTokens(text) {
+  return String(text ?? "")
+    .split(/\r?\n/)
+    .flatMap((line) => line.trim().split(/\s+/))
+    .filter(Boolean);
+}
+
 function collectValues(command, root) {
   for (const field of $$(".field.has-error", root)) field.classList.remove("has-error");
   for (const node of $$(".field-error", root)) node.textContent = "";
@@ -330,7 +333,7 @@ function collectValues(command, root) {
       continue;
     }
     if (node.dataset.lines) {
-      const lines = node.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      const lines = splitArgumentTokens(node.value);
       if (param.required && !lines.length) {
         setError(param, "At least one value is required");
         continue;
@@ -411,28 +414,36 @@ function exportFormatOptions() {
   return formats.map((format) => `<option value="${esc(format)}" ${format === preferred ? "selected" : ""}>${esc(exportFormatLabel(format))}</option>`).join("");
 }
 
-function renderData(data) {
+function resultColumns(data) {
+  if (Array.isArray(data) && data.length && typeof data[0] === "object" && data[0] !== null) {
+    return [...new Set(data.flatMap((row) => (row && typeof row === "object" ? Object.keys(row) : [])))].slice(0, 12);
+  }
+  if (!Array.isArray(data) && data && typeof data === "object") return ["key", "value"];
+  return [];
+}
+
+function renderData(data, tableKey = "") {
   if (data === null || data === undefined) return '<div class="empty">No data.</div>';
   const rowLimit = Number(state.preferences?.table_rows) || 250;
+  const keyAttr = tableKey ? ` data-table-key="${esc(tableKey)}"` : "";
   if (Array.isArray(data)) {
     if (!data.length) return '<div class="empty">No rows returned.</div>';
     if (typeof data[0] === "object" && data[0] !== null) {
-      const keys = [...new Set(data.flatMap((row) => (row && typeof row === "object" ? Object.keys(row) : [])))].slice(0, 12);
+      const keys = resultColumns(data);
       const rows = data.slice(0, rowLimit);
       const body = rows.map((row) => {
         const searchable = esc(JSON.stringify(row).toLowerCase());
-        return `<tr data-search="${searchable}">${keys.map((key) => `<td>${fmtCell(row ? row[key] : undefined)}</td>`).join("")}</tr>`;
+        return `<tr data-result-row data-search="${searchable}">${keys.map((key) => `<td>${fmtCell(row ? row[key] : undefined)}</td>`).join("")}</tr>`;
       }).join("");
-      return `<div class="table-wrap"><table class="result-table"><thead><tr>${keys.map((key) => `<th>${esc(key)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>${data.length > rowLimit ? `<div class="result-count">Showing first ${rowLimit} of ${data.length} rows. Adjust table rows in Settings.</div>` : ""}`;
+      return `<div class="table-wrap"><table class="result-table"${keyAttr}><thead><tr>${keys.map((key) => `<th>${esc(key)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>${data.length > rowLimit ? `<div class="result-count">${t("result.showingFirst", { shown: rowLimit, total: data.length })}</div>` : ""}`;
     }
-    const body = data.slice(0, rowLimit).map((item) => `<tr data-search="${esc(JSON.stringify(item).toLowerCase())}"><td>${fmtCell(item)}</td></tr>`).join("");
-    return `<div class="table-wrap"><table class="result-table"><tbody>${body}</tbody></table></div>`;
+    return `<div class="table-wrap"><table class="result-table"${keyAttr}><tbody>${data.slice(0, rowLimit).map((item) => `<tr data-result-row data-search="${esc(String(item).toLowerCase())}"><td>${fmtCell(item)}</td></tr>`).join("")}</tbody></table></div>`;
   }
   if (typeof data === "object") {
-    const rows = Object.entries(data).map(([key, value]) => `<tr data-search="${esc(`${key} ${JSON.stringify(value)}`.toLowerCase())}"><th>${esc(key)}</th><td>${fmtCell(value)}</td></tr>`).join("");
-    return `<div class="table-wrap"><table class="result-table"><tbody>${rows}</tbody></table></div>`;
+    const rows = Object.entries(data).map(([key, value]) => `<tr data-result-row data-search="${esc(`${key} ${JSON.stringify(value)}`.toLowerCase())}"><th>${esc(key)}</th><td>${fmtCell(value)}</td></tr>`).join("");
+    return `<div class="table-wrap"><table class="result-table"${keyAttr}><tbody>${rows}</tbody></table></div>`;
   }
-  return `<div class="output-block"><pre data-result-text>${esc(data)}</pre></div>`;
+  return `<div class="output-block" data-result-row data-search="${esc(String(data).toLowerCase())}"><pre>${esc(data)}</pre></div>`;
 }
 
 function resultHtml(result, options = {}) {
@@ -440,23 +451,20 @@ function resultHtml(result, options = {}) {
   const parsed = result.data !== null && result.data !== undefined;
   const command = state.byId.get(result.command);
   const canReport = Boolean(command && command.supports_reports);
+  const columns = resultColumns(result.data);
   const tools = interactive
     ? `<div class="result-actions">
         <div class="result-action-group">
-          <button class="btn btn-sm" type="button" data-copy-result>${icon("copy")} <span>Copy JSON</span></button>
-          <button class="btn btn-sm" type="button" data-copy-cli-result>${icon("terminal")} <span>${t("common.copy_cli")}</span></button>
-          <button class="btn btn-sm" type="button" data-download-result>${icon("download")} <span>Download JSON</span></button>
+          <button class="btn btn-sm" type="button" data-copy-cli-result ${command ? "" : "disabled"}>${icon("terminal")} <span>${t("result.copyCli")}</span></button>
+          <button class="btn btn-sm" type="button" data-copy-result>${icon("copy")} <span>${t("result.copyJson")}</span></button>
+          <button class="btn btn-sm" type="button" data-download-result>${icon("download")} <span>${t("result.downloadJson")}</span></button>
         </div>
         <div class="result-action-group export-control">
-          <select class="export-select" data-export-format aria-label="Export format">${exportFormatOptions()}</select>
-          <button class="btn btn-sm" type="button" data-export-result>${icon("download")} <span>Export</span></button>
+          <select class="export-select" data-export-format aria-label="${esc(t("result.exportFormat"))}">${exportFormatOptions()}</select>
+          <button class="btn btn-sm" type="button" data-export-result>${icon("download")} <span>${t("result.export")}</span></button>
         </div>
-        <button class="btn btn-sm" type="button" data-report-result ${canReport ? "" : 'disabled title="This command cannot generate reports"'}>${icon("report")} <span>Generate report</span></button>
-      </div>
-      <div class="result-tools">
-        <div class="result-search-wrap">${icon("search")}<input class="result-search" data-result-filter type="search" placeholder="${t("forms.filter_result")}" aria-label="${t("forms.filter_result")}"></div>
-        <label class="checkbox result-error-filter"><input type="checkbox" data-result-errors> ${t("forms.only_errors")}</label>
-        <span class="result-count" data-result-count></span>
+        <button class="btn btn-sm" type="button" data-save-result title="${esc(t("result.saveEncryptedHint"))}">${icon("shield")} <span>${t("result.saveEncrypted")}</span></button>
+        <button class="btn btn-sm" type="button" data-report-result ${canReport ? "" : `disabled title="${esc(t("result.reportUnavailable"))}"`}>${icon("report")} <span>${t("console.report")}</span></button>
       </div>`
     : "";
   const jsonValue = parsed ? result.data : result.stdout;
@@ -469,66 +477,82 @@ function resultHtml(result, options = {}) {
   const stderrBlock = result.stderr
     ? `<details class="stderr"><summary>stderr</summary><div class="output-block"><pre>${esc(result.stderr)}</pre></div></details>`
     : "";
+  const columnSelect = columns.length
+    ? `<select class="result-column-select" data-result-column aria-label="${esc(t("result.filterColumn"))}"><option value="">${esc(t("result.allColumns"))}</option>${columns.map((column, index) => `<option value="${index}">${esc(column)}</option>`).join("")}</select>`
+    : "";
+  const filterBar = interactive && parsed
+    ? `<div class="result-tools"><div class="result-search-wrap">${icon("search")}<input class="result-search" data-result-filter type="search" placeholder="${esc(t("result.filter"))}" aria-label="${esc(t("result.filter"))}"></div>${columnSelect}<span class="result-count" data-result-count>${Array.isArray(result.data) ? `${result.data.length} ${esc(t("result.rows"))}` : ""}</span></div>`
+    : "";
+  const output = parsed
+    ? renderData(result.data, `result:${result.command || "unknown"}`)
+    : `<div class="output-block"><pre>${esc(result.stdout || result.stderr || t("result.noOutput"))}</pre></div>`;
   return `
     <div class="result-meta">
       ${statusBadge(result.ok, result.exit_code)}
       ${badge("muted", fmtMs(result.duration_ms))}
-      ${result.timed_out ? badge("warn", "timeout") : ""}
+      ${result.timed_out ? badge("warn", t("result.timeout")) : ""}
+      ${result.encrypted_result_id ? badge("ok", t("results.encryptedBadge")) : ""}
       <span class="faint mono">${esc(result.command)}</span>
     </div>
     ${result.error ? `<p class="badge err" style="display:inline-flex">${esc(result.error)}</p>` : ""}
     ${tools}
-    ${parsed ? renderData(result.data) : `<div class="output-block"><pre data-result-text>${esc(result.stdout || result.stderr || "No output")}</pre></div>`}
+    ${filterBar}
+    ${output}
     ${jsonBlock}${rawBlock}${stderrBlock}`;
 }
 
-function applyResultFilter(root) {
-  const input = root.querySelector("[data-result-filter]");
-  const errorsOnly = Boolean(root.querySelector("[data-result-errors]")?.checked);
-  const query = String(input ? input.value : "").trim().toLowerCase();
-  const errorPattern = /(error|fail|down|timeout|critical|exception)/i;
-  let visibleRows = 0;
-  let totalRows = 0;
-  for (const row of $$(".result-table tbody tr", root)) {
-    totalRows += 1;
-    const text = String(row.dataset.search || row.textContent || "").toLowerCase();
-    const matchesQuery = !query || text.includes(query);
-    const matchesError = !errorsOnly || errorPattern.test(text);
-    const show = matchesQuery && matchesError;
-    row.classList.toggle("hidden", !show);
-    if (show) visibleRows += 1;
+async function saveResultEncrypted(result) {
+  if (!result) return;
+  try {
+    const saved = await api("/api/results", { method: "POST", body: JSON.stringify({ result }) });
+    toast(t("result.savedEncrypted"), "ok");
+    if (typeof refreshSavedResults === "function") await refreshSavedResults();
+    return saved;
+  } catch (error) {
+    toast(error.message, "err");
+    return null;
   }
-  for (const block of $$("[data-result-text]", root)) {
-    if (block._originalText === undefined) block._originalText = block.textContent;
-    if (!query && !errorsOnly) {
-      block.textContent = block._originalText;
-      continue;
+}
+
+function applyResultFilter(root, rawQuery) {
+  const query = String(rawQuery || "").trim().toLowerCase();
+  const columnSelect = root.querySelector("[data-result-column]");
+  const columnIndex = columnSelect && columnSelect.value !== "" ? Number(columnSelect.value) : null;
+  const rows = $$("[data-result-row]", root);
+  let visible = 0;
+  for (const row of rows) {
+    let haystack = row.dataset.search || row.textContent.toLowerCase();
+    if (columnIndex !== null && Number.isInteger(columnIndex)) {
+      const cell = row.cells?.[columnIndex];
+      haystack = cell ? cell.textContent.toLowerCase() : "";
     }
-    const lines = String(block._originalText || "").split("\n");
-    const filtered = lines.filter((line) => (!query || line.toLowerCase().includes(query)) && (!errorsOnly || errorPattern.test(line)));
-    block.textContent = filtered.length ? filtered.join("\n") : t("forms.no_matching");
+    const match = !query || haystack.includes(query);
+    row.classList.toggle("hidden", !match);
+    if (match) visible += 1;
   }
   const counter = root.querySelector("[data-result-count]");
-  if (counter) {
-    if (totalRows > 0) counter.textContent = `${visibleRows} / ${totalRows}`;
-    else counter.textContent = query || errorsOnly ? t("forms.no_matching") : "";
-  }
+  if (counter) counter.textContent = query ? `${visible} / ${rows.length} ${t("result.rows")}` : `${rows.length} ${t("result.rows")}`;
 }
 
 function bindResultRoot(root, getResult, onReport) {
   if (!root || root.dataset.resultBound) return;
   root.dataset.resultBound = "1";
+  if (typeof enhanceResizableTables === "function") enhanceResizableTables(root);
   root.addEventListener("click", (event) => {
     const result = getResult();
     if (!result) return;
-    if (event.target.closest("[data-copy-result]")) {
-      copyText(JSON.stringify(result.data ?? result.stdout, null, 2));
-      return;
-    }
     if (event.target.closest("[data-copy-cli-result]")) {
       const target = state.byId.get(result.command);
-      if (!target) return toast("Unknown command", "err");
+      if (!target) {
+        toast(t("result.cliUnavailable"), "err");
+        return;
+      }
       copyText(buildCliCommand(target, result.values || {}));
+      toast(t("console.cliCopied"), "ok");
+      return;
+    }
+    if (event.target.closest("[data-copy-result]")) {
+      copyText(JSON.stringify(result.data ?? result.stdout, null, 2));
       return;
     }
     if (event.target.closest("[data-download-result]")) {
@@ -541,19 +565,26 @@ function bindResultRoot(root, getResult, onReport) {
       exportResult(result, select ? select.value : "json");
       return;
     }
+    if (event.target.closest("[data-save-result]")) {
+      saveResultEncrypted(result);
+      return;
+    }
     if (event.target.closest("[data-report-result]")) {
       if (onReport) onReport(result);
     }
   });
   root.addEventListener("input", (event) => {
-    if (!event.target.closest("[data-result-filter]")) return;
-    applyResultFilter(root);
+    const input = event.target.closest("[data-result-filter]");
+    if (!input) return;
+    applyResultFilter(root, input.value);
   });
   root.addEventListener("change", (event) => {
-    if (!event.target.closest("[data-result-errors]")) return;
-    applyResultFilter(root);
+    const select = event.target.closest("[data-result-column]");
+    if (!select) return;
+    applyResultFilter(root, root.querySelector("[data-result-filter]")?.value || "");
   });
-  if (root.querySelector("[data-result-filter], [data-result-errors]")) applyResultFilter(root);
+  const initialInput = root.querySelector("[data-result-filter]");
+  if (initialInput) applyResultFilter(root, initialInput.value);
 }
 
 async function exportResult(result, format) {
@@ -595,12 +626,27 @@ async function runCommandFromForm({ form, command, button, resultRoot, setResult
   }
   if (resultRoot) resultRoot.innerHTML = `<div class="empty"><span class="spinner"></span> Executing ${esc(command.id)}…</div>`;
   try {
+    const runtimeField = form.querySelector("[data-runtime]");
+    const runtime = runtimeField ? runtimeField.value : "auto";
+    const payload = { command: command.id, values: collected.values, runtime };
+    const encryptToggle = resultRoot && resultRoot.id === "console-result" ? $("#console-encrypt-result") : null;
+    if (encryptToggle) payload.encrypt = Boolean(encryptToggle.checked);
     const result = await api("/api/run", {
       method: "POST",
-      body: JSON.stringify({ command: command.id, values: collected.values }),
+      body: JSON.stringify(payload),
     });
     setResult?.(result);
-    if (resultRoot) resultRoot.innerHTML = resultHtml(result);
+    if (result.encrypted_result_id) {
+      toast(t("result.savedEncrypted"), "ok");
+      if (typeof refreshSavedResults === "function") refreshSavedResults();
+    }
+    if (resultRoot) {
+      resultRoot.innerHTML = resultHtml(result);
+      if (typeof enhanceResizableTables === "function") enhanceResizableTables(resultRoot);
+      const filter = resultRoot.querySelector("[data-result-filter]");
+      if (filter) applyResultFilter(resultRoot, filter.value);
+    }
+    if (typeof recordConsoleHistory === "function") recordConsoleHistory(command.id, collected.values);
     onSuccess?.(result);
     loadOverview().catch(() => {});
   } catch (error) {
@@ -627,7 +673,9 @@ function bindCommandForm({ form, command, prefix = "", resultRoot, getResult, se
   form.querySelector(`#${prefix}copy-cli`)?.addEventListener("click", () => {
     const collected = collectValues(command, form);
     if (collected.error) return toast(collected.error, "err");
-    copyText(buildCliCommand(command, collected.values));
+    const runtime = form.querySelector("[data-runtime]")?.value || "auto";
+    copyText(buildCliCommand(command, collected.values, runtime));
+    toast(t("console.cliCopied"), "ok");
   });
   form.querySelector(`#${prefix}add-pipeline`)?.addEventListener("click", () => {
     const collected = collectValues(command, form);

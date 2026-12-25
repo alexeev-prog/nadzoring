@@ -38,24 +38,46 @@ Key Features
   with allow/block argument policies, timeouts and presets
 - **Portable Pipelines** — stage-aware YAML/JSON pipelines with conditions,
   inputs/variables, data passing by step id, artifacts, logs, CLI
-  import/export and CI/CD-style dashboard runs
+  import/export, CI/CD-style dashboard runs and conversion to **GitHub
+  Actions** and **GitLab CI/CD** configurations
+- **Cryptography** — offline symmetric/asymmetric encryption, keys,
+  certificates, signatures, SSH tools, TLS/SSH audits, cryptographic policy
+  checks and a visual Alice → Bob workflow with random names, graph, timing
+  charts and secret-free preview in the dashboard
 - **Configuration File** — optional ``nadzoring.toml`` with CLI, timeout, DNS,
   monitoring, thirdparty and dashboard defaults
 - **Watch Mode** — repeated runs with per-row change annotations
 - **Multiple Output Formats** — ``table``, ``json``, ``csv``, ``html``,
   ``html_table``, ``yaml``, ``markdown``.
-- **Local Web Dashboard** — typed forms for every CLI command, network
-  monitoring tab with scheduled chart widgets, latency/status charts,
-  Prometheus ``/metrics`` endpoint, Prometheus/Grafana/CSV/Markdown/YAML
-  export, extended server-side preferences, persistent reports, activity logs,
-  search, pipelines and optional password + TOTP login.
+- **Local Web Dashboard** — typed forms for every CLI command, tabbed
+  views (cryptography workflow, pipelines, automation, settings, tools),
+  resizable panels and tables, network monitoring with scheduled chart
+  widgets, latency/status charts, Prometheus ``/metrics`` endpoint,
+  Prometheus/Grafana/CSV/Markdown/YAML export, extended server-side
+  customization, persistent reports, activity logs, search, pipelines and
+  optional password + TOTP login.
 - **Deployment integrations** — Docker/Compose, Nginx TLS reverse proxy,
   Prometheus scrape config, provisioned Grafana dashboard, Kubernetes
   Deployments/Ingress/NetworkPolicy/ServiceMonitor and hardened systemd unit
   with a complete deployment guide.
 - **Web Authentication & Auditing** — scrypt passwords, RFC 6238 TOTP, CSRF
   protection, rate-limited login, security headers and redacted audit logs.
+- **OWASP 2026 Self-Audit (Web + GenAI/Agentic)** — static source controls plus
+  runtime hardening checks for OWASP Top 10:2025, GenAI LLM Top 10:2026 and
+  Agentic Applications 2026, with severity/risk analysis, prioritized findings
+  and recommendations; exposed in the dashboard OWASP view, filtered
+  `GET /api/security/owasp` API, JSON/Markdown download via
+  `GET /api/security/owasp/export` and `nadzoring security owasp`.
 - **Cross-Platform** — Linux, Windows, macOS
+- **Guides & Benchmarks** — practical user guide, full pipeline schema/CI
+  conversion guide, cryptography and security handbooks, production
+  deployment recipes, and reproducible real-data benchmarks with recorded
+  results.
+
+Start with :doc:`user_guide` for workflows and configuration, then use
+:doc:`pipelines`, :doc:`cryptography`, :doc:`security`, :doc:`deployment`
+and :doc:`benchmarks` for deep dives. Command options are in the
+:doc:`commands/all_commands` reference.
 
 ----
 
@@ -72,6 +94,17 @@ Key Features
    deployment
 
 .. toctree::
+   :maxdepth: 2
+   :caption: Guides
+
+   user_guide
+   pipelines
+   cryptography
+   security
+   rust_native
+   benchmarks
+
+.. toctree::
    :maxdepth: 3
    :caption: Command Reference
 
@@ -80,6 +113,10 @@ Key Features
    commands/dns
    commands/network
    commands/security
+   commands/crypto
+   commands/infosec
+   commands/pentest
+   commands/networking
    commands/block
    commands/monitor
    commands/history
@@ -140,6 +177,11 @@ Command Groups at a Glance
        ``subdomains``, ``watch-ssl``, ``check-caa``, ``check-hsts``,
        ``ct-log``, ``check-open-ports``, ``check-dane``,
        ``password-strength``
+   * - ``crypto``
+     - ``encrypt``, ``decrypt``, ``asym-encrypt``, ``asym-decrypt``,
+       ``keygen``, ``cert-create``, ``cert-inspect``, ``sign``, ``verify``,
+       ``ssh-keygen``, ``ssh-fingerprint``, ``random``, ``tls-audit``,
+       ``https-audit``, ``ssh-banner``
    * - ``arp``
      - ``cache``, ``detect-spoofing``, ``monitor-spoofing``, ``scan``
    * - ``block`` / ``rkn``

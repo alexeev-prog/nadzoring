@@ -17,12 +17,39 @@ _SENSITIVE_KEYS: frozenset[str] = frozenset({
     "password",
     "secret",
     "token",
+    "token_hash",
     "csrf",
     "cookie",
     "session",
     "totp",
+    "passphrase",
+    "private_key",
+    "authorization",
+    "api_key",
+    "access_token",
+    "credential",
+    "signature",
 })
+_SENSITIVE_SUFFIXES: tuple[str, ...] = (
+    "_password",
+    "_secret",
+    "_token",
+    "_passphrase",
+    "_private_key",
+    "_api_key",
+    "_access_token",
+    "_credential",
+    "_signature",
+)
 _MAX_READ_LIMIT: int = 1000
+
+
+def _is_sensitive_key(key: Any) -> bool:
+    """Return whether a structured-log key holds secret material."""
+    lowered = str(key).lower()
+    if lowered in _SENSITIVE_KEYS or lowered.endswith(_SENSITIVE_SUFFIXES):
+        return True
+    return any(marker in lowered for marker in ("password", "passphrase", "private_key"))
 
 
 def default_log_path() -> Path:
@@ -45,7 +72,7 @@ def redact(value: Any) -> Any:
     """
     if isinstance(value, dict):
         return {
-            str(key): "[redacted]" if any(marker in str(key).lower() for marker in _SENSITIVE_KEYS) else redact(item)
+            str(key): "[redacted]" if _is_sensitive_key(key) else redact(item)
             for key, item in value.items()
         }
     if isinstance(value, list | tuple):
@@ -115,7 +142,7 @@ class EventLog:
             lines = self.path.read_text(encoding="utf-8").splitlines()
         except FileNotFoundError:
             return []
-        except OSError as exc:
+        except (OSError, UnicodeDecodeError) as exc:
             logger.warning("Cannot read web event log %s: %s", self.path, exc)
             return []
         records: list[dict[str, Any]] = []

@@ -4,6 +4,7 @@ import os
 
 import click
 
+from nadzoring._native import RUNTIMES, get_runtime, native_available, set_runtime
 from nadzoring.commands import (
     arp_group,
     asn_group,
@@ -11,13 +12,17 @@ from nadzoring.commands import (
     completion_group,
     config_group,
     core_group,
+    crypto_group,
     dns_group,
     history_group,
     http_group,
+    infosec_group,
     is_down_command,
     isitup_group,
     monitor_group,
     network_group,
+    networking_group,
+    pentest_group,
     pipeline_group,
     security_group,
     thirdparty_group,
@@ -39,6 +44,12 @@ from nadzoring.utils.decorators import _setup_global_proxy
 )
 @click.option("--proxy", default=None, help="Proxy URL applied to every command.")
 @click.option(
+    "--runtime",
+    type=click.Choice(RUNTIMES, case_sensitive=False),
+    default=None,
+    help="Accelerated helpers runtime: auto (Rust if installed), native (require Rust) or python.",
+)
+@click.option(
     "--interactive",
     "-i",
     is_flag=True,
@@ -48,11 +59,21 @@ from nadzoring.utils.decorators import _setup_global_proxy
     help="Start an interactive shell.",
 )
 @click.pass_context
-def cli(ctx: click.Context, config_path: str | None, proxy: str | None) -> None:
+def cli(ctx: click.Context, config_path: str | None, proxy: str | None, runtime: str | None) -> None:
     """FOSS tool for detecting website blocks, downdetecting and network analysis."""
     config = load_config(config_path)
     ctx.ensure_object(dict)
     ctx.obj["config"] = config
+    if runtime is not None:
+        mode = runtime.lower()
+        if mode == "native" and not native_available():
+            raise click.ClickException(
+                "Rust native acceleration is not installed; install nadzoring[native] "
+                "or use --runtime python",
+            )
+        previous_runtime = get_runtime()
+        set_runtime(mode)
+        ctx.call_on_close(lambda: set_runtime(previous_runtime))
     effective_proxy = proxy or os.environ.get(PROXY_ENV_VAR) or config.proxy
     if effective_proxy:
         _setup_global_proxy(effective_proxy)
@@ -62,6 +83,10 @@ cli.add_command(network_group)
 cli.add_command(dns_group)
 cli.add_command(arp_group)
 cli.add_command(security_group)
+cli.add_command(infosec_group)
+cli.add_command(crypto_group)
+cli.add_command(pentest_group)
+cli.add_command(networking_group)
 cli.add_command(thirdparty_group)
 cli.add_command(block_group)
 cli.add_command(block_group, name="rkn")

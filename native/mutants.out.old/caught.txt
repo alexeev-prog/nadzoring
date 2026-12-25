@@ -1,0 +1,231 @@
+src/lib.rs:58:5: replace is_base64ish -> bool with true
+src/lib.rs:58:5: replace is_base64ish -> bool with false
+src/lib.rs:60:80: replace || with && in is_base64ish
+src/lib.rs:60:60: replace || with && in is_base64ish
+src/lib.rs:60:73: replace == with != in is_base64ish
+src/lib.rs:60:93: replace == with != in is_base64ish
+src/lib.rs:64:5: replace strip_final_newline -> &str with ""
+src/lib.rs:64:5: replace strip_final_newline -> &str with "xyzzy"
+src/lib.rs:68:5: replace match_crypt -> bool with true
+src/lib.rs:68:5: replace match_crypt -> bool with false
+src/lib.rs:75:40: replace || with && in match_crypt
+src/lib.rs:75:29: replace > with == in match_crypt
+src/lib.rs:75:29: replace > with < in match_crypt
+src/lib.rs:75:29: replace > with >= in match_crypt
+src/lib.rs:75:43: delete ! in match_crypt
+src/lib.rs:79:54: replace != with == in match_crypt
+src/lib.rs:82:31: replace || with && in match_crypt
+src/lib.rs:82:20: replace < with == in match_crypt
+src/lib.rs:82:20: replace < with > in match_crypt
+src/lib.rs:82:20: replace < with <= in match_crypt
+src/lib.rs:82:34: delete ! in match_crypt
+src/lib.rs:90:5: replace identify_hash -> Option<&'static str> with None
+src/lib.rs:90:5: replace identify_hash -> Option<&'static str> with Some("")
+src/lib.rs:90:5: replace identify_hash -> Option<&'static str> with Some("xyzzy")
+src/lib.rs:101:17: replace && with || in identify_hash
+src/lib.rs:100:17: replace && with || in identify_hash
+src/lib.rs:99:17: replace && with || in identify_hash
+src/lib.rs:98:17: replace && with || in identify_hash
+src/lib.rs:97:28: replace == with != in identify_hash
+src/lib.rs:100:29: replace == with != in identify_hash
+src/lib.rs:118:13: delete match arm 32 in identify_hash
+src/lib.rs:119:13: delete match arm 40 in identify_hash
+src/lib.rs:120:13: delete match arm 64 in identify_hash
+src/lib.rs:121:13: delete match arm 128 in identify_hash
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 0, true, true, true, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 0, true, true, true, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 0, true, true, false, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 0, true, true, false, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 0, true, false, true, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 0, true, false, true, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 0, true, false, false, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 0, true, false, false, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 0, false, true, true, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 0, false, true, true, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 0, false, true, false, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 0, false, true, false, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 0, false, false, true, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 0, false, false, true, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 0, false, false, false, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 0, false, false, false, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 1, true, true, true, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 1, true, true, true, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 1, true, true, false, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 1, true, true, false, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 1, true, false, true, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 1, true, false, true, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 1, true, false, false, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 1, true, false, false, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 1, false, true, true, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 1, false, true, true, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 1, false, true, false, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 1, false, true, false, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 1, false, false, true, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 1, false, false, true, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 1, false, false, false, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (0, 1, false, false, false, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 0, true, true, true, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 0, true, true, true, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 0, true, true, false, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 0, true, true, false, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 0, true, false, true, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 0, true, false, true, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 0, true, false, false, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 0, true, false, false, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 0, false, true, true, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 0, false, true, true, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 0, false, true, false, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 0, false, true, false, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 0, false, false, true, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 0, false, false, true, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 0, false, false, false, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 0, false, false, false, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 1, true, true, true, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 1, true, true, true, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 1, true, true, false, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 1, true, true, false, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 1, true, false, true, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 1, true, false, true, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 1, true, false, false, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 1, true, false, false, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 1, false, true, true, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 1, false, true, true, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 1, false, true, false, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 1, false, true, false, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 1, false, false, true, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 1, false, false, true, 1)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 1, false, false, false, 0)
+src/lib.rs:130:5: replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 1, false, false, false, 1)
+src/lib.rs:142:19: delete ! in password_metrics
+src/lib.rs:148:22: replace += with -= in password_metrics
+src/lib.rs:148:22: replace += with *= in password_metrics
+src/lib.rs:151:22: replace += with -= in password_metrics
+src/lib.rs:151:22: replace += with *= in password_metrics
+src/lib.rs:154:22: replace += with -= in password_metrics
+src/lib.rs:154:22: replace += with *= in password_metrics
+src/lib.rs:157:22: replace += with -= in password_metrics
+src/lib.rs:157:22: replace += with *= in password_metrics
+src/lib.rs:159:21: replace == with != in password_metrics
+src/lib.rs:165:33: replace <= with > in password_metrics
+src/lib.rs:165:60: replace / with % in password_metrics
+src/lib.rs:165:60: replace / with * in password_metrics
+src/lib.rs:171:21: replace == with != in password_metrics
+src/lib.rs:172:24: replace += with -= in password_metrics
+src/lib.rs:172:24: replace += with *= in password_metrics
+src/lib.rs:177:23: replace >= with < in password_metrics
+src/lib.rs:192:34: replace += with -= in password_metrics
+src/lib.rs:192:34: replace += with *= in password_metrics
+src/lib.rs:275:5: replace validate_domain -> bool with true
+src/lib.rs:275:5: replace validate_domain -> bool with false
+src/lib.rs:275:31: replace > with == in validate_domain
+src/lib.rs:275:31: replace > with < in validate_domain
+src/lib.rs:275:31: replace > with >= in validate_domain
+src/lib.rs:284:33: replace || with && in validate_domain
+src/lib.rs:284:28: replace == with != in validate_domain
+src/lib.rs:284:52: replace > with == in validate_domain
+src/lib.rs:284:52: replace > with < in validate_domain
+src/lib.rs:284:52: replace > with >= in validate_domain
+src/lib.rs:287:35: replace || with && in validate_domain
+src/lib.rs:290:12: delete ! in validate_domain
+src/lib.rs:292:64: replace || with && in validate_domain
+src/lib.rs:292:77: replace == with != in validate_domain
+src/lib.rs:302:5: replace validate_ipv4 -> bool with true
+src/lib.rs:302:5: replace validate_ipv4 -> bool with false
+src/lib.rs:307:5: replace validate_ipv6 -> bool with true
+src/lib.rs:307:5: replace validate_ipv6 -> bool with false
+src/lib.rs:312:5: replace validate_ip -> bool with true
+src/lib.rs:312:5: replace validate_ip -> bool with false
+src/lib.rs:317:5: replace validate_domains -> Vec<bool> with vec![]
+src/lib.rs:317:5: replace validate_domains -> Vec<bool> with vec![true]
+src/lib.rs:317:5: replace validate_domains -> Vec<bool> with vec![false]
+src/lib.rs:322:5: replace validate_ips -> Vec<bool> with vec![]
+src/lib.rs:322:5: replace validate_ips -> Vec<bool> with vec![true]
+src/lib.rs:322:5: replace validate_ips -> Vec<bool> with vec![false]
+src/lib.rs:379:5: replace sanitize_name -> String with String::new()
+src/lib.rs:379:5: replace sanitize_name -> String with "xyzzy".into()
+src/lib.rs:383:46: replace || with && in sanitize_name
+src/lib.rs:383:59: replace == with != in sanitize_name
+src/lib.rs:386:19: delete ! in sanitize_name
+src/lib.rs:406:5: replace escape_label -> String with String::new()
+src/lib.rs:406:5: replace escape_label -> String with "xyzzy".into()
+src/lib.rs:416:5: replace slugify -> String with String::new()
+src/lib.rs:416:5: replace slugify -> String with "xyzzy".into()
+src/lib.rs:420:66: replace || with && in slugify
+src/lib.rs:420:46: replace || with && in slugify
+src/lib.rs:420:59: replace == with != in slugify
+src/lib.rs:420:79: replace == with != in slugify
+src/lib.rs:423:19: delete ! in slugify
+src/lib.rs:428:71: replace || with && in slugify
+src/lib.rs:428:64: replace == with != in slugify
+src/lib.rs:428:84: replace == with != in slugify
+src/lib.rs:441:5: replace env_key -> String with String::new()
+src/lib.rs:441:5: replace env_key -> String with "xyzzy".into()
+src/lib.rs:444:46: replace || with && in env_key
+src/lib.rs:444:59: replace == with != in env_key
+src/lib.rs:447:19: delete ! in env_key
+src/lib.rs:462:5: replace shlex_quote -> String with String::new()
+src/lib.rs:462:5: replace shlex_quote -> String with "xyzzy".into()
+src/lib.rs:467:13: replace || with && in shlex_quote
+src/lib.rs:475:22: replace == with != in shlex_quote
+src/lib.rs:487:5: replace strip_ansi -> String with String::new()
+src/lib.rs:487:5: replace strip_ansi -> String with "xyzzy".into()
+src/lib.rs:490:17: replace < with == in strip_ansi
+src/lib.rs:490:17: replace < with > in strip_ansi
+src/lib.rs:490:17: replace < with <= in strip_ansi
+src/lib.rs:491:60: replace && with || in strip_ansi
+src/lib.rs:491:25: replace == with != in strip_ansi
+src/lib.rs:491:46: replace < with == in strip_ansi
+src/lib.rs:491:46: replace < with > in strip_ansi
+src/lib.rs:491:46: replace < with <= in strip_ansi
+src/lib.rs:491:42: replace + with - in strip_ansi
+src/lib.rs:491:42: replace + with * in strip_ansi
+src/lib.rs:491:80: replace == with != in strip_ansi
+src/lib.rs:491:75: replace + with - in strip_ansi
+src/lib.rs:491:75: replace + with * in strip_ansi
+src/lib.rs:492:36: replace + with - in strip_ansi
+src/lib.rs:492:36: replace + with * in strip_ansi
+src/lib.rs:493:40: replace && with || in strip_ansi
+src/lib.rs:493:26: replace < with == in strip_ansi
+src/lib.rs:493:26: replace < with > in strip_ansi
+src/lib.rs:493:26: replace < with <= in strip_ansi
+src/lib.rs:494:24: replace += with -= in strip_ansi
+src/lib.rs:496:40: replace && with || in strip_ansi
+src/lib.rs:496:26: replace < with == in strip_ansi
+src/lib.rs:496:26: replace < with > in strip_ansi
+src/lib.rs:496:26: replace < with <= in strip_ansi
+src/lib.rs:497:24: replace += with -= in strip_ansi
+src/lib.rs:499:37: replace && with || in strip_ansi
+src/lib.rs:499:23: replace < with == in strip_ansi
+src/lib.rs:499:23: replace < with > in strip_ansi
+src/lib.rs:499:23: replace < with <= in strip_ansi
+src/lib.rs:500:32: replace + with - in strip_ansi
+src/lib.rs:500:32: replace + with * in strip_ansi
+src/lib.rs:512:5: replace parse_mac -> Option<(String, String, bool, bool)> with None
+src/lib.rs:512:5: replace parse_mac -> Option<(String, String, bool, bool)> with Some((String::new(), String::new(), true, true))
+src/lib.rs:512:5: replace parse_mac -> Option<(String, String, bool, bool)> with Some((String::new(), String::new(), true, false))
+src/lib.rs:512:5: replace parse_mac -> Option<(String, String, bool, bool)> with Some((String::new(), String::new(), false, true))
+src/lib.rs:512:5: replace parse_mac -> Option<(String, String, bool, bool)> with Some((String::new(), String::new(), false, false))
+src/lib.rs:512:5: replace parse_mac -> Option<(String, String, bool, bool)> with Some((String::new(), "xyzzy".into(), true, true))
+src/lib.rs:512:5: replace parse_mac -> Option<(String, String, bool, bool)> with Some((String::new(), "xyzzy".into(), true, false))
+src/lib.rs:512:5: replace parse_mac -> Option<(String, String, bool, bool)> with Some((String::new(), "xyzzy".into(), false, true))
+src/lib.rs:512:5: replace parse_mac -> Option<(String, String, bool, bool)> with Some((String::new(), "xyzzy".into(), false, false))
+src/lib.rs:512:5: replace parse_mac -> Option<(String, String, bool, bool)> with Some(("xyzzy".into(), String::new(), true, true))
+src/lib.rs:512:5: replace parse_mac -> Option<(String, String, bool, bool)> with Some(("xyzzy".into(), String::new(), true, false))
+src/lib.rs:512:5: replace parse_mac -> Option<(String, String, bool, bool)> with Some(("xyzzy".into(), String::new(), false, true))
+src/lib.rs:512:5: replace parse_mac -> Option<(String, String, bool, bool)> with Some(("xyzzy".into(), String::new(), false, false))
+src/lib.rs:512:5: replace parse_mac -> Option<(String, String, bool, bool)> with Some(("xyzzy".into(), "xyzzy".into(), true, true))
+src/lib.rs:512:5: replace parse_mac -> Option<(String, String, bool, bool)> with Some(("xyzzy".into(), "xyzzy".into(), true, false))
+src/lib.rs:512:5: replace parse_mac -> Option<(String, String, bool, bool)> with Some(("xyzzy".into(), "xyzzy".into(), false, true))
+src/lib.rs:512:5: replace parse_mac -> Option<(String, String, bool, bool)> with Some(("xyzzy".into(), "xyzzy".into(), false, false))
+src/lib.rs:516:40: replace || with && in parse_mac
+src/lib.rs:522:31: replace || with && in parse_mac
+src/lib.rs:522:25: replace != with == in parse_mac
+src/lib.rs:522:34: delete ! in parse_mac
+src/lib.rs:527:46: replace + with - in parse_mac
+src/lib.rs:527:46: replace + with * in parse_mac
+src/lib.rs:530:36: replace != with == in parse_mac
+src/lib.rs:530:28: replace & with | in parse_mac
+src/lib.rs:530:28: replace & with ^ in parse_mac
+src/lib.rs:531:47: replace != with == in parse_mac
+src/lib.rs:531:39: replace & with | in parse_mac
+src/lib.rs:531:39: replace & with ^ in parse_mac

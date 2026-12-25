@@ -10,13 +10,75 @@ The dashboard can execute local CLI commands with the privileges of its service
 account. Run it as a dedicated unprivileged user, keep it behind TLS, configure
 authentication and use a metrics bearer token when scraping Prometheus.
 
+Deployment options at a glance
+------------------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 38 40
+
+   * - Method
+     - Best for
+     - Notes
+   * - systemd on the host
+     - A single Linux server with a reverse proxy already installed.
+     - Hardened unit in ``deploy/systemd/nadzoring-web.service``; XDG state
+       and config under ``/var/lib/nadzoring``.
+   * - Docker
+     - Reproducible single-container deployment, CI smoke tests.
+     - ``deploy/docker/Dockerfile`` builds a non-root image with healthcheck;
+       mount config/state volumes and create a dashboard user first.
+   * - Docker Compose
+     - Complete local/private stack with TLS, Prometheus and Grafana.
+     - ``deploy/docker-compose.yml`` starts dashboard, Nginx, Prometheus and
+       Grafana on an internal bridge network.
+   * - Kubernetes
+     - Cluster deployments with PVC persistence and Prometheus Operator.
+     - ``deploy/kubernetes/nadzoring.yaml`` and ``servicemonitor.yaml``;
+       single replica because state is local JSON/JSONL on a RWO volume.
+   * - Native Python process
+     - Development and local-only single-user use.
+     - ``nadzoring web serve`` on loopback; no TLS or auth until configured.
+
+Typical production topology::
+
+   Internet / VPN / reverse proxy
+               |
+               v
+   Nginx or Caddy (TLS 1.2/1.3, HSTS, 1 MB body limit, 650 s proxy read)
+               |
+               v
+   Nadzoring dashboard (127.0.0.1:8765, non-root service user)
+      |             |                  |
+      v             v                  v
+   state/       config/            reports/
+   pipelines,   nadzoring.toml,    generated HTML/CSV/
+   history,     web_auth.json,     JSON/Markdown
+   events,      storage.key,
+   artifacts    metrics token
+               |
+               v
+   Prometheus (bearer token) -> Grafana (provisioned overview dashboard)
+
+Only the reverse proxy should be reachable from untrusted networks. Keep the
+dashboard port on loopback/private network and avoid exposing ``/metrics``
+publicly. See :doc:`security` for the threat model, :doc:`web_dashboard` for
+API details and :doc:`rust_native` for installing the optional Rust backend
+(``pip install 'nadzoring[native]'``; disable with ``NADZORING_DISABLE_NATIVE=1``).
+
 Production checklist
 --------------------
 
-1. Create an authentication store before starting a remote or containerized
-   instance::
+1. Create a dashboard user (authentication store) before starting a remote or
+   containerized instance::
 
       nadzoring web auth setup --username admin
+
+   The command prompts for a password, prints the TOTP secret and provisioning
+   URI once, and stores the owner-only credential file at
+   ``$XDG_CONFIG_HOME/nadzoring/web_auth.json``. The dashboard sign-in form is
+   shown only when this valid user exists. Never use ``nadzoring web serve
+   --debug`` in production: it launches without authentication.
 
 2. Start the dashboard bound to loopback or a private container network with
    ``--cookie-secure`` behind HTTPS.
@@ -62,6 +124,71 @@ If neither token is configured, ``/metrics`` still requires a dashboard session
 when authentication is enabled. In local no-auth mode it is publicly readable
 on the loopback interface.
 
+Complete ``[web]`` option reference:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 18 58
+
+   * - TOML key / CLI flag
+     - Default
+     - Purpose
+   * - ``host`` / ``--host``
+     - ``127.0.0.1``
+     - Bind address. Remote binds require ``--allow-remote`` plus valid auth
+       (or explicit ``--insecure-remote``).
+   * - ``port`` / ``--port``
+     - ``8765``
+     - TCP port (1–65535).
+   * - ``auth_file`` / ``--auth-file``
+     - ``$XDG_CONFIG_HOME/nadzoring/web_auth.json``
+     - Password + TOTP credential store path.
+   * - ``reports_dir`` / ``--reports-dir``
+     - ``$XDG_STATE_HOME/nadzoring/reports``
+     - Stored generated reports and ``index.json``.
+   * - ``log_file`` / ``--log-file``
+     - ``$XDG_STATE_HOME/nadzoring/web-events.jsonl``
+     - Activity/audit JSONL log; sibling state files live next to it.
+   * - ``session_hours`` / ``--session-hours``
+     - ``24.0``
+     - Session lifetime in hours (0.01–720 via CLI).
+   * - ``cookie_secure`` / ``--cookie-secure``
+     - ``false``
+     - Mark session cookie ``Secure`` and emit HSTS; enable behind HTTPS.
+   * - ``metrics_enabled``
+     - ``true``
+     - Expose ``GET /metrics`` Prometheus endpoint.
+   * - ``metrics_token``
+     - unset
+     - Bearer token for ``/metrics``. Prefer environment/secret file.
+   * - ``--debug``
+     - off
+     - Disable authentication for loopback development. Never use in
+       production; remote bind also requires ``--insecure-remote``.
+
+Environment variables:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 66
+
+   * - Variable
+     - Effect
+   * - ``NADZORING_CONFIG``
+     - Path to ``nadzoring.toml`` when ``--config`` is not passed.
+   * - ``NADZORING_METRICS_TOKEN``
+     - Literal bearer token for ``/metrics``; overrides file value.
+   * - ``NADZORING_METRICS_TOKEN_FILE``
+     - Path to an owner-only file containing the metrics token (used when the
+       literal variable is unset; whitespace trimmed).
+   * - ``NADZORING_PROXY``
+     - Default HTTP/HTTPS/SOCKS proxy for diagnostics.
+   * - ``XDG_STATE_HOME`` / ``XDG_CONFIG_HOME``
+     - Relocate state and config directories (used by container/systemd
+       units).
+   * - ``NADZORING_CONFIG`` and CLI flags
+     - Always take precedence for the corresponding settings.
+
 Health checks
 -------------
 
@@ -70,6 +197,15 @@ Health checks
 Kubernetes ``readinessProbe``/``livenessProbe`` and Nginx upstream checks.
 ``GET /api/auth/status`` is public and reports auth configuration without
 secrets.
+
+SMOKE CHECK after every deployment::
+
+   curl -fsS http://127.0.0.1:8765/api/health
+   curl -fsS http://127.0.0.1:8765/api/auth/status
+   curl -fsS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8765/metrics | head
+   # Through the public HTTPS proxy:
+   curl -fsSI https://nadzoring.example.com/ | grep -i strict-transport-security
+   curl -fsS https://nadzoring.example.com/api/health
 
 Docker
 ------
@@ -175,6 +311,27 @@ Install it as ``/etc/nginx/conf.d/nadzoring.conf`` and run ``nginx -t`` before
 reloading. Replace ``nadzoring.example.com`` and certificate paths with your
 values. Keep the dashboard service on a private network or ``127.0.0.1:8765``;
 do not expose port 8765 directly when Nginx is the public edge.
+
+Caddy alternative (automatic TLS, minimal setup)::
+
+   dashboard.example.com {
+       encode zstd gzip
+       reverse_proxy 127.0.0.1:8765
+       header {
+           Strict-Transport-Security "max-age=31536000; includeSubDomains"
+           X-Content-Type-Options nosniff
+           X-Frame-Options DENY
+           Referrer-Policy no-referrer
+           Permissions-Policy "geolocation=(), microphone=(), camera=()"
+           -Server
+       }
+   }
+
+Caddy terminates TLS and forwards ``X-Forwarded-For``/``X-Forwarded-Proto``
+automatically. Keep ``client_max_body_size``/request limits aligned with the
+application's 1 MB JSON limit and set proxy read timeout above 600 seconds for
+long commands. Enable ``--cookie-secure`` on the dashboard service when TLS is
+terminated upstream.
 
 Prometheus
 ----------
@@ -325,16 +482,67 @@ Backup, upgrade and troubleshooting
 State to back up:
 
 - ``$XDG_STATE_HOME/nadzoring/`` — ``preferences.json``,
-  ``monitoring_widgets.json``, ``pipelines.json``, ``pipeline-runs.json``,
-  ``pipeline-artifacts/``, ``history.jsonl``, ``web-events.jsonl``,
-  ``reports/``;
+  ``monitoring_widgets.json``, ``pipelines.json``,
+  ``pipeline-versions.json``, ``pipeline-runs.json``,
+  ``pipeline-artifacts/``, ``alerts.json``, ``notifications.json``,
+  ``api_tokens.json``, ``results/``, ``history.jsonl``, ``web-events.jsonl``,
+  ``reports/`` and (when encryption at rest is enabled) ``storage.key``;
 - ``$XDG_CONFIG_HOME/nadzoring/`` — ``web_auth.json`` and
   ``nadzoring.toml``.
 
-Stop the dashboard or snapshot the volume consistently before copying. Keep
-the auth file mode ``0600`` and store backups encrypted. To upgrade, build or
-pull the new image/package, run tests, keep the same volumes and restart; JSON
-state files are backward-compatible and written atomically.
+Stop the dashboard or snapshot the volume consistently before copying. Never
+commit secrets. Keep the auth file and ``storage.key`` mode ``0600`` and store
+backups encrypted. Back up ``storage.key`` **separately** from encrypted state
+files; without it encrypted pipelines/results/artifacts cannot be recovered.
+
+Application-level backup/export through the dashboard (Automation -> Backup or
+``GET /api/backup/export``) produces a validated JSON bundle of preferences,
+UI state, pipelines, versions, runs, artifacts, monitoring widgets, alerts,
+notifications, token hashes and third-party configuration. Import validates
+size/sections and atomically restores live state. The bundle does **not**
+replace filesystem backups of ``web_auth.json``, ``storage.key``, reports or
+external state.
+
+Recommended backup commands::
+
+   # Stop or pause writes, then snapshot state and config
+   systemctl stop nadzoring-web          # or scale the deployment to 0
+   tar -C /var/lib/nadzoring -czf nadzoring-state-$(date +%F).tar.gz state
+   tar -C /var/lib/nadzoring -czf nadzoring-config-$(date +%F).tar.gz config
+   systemctl start nadzoring-web
+   # Store archives encrypted (age, gpg, KMS) and test a restore regularly.
+
+Restore into a fresh directory, verify ownership (UID 10001 in the container;
+the service user on the host), start the service and check
+``/api/health`` and the dashboard.
+
+To upgrade: back up first, build or pull the new image/package, run the test
+suite and ``nadzoring security owasp --strict``, keep the same volumes/config,
+and restart. JSON/JSONL state files are backward-compatible, written atomically
+and existing plaintext state remains readable after enabling encryption at
+rest. Roll back by redeploying the previous image/package with the matching
+backup; do not downgrade a state file that was written by a newer incompatible
+version without a backup.
+
+Scaling and capacity
+--------------------
+
+- Dashboard state is local JSON/JSONL on disk; run **one replica** per state
+  directory. Do not share a state volume between concurrent dashboard
+  processes. For high availability, put a read-only replica behind a load
+  balancer with separate state only for read-only queries, or externalize state
+  in a future release.
+- The dashboard limits JSON bodies to 1 MB, command output to 2 MB, timeouts
+  to 600 s and monitoring chart widgets to a bounded count. Keep reverse proxy
+  read timeouts at ~650 s so long reports/pipelines are not cut off.
+- Typical small team usage fits in 1 CPU / 512 MiB–1 GiB RAM with a few
+  hundred MB of state; network scanning and large report sets increase disk and
+  CPU use. Monitor disk usage for ``pipeline-artifacts/``, ``reports/``,
+  ``results/``, history and event logs, and configure retention limits.
+- Prometheus scrapes ``/metrics`` every 15 s by example; keep the metrics
+  token file readable only by Prometheus and the dashboard.
+- ``NET_RAW``/``CAP_NET_RAW`` is needed for ICMP ping and ARP features; drop it
+  when only HTTP/TCP/DNS checks are deployed.
 
 Troubleshooting tips:
 

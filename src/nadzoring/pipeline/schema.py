@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 import re
 from typing import Any
 
+from nadzoring._native import RUNTIMES
 from nadzoring.pipeline.conditions import validate_condition
 
 PIPELINE_VERSION: int = 1
@@ -21,8 +23,9 @@ STEP_LABEL_LIMIT: int = 120
 CONDITION_LIMIT: int = 1000
 MAX_RETRIES: int = 5
 MAX_TIMEOUT: float = 600.0
-MAX_MATRIX_AXES: int = 10
-MAX_MATRIX_COMBINATIONS: int = 50
+MAX_MATRIX_AXES: int = 8
+MAX_MATRIX_VALUES: int = 50
+MAX_MATRIX_EXPANSIONS: int = 100
 _JSON_DEPTH_LIMIT: int = 10
 
 _STEP_ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
@@ -37,6 +40,34 @@ def _validate_values(value: Any, field: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise TypeError(f"{field} must be an object")
     return dict(value)
+
+
+def _pipeline_runtime(raw: Any) -> str:
+    """Validate and normalise the optional pipeline-wide runtime."""
+    if raw is None:
+        return "auto"
+    if not isinstance(raw, str):
+        raise TypeError("'runtime' must be a string")
+    value = raw.strip().lower()
+    if not value:
+        return "auto"
+    if value not in RUNTIMES:
+        raise ValueError(f"'runtime' must be one of: {', '.join(RUNTIMES)}")
+    return value
+
+
+def _step_runtime(raw: Any, position: int) -> str | None:
+    """Validate an optional per-step runtime override; ``None`` means inherit."""
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise TypeError(f"Step {position} runtime must be a string")
+    value = raw.strip().lower()
+    if not value:
+        return None
+    if value not in RUNTIMES:
+        raise ValueError(f"Step {position} runtime must be one of: {', '.join(RUNTIMES)}")
+    return value
 
 
 def _validate_step_keys(entry: dict[str, Any], values: dict[str, Any], position: int) -> None:
@@ -255,35 +286,6 @@ def _step_condition(raw: dict[str, Any], position: int) -> str | None:
     return condition
 
 
-def _normalise_matrix(raw: Any, position: int) -> dict[str, list[Any]]:
-    """Validate an optional CI-style step matrix."""
-    if raw is None:
-        return {}
-    if not isinstance(raw, dict):
-        raise TypeError(f"Step {position} matrix must be an object")
-    if len(raw) > MAX_MATRIX_AXES:
-        raise ValueError(f"Step {position} matrix supports at most {MAX_MATRIX_AXES} dimensions")
-    matrix: dict[str, list[Any]] = {}
-    combinations = 1
-    for key, values in raw.items():
-        if not isinstance(key, str) or not _INPUT_KEY_RE.fullmatch(key):
-            raise ValueError(f"Step {position} has an invalid matrix key: {key}")
-        if not isinstance(values, list) or not values:
-            raise ValueError(f"Step {position} matrix '{key}' requires a non-empty list")
-        if len(values) > MAX_MATRIX_COMBINATIONS:
-            raise ValueError(f"Step {position} matrix '{key}' supports at most {MAX_MATRIX_COMBINATIONS} values")
-        combinations *= len(values)
-        if combinations > MAX_MATRIX_COMBINATIONS:
-            raise ValueError(
-                f"Step {position} matrix supports at most {MAX_MATRIX_COMBINATIONS} combinations",
-            )
-        matrix[key] = [
-            _json_value(item, f"Step {position} matrix {key}[{index}]")
-            for index, item in enumerate(values)
-        ]
-    return matrix
-
-
 def _step_stage(
     raw: dict[str, Any],
     position: int,
@@ -305,6 +307,59 @@ def _step_stage(
     return stage
 
 
+def _matrix_axis_values(key: Any, values: Any, position: int) -> list[Any]:
+    """Validate one matrix axis and its scalar values."""
+    if not isinstance(key, str) or not _INPUT_KEY_RE.fullmatch(key):
+        raise ValueError(f"Step {position} matrix has an invalid axis: {key}")
+    if not isinstance(values, list):
+        raise TypeError(f"Step {position} matrix axis {key} must be a list")
+    if not values:
+        raise ValueError(f"Step {position} matrix axis {key} must not be empty")
+    if len(values) > MAX_MATRIX_VALUES:
+        raise ValueError(f"Step {position} matrix axis {key} supports at most {MAX_MATRIX_VALUES} values")
+    cleaned: list[Any] = []
+    for item in values:
+        if item is None or isinstance(item, str | int | bool) or (isinstance(item, float) and math.isfinite(item)):
+            cleaned.append(item)
+        else:
+            raise TypeError(f"Step {position} matrix axis {key} values must be scalar")
+    return cleaned
+
+
+def matrix_combinations(step: dict[str, Any]) -> list[dict[str, Any] | None]:
+    """Return expanded matrix combinations for a step, or ``[None]`` without one."""
+    raw = step.get("matrix")
+    if not isinstance(raw, dict) or not raw:
+        return [None]
+    axes: list[str] = []
+    values: list[list[Any]] = []
+    for key, items in raw.items():
+        if not isinstance(items, list) or not items:
+            return [None]
+        axes.append(str(key))
+        values.append(items)
+    return [dict(zip(axes, combo, strict=True)) for combo in itertools.product(*values)]
+
+
+def _normalise_matrix(raw: Any, position: int) -> dict[str, list[Any]]:
+    """Validate a step matrix mapping axes to scalar value lists."""
+    if raw is None or raw == {}:
+        return {}
+    if not isinstance(raw, dict):
+        raise TypeError(f"Step {position} matrix must be an object")
+    if len(raw) > MAX_MATRIX_AXES:
+        raise ValueError(f"Step {position} matrix supports at most {MAX_MATRIX_AXES} axes")
+    result: dict[str, list[Any]] = {}
+    expansions = 1
+    for key, values in raw.items():
+        cleaned = _matrix_axis_values(key, values, position)
+        result[key] = cleaned
+        expansions *= len(cleaned)
+        if expansions > MAX_MATRIX_EXPANSIONS:
+            raise ValueError(f"Step {position} matrix expands to more than {MAX_MATRIX_EXPANSIONS} combinations")
+    return result
+
+
 def _normalise_step(
     raw: Any,
     position: int,
@@ -322,13 +377,14 @@ def _normalise_step(
     if not isinstance(command, str) or command not in index:
         raise ValueError(f"Step {position} references an unknown command: {command}")
     values = _validate_values(raw.get("values"), f"Step {position} values")
+    values = _json_value(values, f"Step {position} values")
     _validate_step_keys(index[command], values, position)
     continue_on_error = raw.get("continue_on_error")
     if continue_on_error is None:
         continue_on_error = False
     if not isinstance(continue_on_error, bool):
         raise TypeError(f"Step {position} continue_on_error must be a boolean")
-    step = {
+    step: dict[str, Any] = {
         "id": _step_id(raw, position, seen_ids),
         "stage": _step_stage(raw, position, stages, default_stage),
         "command": command,
@@ -340,6 +396,9 @@ def _normalise_step(
         "continue_on_error": continue_on_error,
         "artifacts": _normalise_artifacts(raw.get("artifacts"), position, seen_artifacts),
     }
+    runtime = _step_runtime(raw.get("runtime"), position)
+    if runtime is not None:
+        step["runtime"] = runtime
     matrix = _normalise_matrix(raw.get("matrix"), position)
     if matrix:
         step["matrix"] = matrix
@@ -427,18 +486,25 @@ def normalise_pipeline(
     if len(description) > DESCRIPTION_LIMIT:
         raise ValueError(f"Pipeline description exceeds {DESCRIPTION_LIMIT} characters")
     timeout = _optional_timeout(payload, "Pipeline")
+    stop_on_error = payload.get("stop_on_error", True)
+    if not isinstance(stop_on_error, bool):
+        raise TypeError("'stop_on_error' must be a boolean")
     stages, steps = _normalise_stages_and_steps(payload, index, max_steps=max_steps)
-    return {
+    runtime = _pipeline_runtime(payload.get("runtime"))
+    normalised: dict[str, Any] = {
         "version": PIPELINE_VERSION,
         "name": name,
         "description": description,
-        "stop_on_error": bool(payload.get("stop_on_error", True)),
+        "stop_on_error": stop_on_error,
         "timeout": timeout,
         "inputs": _normalise_mapping(payload.get("inputs"), "inputs"),
         "variables": _normalise_mapping(payload.get("variables"), "variables"),
         "stages": stages,
         "steps": steps,
     }
+    if runtime != "auto":
+        normalised["runtime"] = runtime
+    return normalised
 
 
 def _export_step(step: dict[str, Any]) -> dict[str, Any]:
@@ -458,6 +524,8 @@ def _export_step(step: dict[str, Any]) -> dict[str, Any]:
         result["artifacts"] = step["artifacts"]
     if step.get("matrix"):
         result["matrix"] = step["matrix"]
+    if step.get("runtime") in RUNTIMES:
+        result["runtime"] = step["runtime"]
     return result
 
 
@@ -486,18 +554,20 @@ def export_pipeline_document(pipeline: dict[str, Any]) -> dict[str, Any]:
         if stage_name not in known:
             stage_meta.append({"name": stage_name, "description": ""})
             known.add(stage_name)
-    grouped: list[dict[str, Any]] = []
-    for stage in stage_meta:
-        stage_steps = [
-            _export_step(step)
-            for step in steps
-            if isinstance(step, dict) and str(step.get("stage") or "main") == stage["name"]
-        ]
-        grouped.append({
+    steps_by_stage: dict[str, list[dict[str, Any]]] = {}
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        stage_name = str(step.get("stage") or "main")
+        steps_by_stage.setdefault(stage_name, []).append(_export_step(step))
+    grouped: list[dict[str, Any]] = [
+        {
             "name": stage["name"],
             "description": stage["description"],
-            "steps": stage_steps,
-        })
+            "steps": steps_by_stage.get(stage["name"], []),
+        }
+        for stage in stage_meta
+    ]
     document: dict[str, Any] = {
         "version": PIPELINE_VERSION,
         "name": pipeline.get("name", ""),
@@ -508,4 +578,7 @@ def export_pipeline_document(pipeline: dict[str, Any]) -> dict[str, Any]:
         "variables": pipeline.get("variables", {}),
         "stages": grouped,
     }
+    stored_runtime = pipeline.get("runtime")
+    if isinstance(stored_runtime, str) and stored_runtime in RUNTIMES and stored_runtime != "auto":
+        document["runtime"] = stored_runtime
     return document

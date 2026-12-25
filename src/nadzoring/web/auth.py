@@ -69,7 +69,7 @@ class AuthConfig:
         Returns:
             ``True`` only when every enabled factor matches.
         """
-        username_ok = hmac.compare_digest(username, self.username)
+        username_ok = _constant_time_text_equal(username, self.username)
         password_ok = verify_password(password, self.password_hash)
         totp_ok = True if self.totp_secret is None else verify_totp(self.totp_secret, totp or "")
         return username_ok and password_ok and totp_ok
@@ -97,6 +97,13 @@ def default_auth_path() -> Path:
 def _b64encode(value: bytes) -> str:
     """Encode bytes as standard base64 text."""
     return base64.b64encode(value).decode("ascii")
+
+
+def _constant_time_text_equal(left: str, right: str) -> bool:
+    """Compare two text values without leaking timing or raising on Unicode."""
+    if not isinstance(left, str) or not isinstance(right, str):
+        return False
+    return hmac.compare_digest(left.encode("utf-8"), right.encode("utf-8"))
 
 
 def _decode_secret(secret: str) -> bytes:
@@ -274,13 +281,13 @@ def verify_totp(
     if window < 0 or not isinstance(code, str):
         return False
     candidate = code.strip()
-    if not candidate.isdigit() or len(candidate) != digits:
+    if not candidate.isascii() or not candidate.isdigit() or len(candidate) != digits:
         return False
     now = time.time() if timestamp is None else timestamp
     try:
         for offset in range(-window, window + 1):
             expected = totp_code(secret, timestamp=now + offset * period, digits=digits, period=period)
-            if hmac.compare_digest(candidate, expected):
+            if _constant_time_text_equal(candidate, expected):
                 return True
     except ValueError:
         return False
@@ -353,6 +360,8 @@ def load_auth(path: str | Path | None = None) -> AuthConfig | None:
         raw = destination.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
+    except UnicodeDecodeError as exc:
+        raise AuthError("Authentication store is not valid UTF-8") from exc
     except OSError as exc:
         raise AuthError(f"Cannot read authentication store: {exc}") from exc
     try:

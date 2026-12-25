@@ -19,7 +19,13 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-def _settings(tmp_path: Path, auth_file: Path | None = None, *, cookie_secure: bool = False) -> server.WebSettings:
+def _settings(
+    tmp_path: Path,
+    auth_file: Path | None = None,
+    *,
+    cookie_secure: bool = False,
+    disable_auth: bool = False,
+) -> server.WebSettings:
     """Create isolated dashboard settings."""
     static = tmp_path / "static"
     static.mkdir(exist_ok=True)
@@ -34,6 +40,7 @@ def _settings(tmp_path: Path, auth_file: Path | None = None, *, cookie_secure: b
         auth_file=auth_file or (tmp_path / "auth.json"),
         run_timeout=5.0,
         cookie_secure=cookie_secure,
+        disable_auth=disable_auth,
     )
 
 
@@ -90,6 +97,42 @@ def test_security_headers_and_local_mode(tmp_path):
         assert (await (await client.get("/api/auth/status")).json())["auth_required"] is False
 
     _run(_scenario(settings, scenario))
+
+
+def test_debug_mode_disables_auth_with_existing_store(tmp_path):
+    """disable_auth bypasses a configured user and reports local mode."""
+    auth_file = tmp_path / "auth.json"
+    auth.setup_auth("admin", "password123", path=auth_file, enable_totp=False)
+    settings = _settings(tmp_path, auth_file, disable_auth=True)
+
+    async def scenario(dash, client):
+        assert dash.auth_required is False
+        status = await (await client.get("/api/auth/status")).json()
+        assert status == {
+            "auth_required": False,
+            "authenticated": True,
+            "totp_enabled": False,
+            "username": None,
+            "csrf_token": None,
+        }
+        assert (await client.get("/api/commands")).status == 200
+        login = await client.post("/api/auth/login", json={"username": "admin", "password": "password123"})
+        assert login.status == 400
+
+    _run(_scenario(settings, scenario))
+
+
+def test_login_screen_requires_a_configured_user(tmp_path):
+    """The SPA shows the login form only on explicit auth requirement and has a boot error screen."""
+    static = Path(server.__file__).parent / "static"
+    html = (static / "index.html").read_text(encoding="utf-8")
+    app_js = (static / "app.js").read_text(encoding="utf-8")
+    core_js = (static / "core.js").read_text(encoding="utf-8")
+    assert 'id="boot-error"' in html
+    assert "function showBootError" in app_js
+    assert "showBootError(`Cannot initialize the dashboard: ${error.message}`)" in app_js
+    assert "showLogin({ totp_enabled: false })" not in app_js
+    assert "response.status === 401 && state.auth.required" in core_js
 
 
 def test_secure_cookie_and_hsts_flags(tmp_path):
@@ -375,6 +418,7 @@ def test_settings_from_config_and_run_server(tmp_path, monkeypatch):
     assert settings.log_file == tmp_path / "cfg-events.jsonl"
     assert settings.session_ttl_hours == 6
     assert settings.cookie_secure is True
+    assert settings.disable_auth is False
 
     overridden = server.settings_from_config(
         config,
@@ -383,12 +427,14 @@ def test_settings_from_config_and_run_server(tmp_path, monkeypatch):
         log_file=tmp_path / "events.jsonl",
         session_hours=2,
         cookie_secure=False,
+        disable_auth=True,
     )
     assert overridden.auth_file == tmp_path / "auth.json"
     assert overridden.reports_dir == tmp_path / "reports"
     assert overridden.log_file == tmp_path / "events.jsonl"
     assert overridden.session_ttl_hours == 2
     assert overridden.cookie_secure is False
+    assert overridden.disable_auth is True
     assert server._resolve_path(None, tmp_path) == tmp_path
 
     monkeypatch.setattr(server, "load_config", lambda: config)

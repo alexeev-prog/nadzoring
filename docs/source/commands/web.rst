@@ -42,6 +42,11 @@ reports and the activity log.
      - Allow a non-loopback bind without authentication (unsafe; only for
        isolated trusted networks).
      - ``False``
+   * - ``--debug``
+     - Run without authentication even when a credential store exists.
+       Intended for local development; a non-loopback bind also requires
+       ``--insecure-remote``.
+     - ``False``
    * - ``--auth-file PATH``
      - Credential store path (password + TOTP).
      - ``[web].auth_file`` or XDG config path
@@ -80,6 +85,38 @@ Example::
 
    $ nadzoring web serve --host 127.0.0.1 --port 9000 \
        --auth-file ~/.config/nadzoring/web_auth.json --cookie-secure
+
+   $ nadzoring web serve --debug
+   Nadzoring dashboard: http://127.0.0.1:8765 (debug mode, authentication disabled)
+
+Creating a dashboard user
+-------------------------
+
+The dashboard stores exactly one login in the credential file
+(``$XDG_CONFIG_HOME/nadzoring/web_auth.json`` by default). Create it before
+starting the server when you want authentication:
+
+1. Run ``nadzoring web auth setup``. The command prompts for a password twice
+   (8–1024 characters). Pass ``--username NAME`` to choose the login name
+   (default ``admin``), or ``--no-totp`` for password-only login.
+2. Save the generated ``totp_secret`` or ``otpauth://totp/Nadzoring:...`` URI
+   into an authenticator application. The secret is shown once and is stored
+   in the owner-only credential file.
+3. Start (or restart) ``nadzoring web serve``. Because a valid credential
+   store exists, the dashboard opens the sign-in screen and asks for the
+   username, password and six-digit code.
+
+Non-interactive provisioning::
+
+   printf '%s\n' "$PASSWORD" | nadzoring web auth setup \
+       --username admin --password-stdin
+   nadzoring web auth status
+
+The sign-in form is shown only when a valid user is present in the credential
+store. If no store exists (or ``--debug`` disables authentication), the
+dashboard opens directly in local mode; a corrupt or unreadable store fails
+closed and shows an initialization error instead of an unusable login form.
+Use ``--force`` to replace an existing user.
 
 ``nadzoring web auth setup``
 ----------------------------

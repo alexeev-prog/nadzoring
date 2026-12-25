@@ -18,3 +18,4 @@ Submodules
    nadzoring.pipeline.schema
    nadzoring.pipeline.store
    nadzoring.pipeline.templates
+   nadzoring.pipeline.versions

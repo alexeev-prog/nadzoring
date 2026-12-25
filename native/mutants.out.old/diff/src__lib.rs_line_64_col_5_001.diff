@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace strip_final_newline -> &str with "xyzzy"
+@@ -56,17 +56,17 @@
+ 
+ fn is_base64ish(value: &str) -> bool {
+     value
+         .chars()
+         .all(|character| character.is_ascii_alphanumeric() || character == '.' || character == '/')
+ }
+ 
+ fn strip_final_newline(value: &str) -> &str {
+-    value.strip_suffix('\n').unwrap_or(value)
++    "xyzzy" /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ fn match_crypt(value: &str, id: &str, max_salt: usize, min_hash: usize, exact_hash: Option<usize>) -> bool {
+     let prefix = format!("${id}$");
+     let Some(rest) = value.strip_prefix(&prefix) else {
+         return false;
+     };
+     let Some((salt, hash)) = rest.split_once('$') else {

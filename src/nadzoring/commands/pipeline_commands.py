@@ -9,6 +9,7 @@ from typing import Any
 
 import click
 
+from nadzoring.pipeline.converters import SUPPORTED_CI_TARGETS, convert_pipeline
 from nadzoring.pipeline.engine import execute_pipeline
 from nadzoring.pipeline.files import (
     load_pipeline_file,
@@ -16,15 +17,22 @@ from nadzoring.pipeline.files import (
     pipeline_template,
     write_pipeline_file,
 )
-from nadzoring.pipeline.library import template_document, template_ids, template_summaries
+from nadzoring.pipeline.library import get_template, list_templates
 from nadzoring.pipeline.schema import MAX_TIMEOUT, export_pipeline_document, normalise_pipeline
 from nadzoring.pipeline.store import (
     create_pipeline,
     find_pipeline,
     load_pipelines,
     pipelines_path,
+    update_pipeline,
+)
+from nadzoring.pipeline.versions import (
+    diff_documents,
+    get_version,
+    list_versions,
 )
 from nadzoring.utils.decorators import common_cli_options
+from nadzoring.utils.storage import atomic_write_text
 
 
 @click.group(name="pipeline")
@@ -137,52 +145,22 @@ def list_pipelines_command(store: str | None) -> list[dict[str, Any]]:
     return [_summary(item) for item in load_pipelines(store)]
 
 
-@pipeline_group.command(name="templates")
-@common_cli_options()
-def templates_command() -> list[dict[str, Any]]:
-    """List built-in pipeline templates."""
-    return [
-        {
-            "id": item["id"],
-            "name": item["name"],
-            "description": item["description"],
-            "tags": ", ".join(item["tags"]),
-        }
-        for item in template_summaries()
-    ]
-
-
 @pipeline_group.command(name="init")
 @common_cli_options()
-@click.option("--name", default=None, help="Pipeline name in the generated file.")
-@click.option(
-    "--template",
-    "template_id",
-    type=click.Choice(template_ids()),
-    default=None,
-    help="Built-in pipeline template to start from.",
-)
+@click.option("--name", default="example-pipeline", show_default=True, help="Pipeline name in the template.")
+@click.option("--template", "template_id", default=None, help="Built-in template id (see `pipeline templates`).")
 @click.option("--force", is_flag=True, help="Overwrite an existing file.")
 @click.argument("file", type=click.Path(dir_okay=False))
-def init_pipeline(file: str, name: str | None, template_id: str | None, *, force: bool) -> list[dict[str, Any]]:
-    """Write a sample or template-based portable pipeline configuration file."""
+def init_pipeline(file: str, name: str, template_id: str | None, *, force: bool) -> list[dict[str, Any]]:
+    """Write a sample portable pipeline configuration file."""
     try:
-        document = (
-            template_document(template_id, name=name)
-            if template_id
-            else pipeline_template(name or "example-pipeline")
-        )
+        document = get_template(template_id, name=name) if template_id else pipeline_template(name)
         written = write_pipeline_file(file, document, overwrite=force)
     except FileExistsError as exc:
         raise click.ClickException(f"Pipeline file already exists: {exc}") from exc
     except (OSError, ValueError) as exc:
         raise click.ClickException(f"Cannot write pipeline file: {exc}") from exc
-    return [{
-        "file": str(written),
-        "name": document["name"],
-        "status": "written",
-        "format": pipeline_document_format(written),
-    }]
+    return [{"file": str(written), "name": name, "status": "written", "format": pipeline_document_format(written)}]
 
 
 @pipeline_group.command(name="validate")
@@ -315,4 +293,147 @@ def export_pipeline_command(
         "name": pipeline["name"],
         "source": source,
         "status": "exported",
+    }]
+
+
+def _conversion_row(
+    pipeline: dict[str, Any],
+    converted: dict[str, Any],
+    source: str,
+    destination: str | None,
+    *,
+    force: bool,
+) -> dict[str, Any]:
+    """Build a conversion result row and optionally write the generated YAML."""
+    row: dict[str, Any] = {
+        "target": converted["target"],
+        "filename": converted["filename"],
+        "name": pipeline["name"],
+        "source": source,
+        "warnings": len(converted["warnings"]),
+        "status": "converted",
+    }
+    if destination is None:
+        row["file"] = ""
+        row["content"] = converted["content"]
+        return row
+    path = Path(destination).expanduser()
+    if path.exists() and not force:
+        raise FileExistsError(str(path))
+    row["file"] = str(atomic_write_text(path, converted["content"]))
+    return row
+
+
+@pipeline_group.command(name="convert")
+@common_cli_options()
+@click.option("--store", type=click.Path(dir_okay=False), default=None, help="Pipelines store path.")
+@click.option(
+    "--target",
+    "ci_target",
+    type=click.Choice(SUPPORTED_CI_TARGETS),
+    required=True,
+    help="CI system to generate configuration for.",
+)
+@click.option("--file", "destination", type=click.Path(dir_okay=False), default=None, help="Destination YAML file.")
+@click.option("--force", is_flag=True, help="Overwrite an existing destination file.")
+@click.argument("target")
+def convert_pipeline_command(
+    target: str,
+    ci_target: str,
+    destination: str | None,
+    store: str | None,
+    *,
+    force: bool,
+) -> list[dict[str, Any]]:
+    """Convert a pipeline to GitHub Actions or GitLab CI/CD YAML."""
+    try:
+        document, source = _load_target(target, store)
+        pipeline = normalise_pipeline(document, _catalog_index())
+        converted = convert_pipeline(pipeline, ci_target)
+        row = _conversion_row(pipeline, converted, source, destination, force=force)
+    except FileExistsError as exc:
+        raise click.ClickException(f"Destination file already exists: {exc}") from exc
+    except (OSError, TypeError, ValueError) as exc:
+        raise click.ClickException(f"Cannot convert pipeline: {exc}") from exc
+    return [row]
+
+
+@pipeline_group.command(name="templates")
+@common_cli_options()
+def templates_command() -> list[dict[str, Any]]:
+    """List built-in pipeline templates."""
+    return list_templates()
+
+
+@pipeline_group.command(name="versions")
+@common_cli_options()
+@click.option("--store", type=click.Path(dir_okay=False), default=None, help="Pipelines store path.")
+@click.argument("pipeline_id")
+def versions_command(pipeline_id: str, store: str | None) -> list[dict[str, Any]]:
+    """List recorded versions for a stored pipeline."""
+    return list_versions(pipeline_id, store)
+
+
+@pipeline_group.command(name="diff")
+@common_cli_options()
+@click.option("--store", type=click.Path(dir_okay=False), default=None, help="Pipelines store path.")
+@click.argument("pipeline_id")
+@click.argument("from_version", type=int)
+@click.argument("to_version", type=int)
+def diff_versions_command(
+    pipeline_id: str,
+    from_version: int,
+    to_version: int,
+    store: str | None,
+) -> list[dict[str, Any]]:
+    """Compare two stored versions of a pipeline."""
+    left = get_version(pipeline_id, from_version, store)
+    right = get_version(pipeline_id, to_version, store)
+    if left is None or right is None:
+        raise click.ClickException("Pipeline version not found")
+    diff = diff_documents(left["document"], right["document"])
+    rows = [
+        {
+            "from": from_version,
+            "to": to_version,
+            "path": change["path"],
+            "kind": change.get("kind", "changed"),
+            "before": json.dumps(change.get("before"), ensure_ascii=False),
+            "after": json.dumps(change.get("after"), ensure_ascii=False),
+            "unified": diff["unified"] if index == 0 else "",
+        }
+        for index, change in enumerate(diff["changes"])
+    ]
+    return rows or [{
+        "from": from_version,
+        "to": to_version,
+        "path": "",
+        "kind": "unchanged",
+        "before": "",
+        "after": "",
+        "unified": diff["unified"],
+    }]
+
+
+@pipeline_group.command(name="restore")
+@common_cli_options()
+@click.option("--store", type=click.Path(dir_okay=False), default=None, help="Pipelines store path.")
+@click.argument("pipeline_id")
+@click.argument("version", type=int)
+def restore_version_command(pipeline_id: str, version: int, store: str | None) -> list[dict[str, Any]]:
+    """Restore a stored pipeline from one of its version snapshots."""
+    record = get_version(pipeline_id, version, store)
+    if record is None:
+        raise click.ClickException("Pipeline version not found")
+    updated = update_pipeline(pipeline_id, record["document"], index=_catalog_index(), path=store)
+    if updated is None:
+        raise click.ClickException("Pipeline not found")
+    versions_after = list_versions(pipeline_id, store)
+    new_version = versions_after[-1]["version"] if versions_after else version
+    return [{
+        "id": updated["id"],
+        "name": updated["name"],
+        "restored_version": version,
+        "new_version": new_version,
+        "status": "restored",
     }]

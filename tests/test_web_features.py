@@ -535,3 +535,33 @@ def test_monitor_group_shows_menu():
     assert result.exit_code == 0
     assert "Commands:" in result.output
     assert "report" in result.output
+
+
+def test_variadic_argument_splitting_negative_flag_and_error_summary():
+    """Whitespace-separated web inputs split, negative flags map and stderr summaries stay clean."""
+    entries = catalog.catalog_index()
+    ping = runner.validate_values(entries["network-base http-ping"], {"urls": ["habr.com github.com"]})
+    assert ping["urls"] == ["habr.com", "github.com"]
+    block = runner.validate_values(entries["block check"], {"targets": "youtube.com x.com t.me"})
+    assert block["targets"] == ["youtube.com", "x.com", "t.me"]
+
+    variadic = runner.validate_values(
+        _entry(_param("ids", kind="argument", multiple=True, type_kind="int")),
+        {"ids": [None, "1 2", 3]},
+    )
+    assert variadic["ids"] == [1, 2, 3]
+
+    disabled = runner.build_argv(entries["dns benchmark"], {"domains": ["example.com"], "parallel": False})
+    assert "--sequential" in disabled
+    assert "--parallel" not in disabled
+    enabled = runner.build_argv(entries["dns benchmark"], {"domains": ["example.com"], "parallel": True})
+    assert "--parallel" in enabled
+
+    noisy = "\x1b[31m\rProbing URLs: 0%|  | 0/1 [00:00<?, ?url/s]Traceback (most recent call last):\nAssertionError: b'habr.com'\rProbing URLs: 100%| 1/1\n"
+    assert runner._error_summary(noisy, 1) == "AssertionError: b'habr.com'"
+    assert runner._error_summary("", 2) == "Exited with code 2"
+    assert runner._error_summary("", None) == "Command failed"
+    assert runner._error_summary("Probing URLs: 1%|", 3) == "Exited with code 3"
+    long_summary = runner._error_summary("x" * 500, 1)
+    assert long_summary.endswith("…")
+    assert len(long_summary) == 401

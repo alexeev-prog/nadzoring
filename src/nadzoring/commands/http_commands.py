@@ -6,12 +6,14 @@ from typing import Any
 
 import click
 
+from nadzoring.config import active_config
 from nadzoring.network_base.http_tools import (
     http_headers,
     http_methods,
     http_sitemap,
     http_status,
 )
+from nadzoring.security.crypto import CryptoPolicy, audit_tls
 from nadzoring.security.http_headers import check_http_security_headers
 from nadzoring.utils.decorators import common_cli_options
 from nadzoring.utils.timeout import TimeoutConfig
@@ -150,3 +152,13 @@ def http_sitemap_command(
             )
         )
     return rows
+
+
+@http_group.command(name="tls")
+@common_cli_options(include_timeout=True)
+@click.option("--port", type=int, default=443, show_default=True, help="TLS port.")
+@click.argument("host")
+def http_tls_command(host: str, port: int, timeout_config: TimeoutConfig) -> list[dict[str, Any]]:
+    """Audit TLS version, cipher and certificate policy for a host."""
+    policy = CryptoPolicy.from_config(active_config())
+    return [audit_tls(host, port, timeout_config=timeout_config, policy=policy)]

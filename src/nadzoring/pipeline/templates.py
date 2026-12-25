@@ -5,19 +5,13 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from nadzoring._native import dispatch
+
 _TEMPLATE = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
 
 
-def lookup(context: Any, raw_path: str) -> Any:
-    """Resolve a dotted/indexed path inside a template context.
-
-    Args:
-        context: Mapping or sequence root.
-        raw_path: Path such as ``steps.0.data[0].hostname`` or ``inputs.host``.
-
-    Returns:
-        Resolved value, or ``None`` when any segment is missing.
-    """
+def _lookup_python(context: Any, raw_path: str) -> Any:
+    """Resolve a dotted/indexed path with the pure-Python fallback."""
     parts = [part for part in raw_path.replace("[", ".").replace("]", "").split(".") if part]
     current = context
     for part in parts:
@@ -30,6 +24,29 @@ def lookup(context: Any, raw_path: str) -> Any:
     return current
 
 
+def lookup(context: Any, raw_path: str) -> Any:
+    """Resolve a dotted/indexed path inside a template context.
+
+    Args:
+        context: Mapping or sequence root.
+        raw_path: Path such as ``steps.0.data[0].hostname`` or ``inputs.host``.
+
+    Returns:
+        Resolved value, or ``None`` when any segment is missing.
+    """
+    return dispatch("lookup_template", _lookup_python, context, raw_path)
+
+
+def _render_string_python(text: str, context: dict[str, Any]) -> str:
+    """Render one template string with the pure-Python fallback."""
+
+    def replacement(match: re.Match[str]) -> str:
+        value = _lookup_python(context, match.group(1))
+        return "" if value is None else str(value)
+
+    return _TEMPLATE.sub(replacement, text)
+
+
 def render_string(text: str, context: dict[str, Any]) -> str:
     """Replace ``{{path}}`` placeholders in one string.
 
@@ -40,12 +57,7 @@ def render_string(text: str, context: dict[str, Any]) -> str:
     Returns:
         Rendered string; missing values become empty strings.
     """
-
-    def replacement(match: re.Match[str]) -> str:
-        value = lookup(context, match.group(1))
-        return "" if value is None else str(value)
-
-    return _TEMPLATE.sub(replacement, text)
+    return dispatch("render_template_string", _render_string_python, text, context)
 
 
 def resolve_templates(value: Any, context: dict[str, Any]) -> Any:
@@ -63,7 +75,7 @@ def resolve_templates(value: Any, context: dict[str, Any]) -> Any:
         Value with placeholders replaced by string representations.
     """
     if isinstance(value, str):
-        return render_string(value, context)
+        return render_string(value, context) if "{{" in value else value
     if isinstance(value, list):
         return [resolve_templates(item, context) for item in value]
     if isinstance(value, dict):

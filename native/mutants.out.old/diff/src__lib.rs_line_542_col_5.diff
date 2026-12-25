@@ -1,0 +1,39 @@
+--- src/lib.rs
++++ replace _nadzoring_native -> PyResult<()> with PyResult::new()
+@@ -534,35 +534,17 @@
+         octets[..3].join(":").to_uppercase(),
+         multicast,
+         locally_administered,
+     ))
+ }
+ 
+ #[pymodule]
+ fn _nadzoring_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
+-    module.add_function(wrap_pyfunction!(identify_hash, module)?)?;
+-    module.add_function(wrap_pyfunction!(password_metrics, module)?)?;
+-    module.add_function(wrap_pyfunction!(lookup_template, module)?)?;
+-    module.add_function(wrap_pyfunction!(render_template_string, module)?)?;
+-    module.add_function(wrap_pyfunction!(validate_domain, module)?)?;
+-    module.add_function(wrap_pyfunction!(validate_ipv4, module)?)?;
+-    module.add_function(wrap_pyfunction!(validate_ipv6, module)?)?;
+-    module.add_function(wrap_pyfunction!(validate_ip, module)?)?;
+-    module.add_function(wrap_pyfunction!(validate_domains, module)?)?;
+-    module.add_function(wrap_pyfunction!(validate_ips, module)?)?;
+-    module.add_function(wrap_pyfunction!(extract_dns_records, module)?)?;
+-    module.add_function(wrap_pyfunction!(sanitize_name, module)?)?;
+-    module.add_function(wrap_pyfunction!(escape_label, module)?)?;
+-    module.add_function(wrap_pyfunction!(slugify, module)?)?;
+-    module.add_function(wrap_pyfunction!(env_key, module)?)?;
+-    module.add_function(wrap_pyfunction!(shlex_quote, module)?)?;
+-    module.add_function(wrap_pyfunction!(strip_ansi, module)?)?;
+-    module.add_function(wrap_pyfunction!(parse_mac, module)?)?;
+-    Ok(())
++    PyResult::new() /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+ 
+     #[test]

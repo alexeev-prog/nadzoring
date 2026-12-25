@@ -29,6 +29,7 @@ dependencies = [
 
 [project.optional-dependencies]
 interactive = ["prompt-toolkit>=3.0.52,<4"]
+native = ["nadzoring-native==1.0.0"]
 
 [project.scripts]
 nadzoring = "nadzoring.__main__:main"
@@ -130,12 +131,24 @@ only_mutate = [
     "src/nadzoring/pipeline/*.py",
     "src/nadzoring/commands/thirdparty_commands.py",
     "src/nadzoring/commands/pipeline_commands.py",
+    "src/nadzoring/_native.py",
+    "src/nadzoring/security/password_strength.py",
+    "src/nadzoring/utils/validators.py",
+    "src/nadzoring/utils/yaml_compat.py",
+    "src/nadzoring/web/catalog.py",
+    "src/nadzoring/web/export.py",
 ]
 pytest_add_cli_args_test_selection = [
     "tests/test_thirdparty.py",
     "tests/test_pipeline.py",
     "tests/test_web_pipeline_cicd.py",
     "tests/test_contracts.py",
+    "tests/test_platform_core.py",
+    "tests/test_native_acceleration.py",
+    "tests/test_security_extended.py",
+    "tests/test_utils/test_validators.py",
+    "tests/test_global_quality.py",
+    "tests/test_web_export_settings.py",
 ]
 pytest_add_cli_args = ["-q", "-x", "-p", "no:sugar", "--no-header", "--tb=no"]
 mutate_only_covered_lines = true

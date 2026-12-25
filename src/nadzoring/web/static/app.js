@@ -1,17 +1,19 @@
 "use strict";
 
 const PALETTE_VIEWS = [
-  { view: "dashboard", titleKey: "nav.dashboard", icon: "dashboard" },
-  { view: "console", titleKey: "nav.console", icon: "terminal" },
-  { view: "monitoring", titleKey: "nav.monitoring", icon: "globe" },
-  { view: "alerts", titleKey: "nav.alerts", icon: "bell" },
-  { view: "pipelines", titleKey: "nav.pipelines", icon: "pipeline" },
-  { view: "thirdparty", titleKey: "nav.thirdparty", icon: "tool" },
-  { view: "reports", titleKey: "nav.reports", icon: "report" },
-  { view: "history", titleKey: "nav.history", icon: "history" },
-  { view: "logs", titleKey: "nav.logs", icon: "logs" },
-  { view: "help", titleKey: "nav.help", icon: "help" },
-  { view: "settings", titleKey: "nav.settings", icon: "settings" },
+  { view: "dashboard", title: "Dashboard", icon: "dashboard" },
+  { view: "console", title: "Command console", icon: "terminal" },
+  { view: "monitoring", title: "Network monitoring", icon: "globe" },
+  { view: "crypto", title: "Cryptography", icon: "graph" },
+  { view: "pipelines", title: "Pipelines", icon: "pipeline" },
+  { view: "reports", title: "Reports", icon: "report" },
+  { view: "history", title: "Observation history", icon: "history" },
+  { view: "logs", title: "Activity log", icon: "logs" },
+  { view: "owasp", title: "OWASP Top 10", icon: "shield" },
+  { view: "tools", title: "External tools", icon: "tool" },
+  { view: "automation", title: "Automation", icon: "bell" },
+  { view: "help", title: "Help & security guide", icon: "help" },
+  { view: "settings", title: "Dashboard settings", icon: "settings" },
 ];
 
 function showLogin(status = {}) {
@@ -32,7 +34,17 @@ function showLogin(status = {}) {
 
 function showApp() {
   $("#auth-screen")?.classList.add("hidden");
+  $("#boot-error")?.classList.add("hidden");
   $("#app")?.classList.remove("hidden");
+}
+
+function showBootError(message) {
+  $("#auth-screen")?.classList.add("hidden");
+  $("#app")?.classList.add("hidden");
+  const screen = $("#boot-error");
+  const text = $("#boot-error-message");
+  if (text) text.textContent = message;
+  if (screen) screen.classList.remove("hidden");
 }
 
 function updateAuthUI() {
@@ -46,7 +58,7 @@ function updateAuthUI() {
   const pill = $("#health-pill");
   if (pill) {
     pill.classList.remove("err");
-    pill.innerHTML = `<span class="dot"></span>${esc(required ? t("status.protected") : t("status.local"))}`;
+    pill.innerHTML = `<span class="dot"></span>${esc(t(required ? "shell.protected" : "shell.local"))}`;
   }
 }
 
@@ -54,13 +66,13 @@ function renderGroupNav() {
   const root = $("#group-nav");
   if (!root) return;
   root.innerHTML = state.groups
-    .map((group) => `<a class="group-link" href="#console?group=${encodeURIComponent(group.name)}"><span>${esc(group.name)}</span><span class="count">${group.count}</span></a>`)
+    .map((group) => `<a class="group-link" href="#console?group=${encodeURIComponent(group.name)}" title="${esc(group.description || "")}"><span>${esc(group.name)}</span><span class="count">${group.count}</span></a>`)
     .join("");
 }
 
 function renderLoading() {
   const view = $("#view");
-  if (view) view.innerHTML = '<div class="empty"><span class="spinner"></span> Loading…</div>';
+  if (view) view.innerHTML = `<div class="empty"><span class="spinner"></span> ${esc(t("common.loading"))}</div>`;
 }
 
 async function loadOverview() {
@@ -69,14 +81,10 @@ async function loadOverview() {
 }
 
 async function loadSettings() {
-  const [data, tokenData] = await Promise.all([
-    api("/api/settings"),
-    api("/api/tokens").catch(() => ({ tokens: [] })),
-  ]);
+  const data = await api("/api/settings");
   state.preferencesDefaults = data.defaults || null;
   state.preferences = data.preferences || null;
   state.integrations = data.integrations || state.integrations || {};
-  state.tokens = tokenData.tokens || [];
   applyPreferences(state.preferences);
   return data;
 }
@@ -129,12 +137,9 @@ async function refreshCurrent() {
     } else if (state.view === "monitoring") {
       await Promise.all([loadMonitorHistory(), loadMonitoringWidgets({ preserveDirty: state.monitoringDirty })]);
       renderMonitoring();
-    } else if (state.view === "alerts") {
-      await loadAlerts();
-      renderAlerts();
-    } else if (state.view === "thirdparty") {
-      await loadThirdparty();
-      renderThirdparty();
+    } else if (state.view === "crypto") {
+      await loadCrypto();
+      renderCrypto();
     } else if (state.view === "pipelines") {
       await loadPipelines();
       renderPipelines();
@@ -147,9 +152,18 @@ async function refreshCurrent() {
     } else if (state.view === "logs") {
       await loadLogs();
       renderLogs();
+    } else if (state.view === "owasp") {
+      await loadOwasp();
+      renderOwasp();
     } else if (state.view === "settings") {
       await loadSettings();
       renderSettings();
+    } else if (state.view === "tools") {
+      await loadThirdpartyTools();
+      renderTools();
+    } else if (state.view === "automation") {
+      await loadAutomation();
+      renderAutomation();
     } else {
       renderHelp();
     }
@@ -162,13 +176,15 @@ async function route() {
   const app = $("#app");
   if (!app || app.classList.contains("hidden")) return;
   const { view } = parseRoute();
-  const allowed = ["dashboard", "console", "monitoring", "alerts", "pipelines", "thirdparty", "reports", "history", "logs", "help", "settings"];
+  const allowed = ["dashboard", "console", "monitoring", "crypto", "pipelines", "reports", "history", "logs", "owasp", "tools", "automation", "help", "settings"];
   const nextView = allowed.includes(view) ? view : "dashboard";
   if (state.view === "monitoring" && nextView !== "monitoring" && typeof stopMonitoringPolling === "function") {
     stopMonitoringPolling();
   }
   state.view = nextView;
   markActiveNav(state.view);
+  if (typeof ensureWorkspaceTab === "function") ensureWorkspaceTab(state.view, { render: false });
+  if (typeof renderWorkspaceTabs === "function") renderWorkspaceTabs();
   closeSidebar();
   try {
     if (state.view === "dashboard") {
@@ -184,14 +200,10 @@ async function route() {
         loadMonitoringWidgets({ preserveDirty: state.monitoringDirty }),
       ]);
       renderMonitoring();
-    } else if (state.view === "alerts") {
-      if (!state.alerts) renderLoading();
-      await loadAlerts();
-      renderAlerts();
-    } else if (state.view === "thirdparty") {
-      if (!state.thirdpartyTools) renderLoading();
-      await loadThirdparty();
-      renderThirdparty();
+    } else if (state.view === "crypto") {
+      if (!state.cryptoStatus) renderLoading();
+      await loadCrypto();
+      renderCrypto();
     } else if (state.view === "pipelines") {
       await loadPipelines();
       renderPipelines();
@@ -207,10 +219,22 @@ async function route() {
       if (!state.logs) renderLoading();
       await loadLogs();
       renderLogs();
+    } else if (state.view === "owasp") {
+      if (!state.owasp) renderLoading();
+      await loadOwasp();
+      renderOwasp();
     } else if (state.view === "settings") {
       if (!state.preferences) renderLoading();
       await loadSettings();
       renderSettings();
+    } else if (state.view === "tools") {
+      if (!state.thirdparty) renderLoading();
+      await loadThirdpartyTools();
+      renderTools();
+    } else if (state.view === "automation") {
+      if (!state.automation) renderLoading();
+      await loadAutomation();
+      renderAutomation();
     } else {
       renderHelp();
     }
@@ -226,30 +250,27 @@ function renderPalette() {
   if (!list) return;
   const query = state.paletteQuery.trim().toLowerCase();
   const views = PALETTE_VIEWS.filter((item) => {
-    const title = t(item.titleKey).toLowerCase();
-    return !query || title.includes(query) || item.titleKey.toLowerCase().includes(query) || item.view.includes(query);
+    const title = localizeTitle(item.title);
+    return !query || title.toLowerCase().includes(query) || item.title.toLowerCase().includes(query) || item.view.includes(query);
   });
   const commands = state.commands
     .filter((command) => !query || `${command.id} ${command.help} ${command.group}`.toLowerCase().includes(query))
     .slice(0, 60);
   const html = [];
   if (views.length) {
-    html.push(`<div class="palette-group">${esc(t("palette.views"))}</div>`);
-    html.push(...views.map((item) => `<button class="palette-item" type="button" data-palette-view="${esc(item.view)}"><span>${icon(item.icon)} ${esc(t(item.titleKey))}</span><span class="faint">${esc(t("common.open"))}</span></button>`));
+    html.push('<div class="palette-group">Views</div>');
+    html.push(...views.map((item) => `<button class="palette-item" type="button" data-palette-view="${esc(item.view)}"><span>${icon(item.icon)} ${esc(localizeTitle(item.title))}</span><span class="faint">open</span></button>`));
   }
   if (commands.length) {
-    html.push(`<div class="palette-group">${esc(t("palette.commands"))}</div>`);
+    html.push('<div class="palette-group">Commands</div>');
     html.push(...commands.map((command) => `<button class="palette-item" type="button" data-palette-command="${esc(command.id)}"><span class="mono">${esc(command.id)}</span><span class="faint">${esc(command.group)}</span></button>`));
   }
-  list.innerHTML = html.length ? html.join("") : `<div class="empty">${esc(t("palette.no_matches"))}</div>`;
-  list.querySelectorAll(".palette-item").forEach((item) => item.classList.remove("active"));
-  const first = list.querySelector(".palette-item");
-  if (first) first.classList.add("active");
+  list.innerHTML = html.length ? html.join("") : '<div class="empty">No matches. Try another query.</div>';
 }
 
 function openPalette() {
   state.paletteQuery = "";
-  const body = openModal(t("palette.title"), `<input class="palette-input" id="palette-input" type="search" placeholder="${esc(t("palette.placeholder", { count: state.commands.length }))}" autocomplete="off"><div class="palette-list" id="palette-list"></div>`);
+  const body = openModal("Search", `<input class="palette-input" id="palette-input" type="search" placeholder="Jump to a view or search ${state.commands.length} commands…" autocomplete="off"><div class="palette-list" id="palette-list"></div>`);
   const input = $("#palette-input", body);
   renderPalette();
   input.focus();
@@ -257,25 +278,40 @@ function openPalette() {
     state.paletteQuery = input.value;
     renderPalette();
   });
-  input.addEventListener("keydown", (event) => {
+  const movePalette = (direction) => {
     const items = $$("#palette-list .palette-item");
     if (!items.length) return;
-    let index = items.findIndex((item) => item.classList.contains("active"));
+    const currentIndex = items.indexOf(document.activeElement);
+    let next = currentIndex + direction;
+    if (currentIndex < 0) next = direction > 0 ? 0 : items.length - 1;
+    next = Math.max(0, Math.min(items.length - 1, next));
+    items[next].focus();
+  };
+  input.addEventListener("keydown", (event) => {
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      index = index < 0 ? 0 : (index + 1) % items.length;
+      movePalette(1);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      index = index <= 0 ? items.length - 1 : index - 1;
+      movePalette(-1);
     } else if (event.key === "Enter") {
       event.preventDefault();
-      (items[index] || items[0])?.click();
-      return;
-    } else {
-      return;
+      const active = document.activeElement?.closest?.(".palette-item");
+      const first = active || $("#palette-list .palette-item");
+      first?.click();
     }
-    items.forEach((item, itemIndex) => item.classList.toggle("active", itemIndex === index));
-    items[index]?.scrollIntoView({ block: "nearest" });
+  });
+  $("#palette-list", body).addEventListener("keydown", (event) => {
+    if (!event.target.closest(".palette-item")) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      movePalette(1);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      movePalette(-1);
+    } else if (event.key === "Escape") {
+      closeModal();
+    }
   });
   $("#palette-list", body).addEventListener("click", (event) => {
     const viewButton = event.target.closest("[data-palette-view]");
@@ -363,28 +399,31 @@ async function logout() {
   state.pipelineRuns = [];
   state.pipelineResult = null;
   state.pipelineResultPipelineId = null;
+  state.cryptoStatus = null;
+  state.cryptoResult = null;
+  state.cryptoTemplates = null;
+  state.pipelineConvert = null;
+  state.automationHistory = null;
   state.reports = null;
   state.logs = null;
-  state.alerts = null;
-  state.alertEvents = [];
-  state.thirdpartyTools = null;
-  state.tokens = [];
   state.auth = { ...state.auth, authenticated: false, username: null, csrf: null };
   closeModal();
   showLogin({ totp_enabled: state.auth.totp_enabled });
 }
 
 async function startApp() {
-  const [catalog, overview, pipelineData, health, settingsData, tokenData] = await Promise.all([
+  const [catalog, overview, pipelineData, health, settingsData] = await Promise.all([
     api("/api/commands"),
     api("/api/overview"),
     api("/api/pipelines"),
     api("/api/health"),
     api("/api/settings"),
-    api("/api/tokens").catch(() => ({ tokens: [] })),
   ]);
   state.commands = catalog.commands || [];
   state.groups = catalog.groups || [];
+  state.runtimes = catalog.runtimes || state.runtimes;
+  state.nativeAvailable = Boolean(catalog.native && catalog.native.available);
+  state.nativeFunctions = (catalog.native && catalog.native.functions) || [];
   state.byId = new Map(state.commands.map((command) => [command.id, command]));
   state.exportFormats = catalog.export_formats && catalog.export_formats.length
     ? catalog.export_formats
@@ -396,7 +435,6 @@ async function startApp() {
   state.preferencesDefaults = settingsData.defaults || null;
   state.preferences = settingsData.preferences || null;
   state.integrations = settingsData.integrations || state.integrations || {};
-  state.tokens = tokenData.tokens || [];
   applyPreferences(state.preferences);
   if (health.version) $("#server-version").textContent = `v${health.version}`;
   renderGroupNav();
@@ -430,12 +468,7 @@ async function boot() {
     updateAuthUI();
     await startApp();
   } catch (error) {
-    showLogin({ totp_enabled: false });
-    const errorNode = $("#login-error");
-    if (errorNode) {
-      errorNode.textContent = `Cannot initialize the dashboard: ${error.message}`;
-      errorNode.classList.remove("hidden");
-    }
+    showBootError(`Cannot initialize the dashboard: ${error.message}`);
   }
 }
 

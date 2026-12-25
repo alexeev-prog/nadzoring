@@ -282,3 +282,42 @@ def test_result_error_default_none():
         content_length=None,
     )
     assert r.error is None
+
+
+def test_http_ping_invalid_urls_return_errors_without_request(mocker):
+    """Malformed URLs return error results instead of crashing requests/urllib3."""
+    session_cls = mocker.patch("nadzoring.network_base.http_ping.Session")
+    cases = [
+        ("", "empty"),
+        ("   ", "empty"),
+        ("habr.com github.com", "whitespace"),
+        ("http://example\x00.com", "control characters"),
+        ("ftp://example.com", "only http and https"),
+        ("http://", "hostname is required"),
+        ("http://example.com:bad", "port is invalid"),
+        ("http://exa%20mple.com", "malformed hostname"),
+        ("http://" + "a" * 64 + ".example", "hostname is invalid"),
+    ]
+    for raw, fragment in cases:
+        result = http_ping(raw)
+        assert result.error is not None
+        assert fragment in result.error
+        assert result.status_code is None
+        assert result.ttfb_ms is None
+        assert result.total_ms is None
+        assert result.content_length is None
+    session_cls.assert_not_called()
+
+
+def test_http_ping_catches_assertion_error_from_http_client(mocker):
+    """The Python 3.13 netloc assertion from malformed hosts becomes an error result."""
+    mocker.patch("nadzoring.network_base.http_ping._measure_dns", return_value=4.0)
+    mock_session = mocker.MagicMock()
+    mock_session.get.side_effect = AssertionError("b'habr.com'")
+    mocker.patch("nadzoring.network_base.http_ping.Session", return_value=mock_session)
+
+    result = http_ping("habr.com")
+    assert result.error == "b'habr.com'"
+    assert result.dns_ms == 4.0
+    assert result.status_code is None
+    mock_session.close.assert_called_once()

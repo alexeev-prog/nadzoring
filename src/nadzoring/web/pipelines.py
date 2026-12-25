@@ -30,6 +30,8 @@ def create_pipeline(
     *,
     entries: list[dict[str, Any]] | None = None,
     path: str | Path | None = None,
+    key: bytes | None = None,
+    encrypt: bool | None = None,
 ) -> dict[str, Any]:
     """Create and persist a dashboard pipeline.
 
@@ -37,6 +39,8 @@ def create_pipeline(
         payload: User-supplied pipeline definition.
         entries: Optional catalog entries for validation.
         path: Optional store path.
+        key: Optional storage encryption key.
+        encrypt: Encrypt the store (``None`` preserves existing mode).
 
     Returns:
         The stored pipeline record.
@@ -47,6 +51,8 @@ def create_pipeline(
         path=path,
         max_pipelines=_MAX_PIPELINES,
         max_steps=_MAX_STEPS,
+        key=key,
+        encrypt=encrypt,
     )
 
 
@@ -56,6 +62,8 @@ def update_pipeline(
     *,
     entries: list[dict[str, Any]] | None = None,
     path: str | Path | None = None,
+    key: bytes | None = None,
+    encrypt: bool | None = None,
 ) -> dict[str, Any] | None:
     """Update a dashboard pipeline by id.
 
@@ -64,6 +72,8 @@ def update_pipeline(
         payload: Replacement pipeline definition.
         entries: Optional catalog entries for validation.
         path: Optional store path.
+        key: Optional storage encryption key.
+        encrypt: Encrypt the store (``None`` preserves existing mode).
 
     Returns:
         Updated pipeline, or ``None`` when not found.
@@ -74,6 +84,8 @@ def update_pipeline(
         index=catalog_index(entries),
         path=path,
         max_steps=_MAX_STEPS,
+        key=key,
+        encrypt=encrypt,
     )
 
 

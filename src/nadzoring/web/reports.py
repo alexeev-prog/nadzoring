@@ -6,7 +6,6 @@ import json
 import re
 import uuid
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -66,11 +65,16 @@ def reports_index_path(reports_dir: str | Path) -> Path:
     return Path(reports_dir).expanduser() / "index.json"
 
 
+_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
 def _valid_filename(filename: object, fmt: object) -> bool:
     """Return whether a stored filename and format pair is safe."""
     if not isinstance(filename, str) or not isinstance(fmt, str):
         return False
     if fmt not in _EXTENSIONS or Path(filename).name != filename:
+        return False
+    if not _FILENAME_RE.fullmatch(filename) or ".." in filename:
         return False
     return filename.endswith(f".{_EXTENSIONS[fmt]}")
 
@@ -229,7 +233,8 @@ async def generate_report(
     report_id = uuid.uuid4().hex[:12]
     filename = f"{report_id}.{_EXTENSIONS[fmt]}"
     destination = directory / filename
-    clean_title = (title.strip() or f"{command_id} report")[:_TITLE_LIMIT]
+    raw_title = title.strip() or f"{command_id} report"
+    clean_title = "".join(ch for ch in raw_title if ord(ch) >= 32 and ch != "\x7f")[:_TITLE_LIMIT]
     runner_fn = runner or run_command
     result = await runner_fn(
         command_id,
@@ -286,47 +291,3 @@ def delete_report(report_id: str, reports_dir: str | Path) -> bool:
     report_file(target, reports_dir).unlink(missing_ok=True)
     save_reports([item for item in reports if item["id"] != report_id], reports_dir)
     return True
-
-
-def prune_reports(
-    reports_dir: str | Path,
-    *,
-    days: int = 30,
-    now: datetime | None = None,
-) -> int:
-    """Delete generated reports older than a retention window.
-
-    Args:
-        reports_dir: Report storage directory.
-        days: Maximum age in days (values below 1 clamp to one day).
-        now: Optional current time, mainly for deterministic tests.
-
-    Returns:
-        Number of removed report records.
-    """
-    reports = load_reports(reports_dir)
-    current = now or datetime.now(UTC)
-    if current.tzinfo is None:
-        current = current.replace(tzinfo=UTC)
-    cutoff = current - timedelta(days=max(1, days))
-    kept: list[dict[str, Any]] = []
-    removed = 0
-    for report in reports:
-        try:
-            created = datetime.fromisoformat(str(report.get("created") or ""))
-        except ValueError:
-            kept.append(report)
-            continue
-        if created.tzinfo is None:
-            created = created.replace(tzinfo=UTC)
-        if created >= cutoff:
-            kept.append(report)
-            continue
-        removed += 1
-        try:
-            report_file(report, reports_dir).unlink(missing_ok=True)
-        except (OSError, ValueError):
-            pass
-    if removed:
-        save_reports(kept, reports_dir)
-    return removed

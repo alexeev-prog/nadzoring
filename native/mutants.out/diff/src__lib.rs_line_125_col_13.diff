@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ delete match arm 64 in identify_hash
+@@ -117,17 +117,17 @@
+     }
+     if match_crypt(candidate, "1", 8, 22, Some(22)) {
+         return Some("md5-crypt");
+     }
+     if candidate.chars().all(|character| character.is_ascii_hexdigit()) {
+         return match candidate.len() {
+             32 => Some("md5"),
+             40 => Some("sha1"),
+-            64 => Some("sha256"),
++             /* ~ changed by cargo-mutants ~ */
+             128 => Some("sha512"),
+             _ => None,
+         };
+     }
+     None
+ }
+ 
+ #[pyfunction]

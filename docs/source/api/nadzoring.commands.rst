@@ -18,6 +18,7 @@ Submodules
    nadzoring.commands.completions_commands
    nadzoring.commands.config_commands
    nadzoring.commands.core_commands
+   nadzoring.commands.crypto_commands
    nadzoring.commands.dns_commands
    nadzoring.commands.history_commands
    nadzoring.commands.http_commands

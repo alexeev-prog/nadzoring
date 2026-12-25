@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace >= with < in password_metrics
+@@ -169,17 +169,17 @@
+     let mut run_length = 0usize;
+     for character in password.chars() {
+         if previous == Some(character) {
+             run_length += 1;
+         } else {
+             previous = Some(character);
+             run_length = 1;
+         }
+-        if run_length >= 3 {
++        if run_length < /* ~ changed by cargo-mutants ~ */ 3 {
+             repeated_run = true;
+             break;
+         }
+     }
+ 
+     let mut sequence_penalty = 0usize;
+     for sequence in SEQUENCES {
+         let characters: Vec<char> = sequence.chars().collect();

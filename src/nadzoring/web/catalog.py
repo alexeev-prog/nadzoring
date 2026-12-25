@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import inspect
 import operator
+from functools import lru_cache
 from typing import Any
 
 import click
@@ -26,6 +27,31 @@ _HIDDEN_UI_PARAMS: frozenset[str] = frozenset({
 })
 
 REPORT_FORMATS: tuple[str, ...] = ("html", "html_table", "json", "csv", "markdown")
+
+_GROUP_METADATA: dict[str, dict[str, str]] = {
+    "dns": {"description": "DNS lookup, trace, comparison and poisoning diagnostics", "icon": "layers"},
+    "network-base": {"description": "Core network diagnostics, routing, ports and latency probes", "icon": "activity"},
+    "security": {"description": "OWASP self-audit, TLS, headers, email and certificate checks", "icon": "shield"},
+    "infosec": {"description": "Cryptographic policy, TLS posture and offline hashing", "icon": "shield"},
+    "crypto": {"description": "Symmetric/asymmetric crypto, keys, certificates and signatures", "icon": "graph"},
+    "pentest": {"description": "Safe authorized reconnaissance and exposure checks", "icon": "activity"},
+    "networking": {"description": "Subnet, MAC, IP and port-service utilities", "icon": "network"},
+    "arp": {"description": "ARP cache inspection and spoofing monitoring", "icon": "command"},
+    "block": {"description": "Blocking diagnostics via DNS, TCP, TLS, HTTP and QUIC", "icon": "server"},
+    "monitor": {"description": "Continuous monitoring with logs, history and alerts", "icon": "activity"},
+    "http": {"description": "HTTP status, headers, methods, TLS and sitemaps", "icon": "terminal"},
+    "history": {"description": "Stored observations, summaries and trends", "icon": "history"},
+    "asn": {"description": "ASN and announced-prefix lookups", "icon": "layers"},
+    "isitup": {"description": "Availability checks with local history", "icon": "activity"},
+    "config": {"description": "Inspect or create nadzoring.toml configuration", "icon": "server"},
+    "trace": {"description": "Traceroute and network path diagnostics", "icon": "activity"},
+    "core": {"description": "Version, changelog, updates and release helpers", "icon": "layers"},
+    "completion": {"description": "Shell completion script generation", "icon": "command"},
+    "thirdparty": {"description": "Manage and run external tools with argument policies", "icon": "tool"},
+    "pipeline": {"description": "Portable pipelines, templates, versions and CI/CD export", "icon": "pipeline"},
+    "general": {"description": "Top-level utility commands", "icon": "command"},
+}
+
 
 _LONG_RUNNING_NAMES: frozenset[str] = frozenset({"monitor", "monitor-spoofing", "watch-ssl"})
 _MONITORING_NAMES: frozenset[str] = frozenset({"latency-trend", "dns-leak-test", "is-down"})
@@ -83,6 +109,8 @@ def _option_spec(param: click.Option) -> dict[str, Any]:
         "kind": "option",
         "opts": list(param.opts),
         "long_opt": next((opt for opt in param.opts if opt.startswith("--")), param.opts[0]),
+        "secondary_opts": list(param.secondary_opts),
+        "secondary_long_opt": next((opt for opt in param.secondary_opts if opt.startswith("--")), None),
         "help": param.help or "",
         "required": bool(param.required),
         "is_flag": bool(param.is_flag),
@@ -92,7 +120,7 @@ def _option_spec(param: click.Option) -> dict[str, Any]:
         "default": _normalise_default(param.default),
         "metavar": param.metavar,
         "hidden": bool(param.hidden) or param.name in _HIDDEN_UI_PARAMS,
-        "secret": param.name in {"secret", "password", "token"},
+        "secret": param.name in {"secret", "password", "passphrase", "token"},
         "type": _type_spec(param.type),
     }
     if param.is_flag and spec["default"] is None:
@@ -116,7 +144,7 @@ def _argument_spec(param: click.Argument) -> dict[str, Any]:
         "default": None,
         "metavar": param.metavar,
         "hidden": False,
-        "secret": param.name in {"secret", "password", "token"},
+        "secret": param.name in {"secret", "password", "passphrase", "token"},
         "type": _type_spec(param.type),
     }
 
@@ -162,22 +190,8 @@ def _command_entry(command: click.Command, path: list[str]) -> dict[str, Any]:
     }
 
 
-def build_catalog(root: click.Group | None = None) -> list[dict[str, Any]]:
-    """Return every leaf command in the CLI tree.
-
-    Args:
-        root: Root Click group.  Defaults to the installed ``nadzoring`` CLI.
-
-    Returns:
-        Alphabetically sorted command entries.  Alias groups and the web
-        command itself are skipped to avoid duplicate or recursive entries.
-    """
-    if root is None:
-        from nadzoring.cli import cli
-
-        root_group = cli
-    else:
-        root_group = root
+def _collect_catalog(root_group: click.Group) -> list[dict[str, Any]]:
+    """Collect sorted leaf command entries from one Click root group."""
     entries: list[dict[str, Any]] = []
     seen_groups: set[int] = set()
 
@@ -199,6 +213,42 @@ def build_catalog(root: click.Group | None = None) -> list[dict[str, Any]]:
     return sorted(entries, key=operator.itemgetter("id"))
 
 
+@lru_cache(maxsize=1)
+def _default_catalog() -> tuple[dict[str, Any], ...]:
+    """Build and cache the installed CLI catalog as an immutable tuple."""
+    from nadzoring.cli import cli
+
+    return tuple(_collect_catalog(cli))
+
+
+def _reset_catalog_cache() -> None:
+    """Clear process-wide catalog caches (used by tests and benchmarks)."""
+    _default_catalog.cache_clear()
+    _default_index.cache_clear()
+    _default_groups.cache_clear()
+
+
+def build_catalog(root: click.Group | None = None) -> list[dict[str, Any]]:
+    """Return every leaf command in the CLI tree.
+
+    Args:
+        root: Root Click group.  Defaults to the installed ``nadzoring`` CLI.
+
+    Returns:
+        Alphabetically sorted command entries.  Alias groups and the web
+        command itself are skipped to avoid duplicate or recursive entries.
+    """
+    if root is None:
+        return list(_default_catalog())
+    return _collect_catalog(root)
+
+
+@lru_cache(maxsize=1)
+def _default_index() -> dict[str, dict[str, Any]]:
+    """Build and cache the default command index."""
+    return {entry["id"]: entry for entry in _default_catalog()}
+
+
 def catalog_index(entries: list[dict[str, Any]] | None = None) -> dict[str, dict[str, Any]]:
     """Index catalog entries by command id.
 
@@ -208,7 +258,36 @@ def catalog_index(entries: list[dict[str, Any]] | None = None) -> dict[str, dict
     Returns:
         Mapping from command id to its entry.
     """
-    return {entry["id"]: entry for entry in (entries if entries is not None else build_catalog())}
+    if entries is None:
+        return dict(_default_index())
+    return {entry["id"]: entry for entry in entries}
+
+
+def _groups_from_entries(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Build group summaries for a catalog entry list."""
+    groups: dict[str, dict[str, Any]] = {}
+    for entry in items:
+        group = str(entry["group"])
+        metadata = _GROUP_METADATA.get(group, {})
+        row = groups.setdefault(
+            group,
+            {
+                "name": group,
+                "count": 0,
+                "commands": [],
+                "description": metadata.get("description", f"{group} commands"),
+                "icon": metadata.get("icon", "command"),
+            },
+        )
+        row["count"] += 1
+        row["commands"].append(entry["id"])
+    return sorted(groups.values(), key=lambda row: str(row["name"]))
+
+
+@lru_cache(maxsize=1)
+def _default_groups() -> tuple[dict[str, Any], ...]:
+    """Build and cache default group summaries."""
+    return tuple(_groups_from_entries(list(_default_catalog())))
 
 
 def catalog_groups(entries: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
@@ -220,11 +299,6 @@ def catalog_groups(entries: list[dict[str, Any]] | None = None) -> list[dict[str
     Returns:
         One row per group with its command count and description.
     """
-    items = entries if entries is not None else build_catalog()
-    groups: dict[str, dict[str, Any]] = {}
-    for entry in items:
-        group = str(entry["group"])
-        row = groups.setdefault(group, {"name": group, "count": 0, "commands": []})
-        row["count"] += 1
-        row["commands"].append(entry["id"])
-    return sorted(groups.values(), key=lambda row: str(row["name"]))
+    if entries is None:
+        return [dict(group) for group in _default_groups()]
+    return _groups_from_entries(entries)

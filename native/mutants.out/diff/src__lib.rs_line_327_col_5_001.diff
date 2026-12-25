@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace validate_ips -> Vec<bool> with vec![true]
+@@ -319,17 +319,17 @@
+ 
+ #[pyfunction]
+ fn validate_domains(values: Vec<String>) -> Vec<bool> {
+     values.iter().map(|value| validate_domain(value)).collect()
+ }
+ 
+ #[pyfunction]
+ fn validate_ips(values: Vec<String>) -> Vec<bool> {
+-    values.iter().map(|value| validate_ip(value)).collect()
++    vec![true] /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ #[pyfunction]
+ fn extract_dns_records(answers: &Bound<'_, PyAny>, record_type: &str) -> PyResult<Vec<String>> {
+     let mut records: Vec<String> = Vec::new();
+     let iterator = answers.try_iter()?;
+     match record_type {
+         "MX" => {

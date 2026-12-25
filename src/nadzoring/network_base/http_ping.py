@@ -49,6 +49,66 @@ def _measure_dns(hostname: str) -> float | None:
     return round((time.perf_counter() - start) * 1000, 2)
 
 
+def _target_text_error(target: str) -> str | None:
+    """Validate raw URL text before parsing."""
+    if not target:
+        return "Invalid URL: value is empty"
+    if any(character.isspace() for character in target):
+        return "Invalid URL: whitespace is not allowed"
+    if any(ord(character) < 32 or ord(character) == 127 for character in target):
+        return "Invalid URL: control characters are not allowed"
+    return None
+
+
+def _parsed_url_error(parsed: ParseResult) -> str | None:
+    """Validate a parsed URL's scheme, hostname and port."""
+    if parsed.scheme not in {"http", "https"}:
+        return "Invalid URL: only http and https schemes are supported"
+    if not parsed.hostname:
+        return "Invalid URL: hostname is required"
+    try:
+        _ = parsed.port
+    except ValueError:
+        return "Invalid URL: port is invalid"
+    if "%" in parsed.netloc and not parsed.netloc.startswith("["):
+        return "Invalid URL: malformed hostname"
+    if ":" not in parsed.hostname:
+        try:
+            parsed.hostname.encode("idna")
+        except UnicodeError:
+            return "Invalid URL: hostname is invalid"
+    return None
+
+
+def _validate_url(raw_url: str) -> tuple[str, str | None]:
+    """Normalise and validate a target URL before issuing a request."""
+    target = str(raw_url or "").strip()
+    text_error = _target_text_error(target)
+    if text_error is not None:
+        return target, text_error
+    if "://" not in target:
+        target = f"http://{target}"
+    try:
+        parsed = urlparse(target)
+    except ValueError:
+        return target, "Invalid URL: malformed URL"
+    return target, _parsed_url_error(parsed)
+
+
+def _error_result(url: str, dns_ms: float | None, error: str) -> HttpPingResult:
+    """Build an unsuccessful HTTP ping result with consistent fields."""
+    return HttpPingResult(
+        url=url,
+        final_url=None,
+        status_code=None,
+        dns_ms=dns_ms,
+        ttfb_ms=None,
+        total_ms=None,
+        content_length=None,
+        error=error,
+    )
+
+
 def http_ping(
     url: str,
     timeout_config: TimeoutConfig | None = None,
@@ -71,7 +131,9 @@ def http_ping(
         include_headers: Whether to include response headers. Defaults to True.
 
     Returns:
-        HttpPingResult with timing breakdown and response metadata.
+        HttpPingResult with timing breakdown and response metadata. Invalid
+        URLs and request failures are returned as error results rather than
+        raising exceptions.
 
     Examples:
         >>> result = http_ping("https://example.com")
@@ -82,8 +144,9 @@ def http_ping(
     if timeout_config is None:
         timeout_config = TimeoutConfig()
 
-    if not url.startswith(("http://", "https://")):
-        url = f"http://{url}"
+    url, invalid_reason = _validate_url(url)
+    if invalid_reason is not None:
+        return _error_result(url, None, invalid_reason)
 
     parsed: ParseResult = urlparse(url)
     hostname: str = parsed.hostname or ""
@@ -110,16 +173,7 @@ def http_ping(
                 content: bytes = response.content
                 total_ms: float = round((time.perf_counter() - start) * 1000, 2)
         except OperationTimeoutError as exc:
-            return HttpPingResult(
-                url=url,
-                final_url=None,
-                status_code=None,
-                dns_ms=dns_ms,
-                ttfb_ms=None,
-                total_ms=None,
-                content_length=None,
-                error=str(exc),
-            )
+            return _error_result(url, dns_ms, str(exc))
 
         headers: dict[str, str] = dict(response.headers) if include_headers else {}
         final = str(response.url)
@@ -137,16 +191,7 @@ def http_ping(
 
     try:
         return request()
-    except RequestException as exc:
-        return HttpPingResult(
-            url=url,
-            final_url=None,
-            status_code=None,
-            dns_ms=dns_ms,
-            ttfb_ms=None,
-            total_ms=None,
-            content_length=None,
-            error=str(exc),
-        )
+    except (RequestException, ValueError, AssertionError, OSError, UnicodeError) as exc:
+        return _error_result(url, dns_ms, str(exc))
     finally:
         session.close()

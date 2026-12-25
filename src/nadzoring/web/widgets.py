@@ -33,6 +33,7 @@ MONITORABLE_COMMANDS: tuple[str, ...] = (
     "monitor cert",
 )
 DEFAULT_GROUP: str = "General"
+CHART_TYPES: tuple[str, ...] = ("line", "area", "bar")
 WIDGET_INTERVAL_MIN: int = 5
 WIDGET_INTERVAL_MAX: int = 3600
 MAX_WIDGETS: int = 50
@@ -64,6 +65,7 @@ _CREATE_FIELDS: frozenset[str] = frozenset({
     "interval_seconds",
     "group",
     "enabled",
+    "chart_type",
 })
 _UPDATE_FIELDS: frozenset[str] = frozenset({
     "values",
@@ -71,6 +73,7 @@ _UPDATE_FIELDS: frozenset[str] = frozenset({
     "interval_seconds",
     "group",
     "enabled",
+    "chart_type",
 })
 _TARGET_KEYS: tuple[str, ...] = (
     "url",
@@ -126,6 +129,7 @@ class MonitoringWidget:
         group: Chart group used by the dashboard layout.
         enabled: Whether the scheduler should execute the widget.
         created_at: ISO-8601 creation timestamp.
+        chart_type: Chart rendering style (``line``, ``area`` or ``bar``).
     """
 
     id: str
@@ -136,6 +140,7 @@ class MonitoringWidget:
     group: str
     enabled: bool
     created_at: str
+    chart_type: str = "line"
 
     def to_dict(self) -> dict[str, object]:
         """Return a JSON-serialisable representation."""
@@ -148,6 +153,7 @@ class MonitoringWidget:
             "group": self.group,
             "enabled": self.enabled,
             "created_at": self.created_at,
+            "chart_type": self.chart_type,
         }
 
 
@@ -249,6 +255,18 @@ def _title_value(
     return _string_value(payload, "title", current=current, default=fallback, max_length=_MAX_TITLE)
 
 
+def _chart_type_value(payload: dict[str, Any], current: str) -> str:
+    """Validate the chart rendering style."""
+    if "chart_type" not in payload:
+        return current
+    value = payload["chart_type"]
+    if not isinstance(value, str):
+        raise TypeError("chart_type must be a string")
+    if value not in CHART_TYPES:
+        raise ValueError(f"chart_type must be one of: {', '.join(CHART_TYPES)}")
+    return value
+
+
 def _group_value(payload: dict[str, Any], current: str) -> str:
     """Validate a widget group name."""
     return _string_value(
@@ -311,6 +329,7 @@ def _parse_fields(
         "interval_seconds": _interval_value(payload, current.interval_seconds if current is not None else 30),
         "group": _group_value(payload, current.group if current is not None else DEFAULT_GROUP),
         "enabled": _enabled_value(payload, current=current.enabled if current is not None else True),
+        "chart_type": _chart_type_value(payload, current.chart_type if current is not None else "line"),
     }
 
 
@@ -628,37 +647,3 @@ def extract_observations(result: CommandResult, widget: MonitoringWidget) -> lis
         )
         for row in rows
     ]
-
-
-def parse_widget_records(items: Any, *, entries: list[dict[str, Any]] | None = None) -> list[MonitoringWidget]:
-    """Strictly parse widget records, raising on invalid backup entries."""
-    if not isinstance(items, list):
-        raise TypeError("'widgets' must be a list")
-    if len(items) > MAX_WIDGETS:
-        raise ValueError(f"At most {MAX_WIDGETS} monitoring widgets are supported")
-    index = catalog_index(entries)
-    widgets: list[MonitoringWidget] = []
-    seen: set[str] = set()
-    for position, item in enumerate(items, start=1):
-        if not isinstance(item, dict):
-            raise TypeError(f"Widget {position} must be an object")
-        widget_id = item.get("id")
-        created_at = item.get("created_at")
-        if (
-            not isinstance(widget_id, str)
-            or not widget_id
-            or len(widget_id) > 64
-            or not isinstance(created_at, str)
-            or not created_at
-        ):
-            raise ValueError(f"Widget {position} has invalid id or created_at")
-        if widget_id in seen:
-            raise ValueError(f"Duplicate widget id: {widget_id}")
-        known = {"id", "created_at", "command", *_UPDATE_FIELDS}
-        unknown = set(item) - known
-        if unknown:
-            raise ValueError(f"Unknown widget field: {sorted(unknown)[0]}")
-        fields = _parse_fields(item, index)
-        widgets.append(MonitoringWidget(id=widget_id, created_at=created_at, **fields))
-        seen.add(widget_id)
-    return widgets

@@ -13,7 +13,8 @@ from dataclasses import dataclass, field
 from time import perf_counter
 from typing import Any
 
-from nadzoring.web.catalog import build_catalog, catalog_index
+from nadzoring._native import RUNTIMES, dispatch, native_available
+from nadzoring.web.catalog import catalog_index
 
 _MAX_OUTPUT: int = 2_000_000
 _MIN_TIMEOUT: float = 1.0
@@ -34,6 +35,10 @@ _IGNORED_PARAMS: frozenset[str] = frozenset({
     "verbose",
 })
 _INT_TEXT = re.compile(r"^[+-]?\d+$")
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_JSON_START = re.compile(r"^[{\[]", re.MULTILINE)
+_PROGRESS_MARKERS = ("%|", "it/s", "url/s", "target/s", "domain/s", "query/s", "port/s", "host/s", "ip/s")
+_ERROR_SUMMARY_LIMIT: int = 400
 
 
 @dataclass
@@ -63,6 +68,7 @@ class CommandResult:
     error: str | None = None
     timed_out: bool = False
     values: dict[str, Any] = field(default_factory=dict)
+    runtime: str = "auto"
 
     def as_dict(self) -> dict[str, Any]:
         """Return a JSON-serialisable result.
@@ -70,7 +76,7 @@ class CommandResult:
         Returns:
             Dictionary with every public field.
         """
-        return {
+        payload = {
             "command": self.command,
             "ok": self.ok,
             "exit_code": self.exit_code,
@@ -82,6 +88,9 @@ class CommandResult:
             "timed_out": self.timed_out,
             "values": self.values,
         }
+        if self.runtime != "auto":
+            payload["runtime"] = self.runtime
+        return payload
 
 
 def _is_flag_value(value: Any) -> bool:
@@ -98,7 +107,14 @@ def _items(value: Any) -> list[str]:
     if value is None:
         return []
     if isinstance(value, list | tuple):
-        return [_text_item(item) for item in value if item is not None and _text_item(item)]
+        items: list[str] = []
+        for item in value:
+            if item is None:
+                continue
+            text = _text_item(item)
+            if text:
+                items.append(text)
+        return items
     text = _text_item(value)
     return [text] if text else []
 
@@ -128,9 +144,15 @@ def _append_argument(argv: list[str], param: dict[str, Any], value: Any) -> None
 
 
 def _append_flag(argv: list[str], param: dict[str, Any], value: Any) -> None:
-    """Append a boolean flag."""
-    if _is_flag_value(value):
-        argv.append(str(param["long_opt"]))
+    """Append a boolean flag, using its negative option when disabled."""
+    enabled = _is_flag_value(value)
+    long_opt = str(param["long_opt"])
+    if enabled:
+        argv.append(long_opt)
+    elif param.get("default"):
+        negative = param.get("secondary_long_opt")
+        if negative:
+            argv.append(str(negative))
 
 
 def _append_cycles(argv: list[str], param: dict[str, Any], value: Any, *, safe: bool) -> None:
@@ -232,12 +254,17 @@ def _validate_scalar(param: dict[str, Any], raw: Any) -> Any:
 
 def _validate_items(param: dict[str, Any], raw: Any) -> list[Any]:
     """Validate a repeated parameter or variadic argument."""
-    if isinstance(raw, list | tuple):
-        candidates = list(raw)
-    elif isinstance(raw, str) and param["kind"] == "argument" and "\n" in raw:
-        candidates = raw.splitlines()
-    else:
-        candidates = [raw]
+    candidates = list(raw) if isinstance(raw, list | tuple) else [raw]
+    if param["kind"] == "argument" and param.get("nargs") == -1:
+        expanded: list[Any] = []
+        for item in candidates:
+            if item is None:
+                continue
+            if isinstance(item, str):
+                expanded.extend(part for part in item.split() if part)
+            else:
+                expanded.append(item)
+        candidates = expanded
     parsed: list[Any] = []
     for item in candidates:
         if item is None or (isinstance(item, str) and not item.strip()):
@@ -353,9 +380,17 @@ def build_argv(
         if not entry.get("supports_save"):
             raise ValueError(f"Command {entry['id']} cannot save output")
         argv.extend(["--save", str(save_path)])
-    if any(param["name"] == "no_color" for param in entry["params"]):
-        argv.append("--no-color")
+    _append_common_flags(argv, entry)
     return argv
+
+
+def _append_common_flags(argv: list[str], entry: dict[str, Any]) -> None:
+    """Append hidden web-safe flags supported by the command."""
+    names = {param["name"] for param in entry["params"]}
+    if "quiet" in names:
+        argv.append("--quiet")
+    if "no_color" in names:
+        argv.append("--no-color")
 
 
 def _trim(text: str, limit: int = _MAX_OUTPUT) -> str:
@@ -363,6 +398,29 @@ def _trim(text: str, limit: int = _MAX_OUTPUT) -> str:
     if len(text) <= limit:
         return text
     return text[:limit] + "\n... output truncated ..."
+
+
+def _strip_ansi_python(text: str) -> str:
+    """Remove ANSI escape sequences with the pure-Python fallback."""
+    return _ANSI_ESCAPE.sub("", text)
+
+
+def _strip_ansi(text: str) -> str:
+    """Remove ANSI escape sequences using the native helper when available."""
+    return dispatch("strip_ansi", _strip_ansi_python, text)
+
+
+def _error_summary(stderr: str, exit_code: int | None) -> str:
+    """Return a concise, progress-free failure summary from stderr."""
+    cleaned = _strip_ansi(stderr).replace("\r\n", "\n").replace("\r", "\n")
+    lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
+    meaningful = [line for line in lines if not any(marker in line for marker in _PROGRESS_MARKERS)]
+    if not meaningful:
+        return f"Exited with code {exit_code}" if exit_code is not None else "Command failed"
+    summary = meaningful[-1]
+    if len(summary) > _ERROR_SUMMARY_LIMIT:
+        summary = summary[:_ERROR_SUMMARY_LIMIT].rstrip() + "…"
+    return summary
 
 
 def _parse_json(text: str) -> Any:
@@ -375,11 +433,8 @@ def _parse_json(text: str) -> Any:
     except json.JSONDecodeError:
         pass
     decoder = json.JSONDecoder()
-    for index, character in enumerate(text):
-        if character not in "[{":
-            continue
-        if index > 0 and text[index - 1] != "\n":
-            continue
+    for match in _JSON_START.finditer(text):
+        index = match.start()
         try:
             value, _end = decoder.raw_decode(text[index:])
         except json.JSONDecodeError:
@@ -428,6 +483,7 @@ async def run_command(
     entries: list[dict[str, Any]] | None = None,
     output: str | None = None,
     save_path: str | None = None,
+    runtime: str | None = None,
 ) -> CommandResult:
     """Execute one catalogued command in an isolated subprocess.
 
@@ -438,15 +494,20 @@ async def run_command(
         entries: Optional pre-built catalog, mainly for tests.
         output: Explicit output format; JSON is forced when omitted.
         save_path: Optional CLI save destination used for report generation.
+        runtime: Optional Rust/Python runtime selector (``auto``, ``native``
+            or ``python``).
 
     Returns:
         Structured result.  Unknown commands and transport failures never
         raise; invalid form values raise ``ValueError``.
 
     Raises:
-        ValueError: When form values fail catalog validation.
+        ValueError: When form values or the runtime mode are invalid.
     """
-    index = catalog_index(entries if entries is not None else build_catalog())
+    if runtime is not None and runtime not in RUNTIMES:
+        raise ValueError(f"runtime must be one of: {', '.join(RUNTIMES)}")
+    selected_runtime = runtime or "auto"
+    index = catalog_index(entries)
     entry = index.get(command_id)
     if entry is None:
         return CommandResult(
@@ -456,11 +517,31 @@ async def run_command(
             duration_ms=0.0,
             error=f"Unknown command: {command_id}",
             values=values or {},
+            runtime=selected_runtime,
         )
 
     normalised = validate_values(entry, values)
+    if selected_runtime == "native" and not native_available():
+        return CommandResult(
+            command=command_id,
+            ok=False,
+            exit_code=None,
+            duration_ms=0.0,
+            error=(
+                "Rust native acceleration is not installed; install nadzoring[native] "
+                "or select the Python runtime"
+            ),
+            values=normalised,
+            runtime=selected_runtime,
+        )
     argv = build_argv(entry, normalised, output=output, save_path=save_path)
     env = {**os.environ, "PYTHONUNBUFFERED": "1", "NO_COLOR": "1"}
+    if selected_runtime == "native":
+        env["NADZORING_RUNTIME"] = "native"
+        env.pop("NADZORING_DISABLE_NATIVE", None)
+    elif selected_runtime == "python":
+        env["NADZORING_RUNTIME"] = "python"
+        env["NADZORING_DISABLE_NATIVE"] = "1"
     start = perf_counter()
     try:
         process = await asyncio.create_subprocess_exec(
@@ -478,6 +559,7 @@ async def run_command(
             duration_ms=round((perf_counter() - start) * 1000, 2),
             error=f"Cannot start command: {exc}",
             values=normalised,
+            runtime=selected_runtime,
         )
 
     timed_out = False
@@ -501,7 +583,7 @@ async def run_command(
         error = f"Command exceeded the {_timeout_value(timeout):.0f} s timeout"
         ok = False
     elif exit_code is not None and _is_failure(command_id, exit_code):
-        error = stderr.strip().splitlines()[-1] if stderr.strip() else f"Exited with code {exit_code}"
+        error = _error_summary(stderr, exit_code)
         ok = False
 
     return CommandResult(
@@ -515,4 +597,5 @@ async def run_command(
         error=error,
         timed_out=timed_out,
         values=normalised,
+        runtime=selected_runtime,
     )

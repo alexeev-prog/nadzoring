@@ -15,7 +15,8 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-import yaml
+from nadzoring._native import dispatch
+from nadzoring.utils.yaml_compat import safe_dump
 
 EXPORT_FORMATS: tuple[str, ...] = ("json", "csv", "markdown", "yaml", "prometheus", "grafana")
 
@@ -56,8 +57,8 @@ _METRIC_LIMIT: int = 80
 _MAX_FLATTEN_DEPTH: int = 5
 
 
-def _sanitize_name(value: str, default: str = "value") -> str:
-    """Convert arbitrary text into a safe Prometheus identifier."""
+def _sanitize_name_python(value: str, default: str = "value") -> str:
+    """Convert arbitrary text into a safe Prometheus identifier (Python fallback)."""
     normalized = re.sub(r"[^a-zA-Z0-9_]+", "_", value.strip().lower()).strip("_")
     if not normalized:
         normalized = default
@@ -66,11 +67,22 @@ def _sanitize_name(value: str, default: str = "value") -> str:
     return normalized[:_METRIC_LIMIT]
 
 
+def _sanitize_name(value: str, default: str = "value") -> str:
+    """Convert arbitrary text into a safe Prometheus identifier."""
+    return dispatch("sanitize_name", _sanitize_name_python, value, default)
+
+
 def _is_number(value: Any) -> bool:
     """Return whether a value is a finite non-boolean number."""
     if isinstance(value, bool) or not isinstance(value, int | float):
         return False
     return math.isfinite(float(value))
+
+
+def _escape_label_python(text: str) -> str:
+    """Escape label text with the pure-Python fallback."""
+    limited = text[:200].replace("\r", "")
+    return limited.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
 
 
 def escape_label(value: Any) -> str:
@@ -82,8 +94,7 @@ def escape_label(value: Any) -> str:
     Returns:
         Escaped label text bounded to 200 characters.
     """
-    text = str(value)[:200]
-    return text.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
+    return dispatch("escape_label", _escape_label_python, str(value))
 
 
 def format_number(value: int | float) -> str:
@@ -169,12 +180,16 @@ def _cell_text(value: Any) -> str:
 def _collect_table_headers(items: list[Any]) -> list[str]:
     """Collect ordered table headers from mapping rows."""
     headers: list[str] = []
+    seen: set[Any] = set()
     for item in items:
         if isinstance(item, Mapping):
             for key in item:
-                if key not in headers:
+                if key not in seen:
+                    seen.add(key)
                     headers.append(key)
-    return headers[:20]
+                    if len(headers) == 20:
+                        return headers
+    return headers
 
 
 def _rows_from_data(data: Any) -> tuple[list[str], list[list[str]]]:
@@ -235,6 +250,7 @@ class _PrometheusBuilder:
         self.command = command
         self.base = f"nadzoring_{_sanitize_name(command)}"
         self.samples: dict[tuple[str, tuple[tuple[str, str], ...]], int | float] = {}
+        self._sanitized: dict[str, str] = {}
 
     def add(self, name: str, labels: Mapping[str, str], *, value: int | float | bool) -> None:
         """Add one gauge sample with command and identifier labels."""
@@ -266,7 +282,12 @@ class _PrometheusBuilder:
             self.add(f"{self.base}_info", info, value=1.0)
             return
         for key, value in flattened.items():
-            metric_name = f"{self.base}_{_sanitize_name(str(key))}"
+            key_text = str(key)
+            suffix = self._sanitized.get(key_text)
+            if suffix is None:
+                suffix = _sanitize_name(key_text)
+                self._sanitized[key_text] = suffix
+            metric_name = f"{self.base}_{suffix}"
             metric_labels = labels or {"row": str(index)}
             self.add(metric_name, metric_labels, value=value)
 
@@ -463,7 +484,7 @@ def export_result(fmt: str, result: Mapping[str, Any]) -> dict[str, str]:
     elif fmt == "markdown":
         content = _export_markdown(result)
     elif fmt == "yaml":
-        content = yaml.safe_dump(result.get("data"), allow_unicode=True, sort_keys=False, default_flow_style=False)
+        content = safe_dump(result.get("data"))
     elif fmt == "prometheus":
         content = render_prometheus(result)
     else:

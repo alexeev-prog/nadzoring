@@ -1,6 +1,12 @@
 Pipeline Commands
 =================
 
+.. note::
+
+   Read the complete :doc:`../pipelines` guide for the full schema,
+   templates, conditions, matrices, artifacts, versioning, streaming API and
+   CI/CD conversion limitations.
+
 The ``pipeline`` group creates, validates, executes and exchanges portable
 YAML/JSON pipeline configurations. Pipelines are stage-aware, pass data from
 previous steps, support safe conditions, retries, per-step timeouts,
@@ -129,6 +135,19 @@ CLI commands
 
 ``pipeline export TARGET --file PATH [--format yaml|json] [--force]``
    Export a stored pipeline or configuration file to a portable file.
+
+``pipeline convert TARGET --target github|gitlab [--file PATH] [--force]``
+   Convert a pipeline file or stored dashboard pipeline to **GitHub Actions**
+   (``.github/workflows/<slug>.yml``) or **GitLab CI/CD** (``.gitlab-ci.yml``)
+   YAML. The command prints the generated YAML and filename, or writes it to
+   ``--file`` (refusing to overwrite unless ``--force`` is given). Commands are
+   rendered as shell-safe argv arrays using catalog metadata, with inputs,
+   variables, matrices, retries and timeouts preserved; untranslatable
+   templates or conditions are reported as warnings.
+
+Built-in templates (``pipeline templates``) include ``dns-audit``,
+``web-health``, ``network-baseline``, ``crypto-handshake`` and
+``crypto-audit``.
 
 Dashboard integration
 ---------------------

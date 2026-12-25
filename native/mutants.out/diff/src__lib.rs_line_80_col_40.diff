@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace || with && in match_crypt
+@@ -72,17 +72,17 @@
+ fn match_crypt(value: &str, id: &str, max_salt: usize, min_hash: usize, exact_hash: Option<usize>) -> bool {
+     let prefix = format!("${id}$");
+     let Some(rest) = value.strip_prefix(&prefix) else {
+         return false;
+     };
+     let Some((salt, hash)) = rest.split_once('$') else {
+         return false;
+     };
+-    if salt.chars().count() > max_salt || !is_base64ish(salt) {
++    if salt.chars().count() > max_salt && /* ~ changed by cargo-mutants ~ */ !is_base64ish(salt) {
+         return false;
+     }
+     let hash_length = hash.chars().count();
+     if exact_hash.is_some_and(|expected| hash_length != expected) {
+         return false;
+     }
+     if hash_length < min_hash || !is_base64ish(hash) {
+         return false;

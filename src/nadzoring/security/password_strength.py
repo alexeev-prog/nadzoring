@@ -13,6 +13,8 @@ import string
 from re import Pattern
 from typing import Any
 
+from nadzoring._native import dispatch
+
 _COMMON_PASSWORDS: frozenset[str] = frozenset({
     "123456",
     "123456789",
@@ -63,6 +65,14 @@ _SEQUENCES: tuple[str, ...] = (
 _GUESSES_PER_SECOND: float = 1e10
 
 
+def _identify_hash_python(value: str) -> str | None:
+    """Pure-Python hash format recognition used when native is unavailable."""
+    for name, pattern in _HASH_PATTERNS:
+        if pattern.match(value):
+            return name
+    return None
+
+
 def identify_hash(value: str) -> str | None:
     """Return the hash format name when *value* looks like a digest.
 
@@ -72,10 +82,7 @@ def identify_hash(value: str) -> str | None:
     Returns:
         Hash name such as ``bcrypt`` or ``sha256``, or ``None``.
     """
-    for name, pattern in _HASH_PATTERNS:
-        if pattern.match(value):
-            return name
-    return None
+    return dispatch("identify_hash", _identify_hash_python, value)
 
 
 def _charset_size(password: str) -> int:
@@ -108,27 +115,50 @@ def _sequence_penalty(password: str) -> int:
     return penalty
 
 
-def _password_strength(password: str) -> dict[str, Any]:
-    """Assess a plaintext password and return its metrics."""
+def _estimate_seconds(pool: int, length: int) -> float:
+    """Estimate brute-force time without building huge integer powers."""
+    if length == 0:
+        return 0.0
+    log_seconds = length * math.log10(pool) - math.log10(_GUESSES_PER_SECOND) - math.log10(2)
+    if log_seconds >= 308:
+        return 1e308
+    return float(10.0**log_seconds)
+
+
+def _password_metrics_python(password: str) -> tuple[int, int, bool, bool, bool, int]:
+    """Compute the raw password metrics with the pure-Python fallback."""
     length = len(password)
     pool = _charset_size(password)
+    common = password.lower() in _COMMON_PASSWORDS
+    too_few_unique = len(set(password)) <= max(2, length // 3)
+    repeated_run = bool(re.search(r"(.)\1{2,}", password))
+    sequence_penalty = _sequence_penalty(password)
+    return length, pool, common, too_few_unique, repeated_run, sequence_penalty
+
+
+def _password_strength(password: str) -> dict[str, Any]:
+    """Assess a plaintext password and return its metrics."""
+    length, pool, common, too_few_unique, repeated_run, sequence_penalty = dispatch(
+        "password_metrics",
+        _password_metrics_python,
+        password,
+    )
     entropy = round(length * math.log2(pool), 2) if length else 0.0
     score = min(100, round(entropy / 80 * 100))
 
     issues: list[str] = []
-    if password.lower() in _COMMON_PASSWORDS:
+    if common:
         score = min(score, 5)
         issues.append("Password is in a common-password list")
     if length < 12:
         issues.append("Shorter than 12 characters")
         score = min(score, 60)
-    if len(set(password)) <= max(2, length // 3):
+    if too_few_unique:
         issues.append("Too few unique characters")
         score = max(0, score - 20)
-    if re.search(r"(.)\1{2,}", password):
+    if repeated_run:
         issues.append("Contains a repeated character run")
         score = max(0, score - 10)
-    sequence_penalty = _sequence_penalty(password)
     if sequence_penalty:
         issues.append("Contains a predictable sequence")
         score = max(0, score - sequence_penalty)
@@ -145,8 +175,7 @@ def _password_strength(password: str) -> dict[str, Any]:
     else:
         label = "weak"
 
-    combinations = pool**length if length else 0
-    seconds = combinations / _GUESSES_PER_SECOND / 2 if combinations else 0.0
+    seconds = _estimate_seconds(pool, length)
     return {
         "input_type": "password",
         "score": score,
@@ -170,6 +199,8 @@ def analyze_secret(value: str) -> dict[str, Any]:
         and metrics.  Hash inputs carry a limitation note because the source
         password cannot be recovered.
     """
+    if not isinstance(value, str):
+        raise TypeError("value must be a string")
     if not value:
         return {
             "input_type": "empty",

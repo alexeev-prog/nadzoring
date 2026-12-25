@@ -15,6 +15,7 @@ file can grow without breaking older releases.
 
 from __future__ import annotations
 
+import math
 import os
 import tomllib
 from dataclasses import dataclass, replace
@@ -46,6 +47,12 @@ DEFAULT_LIFETIME_TIMEOUT: float = 30.0
 DEFAULT_MONITOR_INTERVAL: float = 60.0
 
 DEFAULT_RESOLVERS: tuple[str, ...] = ()
+SUPPORTED_HASHES: tuple[str, ...] = ("sha256", "sha384", "sha512")
+TLS_VERSION_CHOICES: tuple[str, ...] = ("1.2", "1.3")
+SUPPORTED_KEY_ALGORITHMS: tuple[str, ...] = ("rsa", "ec", "ed25519", "ed448")
+SUPPORTED_SYMMETRIC_CIPHERS: tuple[str, ...] = ("aes-256-gcm", "chacha20-poly1305")
+SUPPORTED_EC_CURVES: tuple[str, ...] = ("secp256r1", "secp384r1", "secp521r1")
+SUPPORTED_SSH_ALGORITHMS: tuple[str, ...] = ("ed25519", "rsa")
 
 CONFIG_TEMPLATE: str = """\
 # Nadzoring user configuration.
@@ -96,6 +103,18 @@ default_timeout = 30.0
 # timeout = 120.0
 # presets = { quick = ["-T4", "-F"], service = ["-sV", "-sC"] }
 
+[security]
+# Cryptographic security mode enforces strict TLS policy defaults.
+crypto_mode = false
+# Minimum TLS version accepted by policy audits: "1.2" or "1.3".
+min_tls_version = "1.2"
+# Require forward-secret cipher suites.
+require_forward_secrecy = true
+# Minimum RSA/DSA key size in bits.
+min_key_bits = 2048
+# Allowed certificate signature hashes.
+allowed_hashes = ["sha256", "sha384", "sha512"]
+
 [web]
 # Local dashboard bind address and port (overridden by CLI flags).
 host = "127.0.0.1"
@@ -131,6 +150,11 @@ class NadzoringConfig:
         history_file: Optional history file path.
         thirdparty_tools: Configured external program definitions.
         thirdparty_default_timeout: Default timeout for external programs.
+        security_crypto_mode: Enable strict cryptographic policy mode.
+        security_min_tls_version: Minimum accepted TLS version (``1.2``/``1.3``).
+        security_require_forward_secrecy: Require forward-secret TLS ciphers.
+        security_min_key_bits: Minimum RSA/DSA key size in bits.
+        security_allowed_hashes: Allowed certificate signature hashes.
         web_host: Default dashboard bind address.
         web_port: Default dashboard port.
         web_auth_file: Optional dashboard auth-store path.
@@ -155,6 +179,11 @@ class NadzoringConfig:
     history_file: str | None = None
     thirdparty_tools: tuple[ToolDefinition, ...] = DEFAULT_TOOL_DEFINITIONS
     thirdparty_default_timeout: float = DEFAULT_THIRD_PARTY_TIMEOUT
+    security_crypto_mode: bool = False
+    security_min_tls_version: str = "1.2"
+    security_require_forward_secrecy: bool = True
+    security_min_key_bits: int = 2048
+    security_allowed_hashes: tuple[str, ...] = SUPPORTED_HASHES
     web_host: str = "127.0.0.1"
     web_port: int = 8765
     web_auth_file: str | None = None
@@ -240,7 +269,7 @@ def _flag(section: dict[str, Any], key: str, *, default: bool = False) -> bool:
 def _number(section: dict[str, Any], key: str, default: float) -> float:
     """Read an optional positive number."""
     value = section.get(key)
-    if isinstance(value, int | float) and not isinstance(value, bool) and value > 0:
+    if isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value) and value > 0:
         return float(value)
     return default
 
@@ -251,6 +280,28 @@ def _port(section: dict[str, Any], key: str, default: int) -> int:
     if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 65535:
         return value
     return default
+
+
+def _bounded_int(section: dict[str, Any], key: str, default: int, *, minimum: int, maximum: int) -> int:
+    """Read an optional integer within inclusive bounds."""
+    value = section.get(key)
+    if isinstance(value, int) and not isinstance(value, bool) and minimum <= value <= maximum:
+        return value
+    return default
+
+
+def _hash_algorithms(section: dict[str, Any]) -> tuple[str, ...]:
+    """Read allowed certificate signature hash algorithms."""
+    value = section.get("allowed_hashes")
+    if isinstance(value, list):
+        selected = tuple(
+            item.strip().lower()
+            for item in value
+            if isinstance(item, str) and item.strip().lower() in SUPPORTED_HASHES
+        )
+        if selected:
+            return tuple(dict.fromkeys(selected))
+    return SUPPORTED_HASHES
 
 
 def _servers(section: dict[str, Any]) -> tuple[str, ...]:
@@ -278,7 +329,11 @@ def config_from_mapping(data: dict[str, Any], *, source: Path | None = None) -> 
     dns = _section(data, "dns")
     monitor = _section(data, "monitor")
     thirdparty = _section(data, "thirdparty")
+    security = _section(data, "security")
     web = _section(data, "web")
+    min_tls = _text(security, "min_tls_version", "1.2") or "1.2"
+    if min_tls not in TLS_VERSION_CHOICES:
+        min_tls = "1.2"
     return NadzoringConfig(
         output=_text(cli, "output", "table") or "table",
         no_color=_flag(cli, "no_color"),
@@ -292,6 +347,11 @@ def config_from_mapping(data: dict[str, Any], *, source: Path | None = None) -> 
         history_file=_text(monitor, "history_file"),
         thirdparty_tools=parse_tool_definitions(thirdparty),
         thirdparty_default_timeout=_number(thirdparty, "default_timeout", DEFAULT_THIRD_PARTY_TIMEOUT),
+        security_crypto_mode=_flag(security, "crypto_mode"),
+        security_min_tls_version=min_tls,
+        security_require_forward_secrecy=_flag(security, "require_forward_secrecy", default=True),
+        security_min_key_bits=_bounded_int(security, "min_key_bits", 2048, minimum=1024, maximum=16384),
+        security_allowed_hashes=_hash_algorithms(security),
         web_host=_text(web, "host", "127.0.0.1") or "127.0.0.1",
         web_port=_port(web, "port", 8765),
         web_auth_file=_text(web, "auth_file"),
@@ -393,6 +453,11 @@ def config_as_dict(config: NadzoringConfig) -> dict[str, Any]:
         "history_file": config.history_file or str(default_history_path()),
         "thirdparty_tools": ", ".join(tool.name for tool in config.thirdparty_tools),
         "thirdparty_default_timeout": config.thirdparty_default_timeout,
+        "security_crypto_mode": config.security_crypto_mode,
+        "security_min_tls_version": config.security_min_tls_version,
+        "security_require_forward_secrecy": config.security_require_forward_secrecy,
+        "security_min_key_bits": config.security_min_key_bits,
+        "security_allowed_hashes": ", ".join(config.security_allowed_hashes),
         "web_host": config.web_host,
         "web_port": config.web_port,
         "web_auth_file": config.web_auth_file or "",

@@ -1,83 +1,226 @@
-"""Telegram notification delivery for dashboard events and alerts."""
+"""Notification integrations for the local dashboard (Telegram bot API)."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
-from urllib.request import Request, urlopen
+from urllib import error as urllib_error
+from urllib import request as urllib_request
+from urllib.parse import quote
 
-TELEGRAM_API_BASE: str = "https://api.telegram.org"
-TELEGRAM_TEXT_LIMIT: int = 4096
-Transport = Callable[[str, dict[str, Any], float], dict[str, Any]]
+from nadzoring.web.storage import atomic_write_json
+
+NOTIFICATION_EVENTS: tuple[str, ...] = (
+    "pipeline_failure",
+    "monitoring_failure",
+    "command_failure",
+    "alert",
+)
+_CHAT_ID_RE = re.compile(r"^-?\d{1,24}$")
+_TOKEN_LIMIT: int = 256
+_MESSAGE_LIMIT: int = 4096
+_DEFAULT_TIMEOUT: float = 10.0
+TelegramPost = Callable[[str, dict[str, str], float], tuple[bool, str]]
 
 
-def _telegram_transport(url: str, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
-    """POST a JSON payload to the Telegram Bot API."""
-    request = Request(
+@dataclass
+class NotificationConfig:
+    """Persisted notification delivery configuration.
+
+    Attributes:
+        telegram_enabled: Whether Telegram delivery is enabled.
+        telegram_bot_token: Secret Telegram bot token.
+        telegram_chat_id: Destination chat identifier.
+        events: Event names that should trigger a notification.
+    """
+
+    telegram_enabled: bool = False
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+    events: list[str] = field(default_factory=lambda: ["pipeline_failure", "monitoring_failure", "alert"])
+
+    def public_dict(self) -> dict[str, Any]:
+        """Return configuration safe for API responses (token masked)."""
+        return {
+            "telegram_enabled": self.telegram_enabled,
+            "telegram_bot_token_configured": bool(self.telegram_bot_token),
+            "telegram_chat_id": self.telegram_chat_id,
+            "events": list(self.events),
+        }
+
+    def stored_dict(self) -> dict[str, Any]:
+        """Return the complete dictionary persisted on disk."""
+        return {
+            "version": 1,
+            "telegram_enabled": self.telegram_enabled,
+            "telegram_bot_token": self.telegram_bot_token,
+            "telegram_chat_id": self.telegram_chat_id,
+            "events": list(self.events),
+        }
+
+
+def notifications_path(log_file: str | Path) -> Path:
+    """Return the notification config path next to the event log."""
+    return Path(log_file).expanduser().parent / "notifications.json"
+
+
+def _bool_value(payload: dict[str, Any], key: str, *, current: bool) -> bool:
+    if key not in payload:
+        return current
+    value = payload[key]
+    if not isinstance(value, bool):
+        raise TypeError(f"{key} must be a boolean")
+    return value
+
+
+def _events_value(payload: dict[str, Any], current: list[str]) -> list[str]:
+    if "events" not in payload:
+        return list(current)
+    value = payload["events"]
+    if not isinstance(value, list):
+        raise TypeError("events must be a list")
+    selected: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or item not in NOTIFICATION_EVENTS:
+            raise ValueError(f"events must contain: {', '.join(NOTIFICATION_EVENTS)}")
+        if item not in selected:
+            selected.append(item)
+    return selected
+
+
+def _token_value(payload: dict[str, Any], current: str) -> str:
+    """Validate a Telegram bot token update."""
+    if payload.get("clear_telegram_token") is True:
+        return ""
+    if "telegram_bot_token" not in payload:
+        return current
+    raw_token = payload["telegram_bot_token"]
+    if not isinstance(raw_token, str):
+        raise TypeError("telegram_bot_token must be a string")
+    candidate = raw_token.strip()
+    if len(candidate) > _TOKEN_LIMIT or any(ord(ch) < 32 for ch in candidate):
+        raise ValueError("telegram_bot_token is invalid")
+    return candidate or current
+
+
+def _chat_value(payload: dict[str, Any], current: str) -> str:
+    """Validate a Telegram chat identifier update."""
+    if "telegram_chat_id" not in payload:
+        return current
+    value = payload["telegram_chat_id"]
+    if not isinstance(value, str):
+        raise TypeError("telegram_chat_id must be a string")
+    candidate = value.strip()
+    if candidate and not _CHAT_ID_RE.fullmatch(candidate):
+        raise ValueError("telegram_chat_id must be numeric (optionally negative)")
+    return candidate
+
+
+def update_notification_config(current: NotificationConfig, payload: Any) -> NotificationConfig:
+    """Validate and merge a partial notification configuration payload."""
+    if not isinstance(payload, dict):
+        raise TypeError("'notifications' must be an object")
+    allowed = {
+        "telegram_enabled",
+        "telegram_bot_token",
+        "telegram_chat_id",
+        "events",
+        "clear_telegram_token",
+    }
+    unknown = set(payload) - allowed
+    if unknown:
+        raise ValueError(f"Unknown notification setting: {min(unknown)}")
+    enabled = _bool_value(payload, "telegram_enabled", current=current.telegram_enabled)
+    token = _token_value(payload, current.telegram_bot_token)
+    chat_id = _chat_value(payload, current.telegram_chat_id)
+    events = _events_value(payload, current.events)
+    if enabled and (not token or not chat_id):
+        raise ValueError("Telegram notifications require a bot token and chat id")
+    return NotificationConfig(
+        telegram_enabled=enabled,
+        telegram_bot_token=token,
+        telegram_chat_id=chat_id,
+        events=events,
+    )
+
+
+def load_notification_config(path: str | Path) -> NotificationConfig:
+    """Load persisted notification settings, defaulting on corrupt files."""
+    destination = Path(path).expanduser()
+    try:
+        raw = json.loads(destination.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return NotificationConfig()
+    except (OSError, ValueError):
+        return NotificationConfig()
+    if not isinstance(raw, dict):
+        return NotificationConfig()
+    payload = {key: value for key, value in raw.items() if key != "version"}
+    try:
+        return update_notification_config(NotificationConfig(), payload)
+    except (TypeError, ValueError):
+        return NotificationConfig()
+
+
+def save_notification_config(config: NotificationConfig, path: str | Path) -> Path:
+    """Persist notification configuration with owner-only permissions."""
+    return atomic_write_json(Path(path).expanduser(), config.stored_dict(), mode=0o600)
+
+
+def _post_telegram(url: str, payload: dict[str, str], timeout: float) -> tuple[bool, str]:
+    """POST a JSON payload to the Telegram Bot API using urllib."""
+    request = urllib_request.Request(
         url,
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urlopen(request, timeout=timeout) as response:
-        body = response.read().decode("utf-8", "replace")
-    if not body.strip():
-        return {}
     try:
-        parsed = json.loads(body)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError("Telegram API returned invalid JSON") from exc
-    if not isinstance(parsed, dict) or not parsed.get("ok"):
-        description = parsed.get("description") if isinstance(parsed, dict) else "invalid response"
-        raise RuntimeError(f"Telegram API error: {description}")
-    return parsed
+        with urllib_request.urlopen(request, timeout=timeout) as response:
+            body = response.read().decode("utf-8", errors="replace")
+            return bool(200 <= getattr(response, "status", 200) < 300), body[:300]
+    except (OSError, ValueError, urllib_error.URLError) as exc:
+        return False, str(exc)
 
 
-def send_telegram_message(
+async def send_telegram_message(
     bot_token: str,
     chat_id: str,
     text: str,
     *,
-    timeout: float = 5.0,
-    transport: Transport | None = None,
-) -> dict[str, Any]:
-    """Send a plain-text Telegram message through the Bot API.
+    timeout: float = _DEFAULT_TIMEOUT,
+    post: TelegramPost = _post_telegram,
+) -> tuple[bool, str]:
+    """Send one Telegram message, returning success and a short response."""
+    if not bot_token or not chat_id:
+        return False, "Telegram is not configured"
+    url = f"https://api.telegram.org/bot{quote(bot_token, safe=':')}/sendMessage"
+    payload = {"chat_id": chat_id, "text": text[:_MESSAGE_LIMIT], "disable_web_page_preview": "true"}
+    if post is _post_telegram:
+        return await asyncio.to_thread(_post_telegram, url, payload, timeout)
+    return post(url, payload, timeout)
 
-    Args:
-        bot_token: Bot API token.
-        chat_id: Target chat identifier or public channel handle.
-        text: Message body; truncated to Telegram's 4096-character limit.
-        timeout: HTTP timeout in seconds.
-        transport: Optional test transport callable ``(url, payload, timeout)``.
 
-    Returns:
-        Parsed Telegram API response when available.
-
-    Raises:
-        TypeError: When text arguments have invalid types.
-        ValueError: When the token, chat or message is empty or timeout invalid.
-        RuntimeError: When the Telegram API reports an error.
-    """
-    if not isinstance(bot_token, str) or not isinstance(chat_id, str) or not isinstance(text, str):
-        raise TypeError("Telegram token, chat id and message must be strings")
-    token = bot_token.strip()
-    chat = chat_id.strip()
-    message = text.strip()
-    if not token or not chat:
-        raise ValueError("Telegram bot token and chat id are required")
-    if not message:
-        raise ValueError("Telegram message must not be empty")
-    if timeout <= 0:
-        raise ValueError("Telegram timeout must be positive")
-    if len(message) > TELEGRAM_TEXT_LIMIT:
-        message = message[: TELEGRAM_TEXT_LIMIT - 3] + "..."
-    url = f"{TELEGRAM_API_BASE}/bot{token}/sendMessage"
-    payload: dict[str, Any] = {
-        "chat_id": chat,
-        "text": message,
-        "disable_web_page_preview": True,
-    }
-    sender = transport or _telegram_transport
-    result = sender(url, payload, float(timeout))
-    return result if isinstance(result, dict) else {}
+async def notify_event(
+    config: NotificationConfig,
+    event: str,
+    text: str,
+    *,
+    post: TelegramPost = _post_telegram,
+) -> tuple[bool, str]:
+    """Deliver a notification when enabled and subscribed to the event."""
+    if not config.telegram_enabled:
+        return False, "Telegram notifications are disabled"
+    if event not in config.events:
+        return False, f"Event is not subscribed: {event}"
+    return await send_telegram_message(
+        config.telegram_bot_token,
+        config.telegram_chat_id,
+        text,
+        post=post,
+    )

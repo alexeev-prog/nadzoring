@@ -9,6 +9,7 @@ from typing import Any
 import yaml
 
 from nadzoring.utils.storage import atomic_write_text
+from nadzoring.utils.yaml_compat import safe_dump, safe_load
 
 
 def parse_pipeline_text(text: str) -> dict[str, Any]:
@@ -26,7 +27,7 @@ def parse_pipeline_text(text: str) -> dict[str, Any]:
     if not isinstance(text, str) or not text.strip():
         raise ValueError("Pipeline configuration is empty")
     try:
-        parsed = yaml.safe_load(text)
+        parsed = safe_load(text)
     except yaml.YAMLError as exc:
         raise ValueError(f"Invalid pipeline configuration: {exc}") from exc
     if not isinstance(parsed, dict):
@@ -98,7 +99,7 @@ def dump_pipeline_document(document: dict[str, Any], *, fmt: str = "yaml") -> st
     normalized = _normalise_format(fmt)
     if normalized == "json":
         return json.dumps(document, indent=2, ensure_ascii=False) + "\n"
-    return str(yaml.safe_dump(document, allow_unicode=True, sort_keys=False, default_flow_style=False))
+    return safe_dump(document)
 
 
 def write_pipeline_file(

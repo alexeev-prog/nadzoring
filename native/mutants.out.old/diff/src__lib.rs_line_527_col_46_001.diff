@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace + with * in parse_mac
+@@ -519,17 +519,17 @@
+         raw.replace('.', "")
+     };
+     let hex_digits = compact.replace(':', "");
+     if hex_digits.len() != 12 || !hex_digits.chars().all(|character| character.is_ascii_hexdigit()) {
+         return None;
+     }
+     let octets: Vec<String> = (0..12)
+         .step_by(2)
+-        .map(|index| hex_digits[index..index + 2].to_lowercase())
++        .map(|index| hex_digits[index..index * /* ~ changed by cargo-mutants ~ */ 2].to_lowercase())
+         .collect();
+     let first = u8::from_str_radix(&octets[0], 16).ok()?;
+     let multicast = (first & 0x01) != 0;
+     let locally_administered = (first & 0x02) != 0;
+     Some((
+         octets.join(":"),
+         octets[..3].join(":").to_uppercase(),
+         multicast,

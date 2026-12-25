@@ -11,8 +11,11 @@ import socket
 from ipaddress import AddressValueError, ip_address
 from re import Pattern
 
+from nadzoring._native import dispatch
+
+_DOMAIN_LABEL: str = r"(?!-)[A-Za-z0-9-]{1,63}(?<!-)"
 _DOMAIN_PATTERN: Pattern[str] = re.compile(
-    r"^(?!-)[A-Za-z0-9-]{1,63}(?<!-)(\.[A-Za-z0-9-]{1,63})*$",
+    rf"^{_DOMAIN_LABEL}(?:\.{_DOMAIN_LABEL})*$",
     re.IGNORECASE,
 )
 
@@ -21,6 +24,14 @@ _MAX_LABEL_LENGTH: int = 63
 
 _PORT_MIN: int = 1
 _PORT_MAX: int = 65535
+
+
+def _validate_domain_python(domain: str) -> bool:
+    """Validate a domain name with the pure-Python fallback."""
+    if len(domain) > _MAX_DOMAIN_LENGTH:
+        return False
+    trimmed = domain.removesuffix(".")
+    return bool(_DOMAIN_PATTERN.match(trimmed))
 
 
 def validate_domain(domain: str) -> bool:
@@ -46,11 +57,18 @@ def validate_domain(domain: str) -> bool:
         False
 
     """
-    if not domain or len(domain) > _MAX_DOMAIN_LENGTH:
+    if not isinstance(domain, str) or not domain:
         return False
+    return dispatch("validate_domain", _validate_domain_python, domain)
 
-    domain = domain.removesuffix(".")
-    return bool(_DOMAIN_PATTERN.match(domain))
+
+def _validate_ip_python(ip: str) -> bool:
+    """Validate an IPv4/IPv6 address with the pure-Python fallback."""
+    try:
+        ip_address(ip)
+    except (ValueError, AddressValueError):
+        return False
+    return True
 
 
 def validate_ip(ip: str) -> bool:
@@ -72,13 +90,19 @@ def validate_ip(ip: str) -> bool:
         False
 
     """
-    if not ip:
+    if not isinstance(ip, str) or not ip:
         return False
+    if "%" in ip:
+        return _validate_ip_python(ip)
+    return dispatch("validate_ip", _validate_ip_python, ip)
+
+
+def _validate_ipv4_python(ip: str) -> bool:
+    """Validate an IPv4 address with the pure-Python fallback."""
     try:
-        ip_address(ip)
+        return ip_address(ip).version == 4
     except (ValueError, AddressValueError):
         return False
-    return True
 
 
 def validate_ipv4(ip: str) -> bool:
@@ -98,10 +122,15 @@ def validate_ipv4(ip: str) -> bool:
         False
 
     """
-    if not ip:
+    if not isinstance(ip, str) or not ip:
         return False
+    return dispatch("validate_ipv4", _validate_ipv4_python, ip)
+
+
+def _validate_ipv6_python(ip: str) -> bool:
+    """Validate an IPv6 address with the pure-Python fallback."""
     try:
-        return ip_address(ip).version == 4
+        return ip_address(ip).version == 6
     except (ValueError, AddressValueError):
         return False
 
@@ -123,12 +152,47 @@ def validate_ipv6(ip: str) -> bool:
         False
 
     """
-    if not ip:
+    if not isinstance(ip, str) or not ip:
         return False
-    try:
-        return ip_address(ip).version == 6
-    except (ValueError, AddressValueError):
-        return False
+    if "%" in ip:
+        return _validate_ipv6_python(ip)
+    return dispatch("validate_ipv6", _validate_ipv6_python, ip)
+
+
+def _validate_domains_python(values: list[str]) -> list[bool]:
+    """Validate a batch of domains with the pure-Python fallback."""
+    return [validate_domain(value) for value in values]
+
+
+def validate_domains(values: list[str]) -> list[bool]:
+    """Validate a batch of domain names, preserving order.
+
+    Args:
+        values: Domain names to validate.
+
+    Returns:
+        Boolean results aligned with ``values``.
+    """
+    return dispatch("validate_domains", _validate_domains_python, values)
+
+
+def _validate_ips_python(values: list[str]) -> list[bool]:
+    """Validate a batch of IP addresses with the pure-Python fallback."""
+    return [validate_ip(value) for value in values]
+
+
+def validate_ips(values: list[str]) -> list[bool]:
+    """Validate a batch of IPv4/IPv6 addresses, preserving order.
+
+    Args:
+        values: IP address strings to validate.
+
+    Returns:
+        Boolean results aligned with ``values``.
+    """
+    if any(isinstance(value, str) and "%" in value for value in values):
+        return _validate_ips_python(values)
+    return dispatch("validate_ips", _validate_ips_python, values)
 
 
 def validate_port(port: int) -> bool:
@@ -150,6 +214,8 @@ def validate_port(port: int) -> bool:
         False
 
     """
+    if isinstance(port, bool) or not isinstance(port, int):
+        return False
     return _PORT_MIN <= port <= _PORT_MAX
 
 
@@ -171,7 +237,9 @@ def resolve_hostname(hostname: str) -> str | None:
         # returns None
 
     """
+    if not isinstance(hostname, str) or not hostname.strip():
+        return None
     try:
         return socket.gethostbyname(hostname)
-    except socket.gaierror:
+    except (OSError, UnicodeError, ValueError):
         return None

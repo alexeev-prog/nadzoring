@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace || with && in slugify
+@@ -412,17 +412,17 @@
+ }
+ 
+ #[pyfunction]
+ fn slugify(value: &str, fallback: &str) -> String {
+     let lowered = value.trim().to_lowercase();
+     let mut collapsed = String::with_capacity(lowered.len());
+     let mut in_separator = false;
+     for character in lowered.chars() {
+-        if character.is_ascii_alphanumeric() || character == '_' || character == '-' {
++        if character.is_ascii_alphanumeric() || character == '_' && /* ~ changed by cargo-mutants ~ */ character == '-' {
+             collapsed.push(character);
+             in_separator = false;
+         } else if !in_separator {
+             collapsed.push('-');
+             in_separator = true;
+         }
+     }
+     let trimmed = collapsed.trim_matches(|character| character == '-' || character == '_');

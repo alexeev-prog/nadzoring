@@ -174,7 +174,7 @@ def test_build_argv_real_commands():
     assert "--cycles" not in no_cycles
 
     health = runner.build_argv(index["dns health"], {"domain": "example.com"})
-    assert health[-4:] == ["example.com", "--output", "json", "--no-color"]
+    assert health[-5:] == ["example.com", "--output", "json", "--quiet", "--no-color"]
 
 
 def test_command_result_serialisation():
@@ -570,7 +570,7 @@ def test_settings_and_server_start(monkeypatch, tmp_path):
     assert captured["port"] == 8765
 
 
-def test_web_command(monkeypatch, tmp_path):
+def test_web_command(monkeypatch, tmp_path, capsys):
     """The web serve command enforces loopback and remote authentication safety."""
     assert web_commands._is_loopback("localhost") is True
     assert web_commands._is_loopback("127.0.0.1") is True
@@ -641,6 +641,57 @@ def test_web_command(monkeypatch, tmp_path):
         quiet=False,
     )
     assert calls[-1][1]["settings"].auth_file == tmp_path / "missing-auth.json"
+    assert calls[-1][1]["settings"].disable_auth is False
+
+    existing_auth = tmp_path / "existing-auth.json"
+    existing_auth.write_text("{}", encoding="utf-8")
+    capsys.readouterr()
+    web_commands.serve_command.callback.__wrapped__(
+        "127.0.0.1",
+        8765,
+        open_browser=False,
+        allow_remote=False,
+        insecure_remote=False,
+        auth_file=str(existing_auth),
+        reports_dir=None,
+        log_file=None,
+        session_hours=None,
+        cookie_secure=None,
+        quiet=False,
+        debug=True,
+    )
+    assert "debug mode, authentication disabled" in capsys.readouterr().out
+    assert calls[-1][1]["settings"].disable_auth is True
+    with pytest.raises(click.ClickException, match="debug"):
+        web_commands.serve_command.callback.__wrapped__(
+            "0.0.0.0",
+            8765,
+            open_browser=False,
+            allow_remote=True,
+            insecure_remote=False,
+            auth_file=str(existing_auth),
+            reports_dir=None,
+            log_file=None,
+            session_hours=None,
+            cookie_secure=None,
+            quiet=True,
+            debug=True,
+        )
+    web_commands.serve_command.callback.__wrapped__(
+        "0.0.0.0",
+        8765,
+        open_browser=False,
+        allow_remote=True,
+        insecure_remote=True,
+        auth_file=str(existing_auth),
+        reports_dir=None,
+        log_file=None,
+        session_hours=None,
+        cookie_secure=None,
+        quiet=True,
+        debug=True,
+    )
+    assert calls[-1][1]["settings"].disable_auth is True
 
 
 def test_web_static_asset_bundle():
@@ -677,6 +728,15 @@ def test_web_static_asset_bundle():
     assert "updateConsoleSelection" in views_js
     assert 'applyTheme(stored || "dark", false)' in core_js
     assert "applyPreferences" in core_js
+    assert "enhanceResizableTables" in core_js
+    assert "col-resize" in css and "result-column-select" in css
+    assert "result-column-select" in (static / "forms.js").read_text(encoding="utf-8")
+    assert "data-copy-cli-result" in (static / "forms.js").read_text(encoding="utf-8")
+    assert "clear-console-history" in views_js
+    assert "matrixRowHtml" in (static / "pipelines.js").read_text(encoding="utf-8")
+    assert "conditionOperandOptions" in (static / "pipelines.js").read_text(encoding="utf-8")
+    i18n_js = (static / "i18n.js").read_text(encoding="utf-8")
+    assert "RU_PHRASES" in i18n_js and "localizeDocumentText" in i18n_js
     assert "renderSettings" in (static / "views.js").read_text(encoding="utf-8")
     assert "exportResult" in (static / "forms.js").read_text(encoding="utf-8")
     assert "Network monitoring" in (static / "index.html").read_text(encoding="utf-8")

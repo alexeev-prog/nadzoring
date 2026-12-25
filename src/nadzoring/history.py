@@ -170,7 +170,7 @@ def load_history(path: str | Path | None = None) -> list[dict[str, Any]]:
         lines = source.read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
         return []
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         logger.warning("Cannot read history %s: %s", source, exc)
         return []
 

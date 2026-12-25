@@ -6,7 +6,8 @@ function chartAxisTime(timestamp) {
   return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-function lineChart(series) {
+function lineChart(series, chartType = "line") {
+  const mode = ["line", "area", "bar"].includes(chartType) ? chartType : "line";
   const usable = [];
   for (const entry of series || []) {
     const points = (entry.points || [])
@@ -61,15 +62,25 @@ function lineChart(series) {
   }).join("");
   const lines = usable.map((entry, seriesIndex) => {
     const cls = `s${Math.min(seriesIndex + 1, 4)}`;
+    const color = `var(--chart-${Math.min(seriesIndex + 1, 4)})`;
     const points = entry.points.map((point, position) => ({ x: xFor(point, position), y: yFor(point.latency), raw: point }));
+    const titles = points.map((point) => `<title>${esc(entry.kind)} ${esc(entry.target)} · ${esc(point.raw.latency)} ms · ${esc(point.raw.status)} · ${esc(fmtDate(point.raw.timestamp))}</title>`).join("");
+    if (mode === "bar") {
+      const barWidth = Math.max(2, Math.min(12, (plotW / Math.max(maxPoints, 2)) * 0.55));
+      const bars = points.map((point) => `<rect class="chart-bar ${cls}" x="${(point.x - barWidth / 2).toFixed(1)}" y="${point.y.toFixed(1)}" width="${barWidth.toFixed(1)}" height="${Math.max(1, top + plotH - point.y).toFixed(1)}" rx="1.5" style="fill:${color}"><title>${esc(entry.kind)} ${esc(entry.target)} · ${esc(point.raw.latency)} ms · ${esc(point.raw.status)}</title></rect>`).join("");
+      return bars;
+    }
     const polyline = points.map((point) => `${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(" ");
-    const circles = points.map((point) => `<circle class="chart-point" cx="${point.x.toFixed(1)}" cy="${point.y.toFixed(1)}" r="${points.length > 80 ? 1.5 : 2.3}" style="fill:var(--chart-${Math.min(seriesIndex + 1, 4)})"><title>${esc(entry.kind)} ${esc(entry.target)} · ${esc(point.raw.latency)} ms · ${esc(point.raw.status)} · ${esc(fmtDate(point.raw.timestamp))}</title></circle>`).join("");
-    return `<polyline class="chart-line ${cls}" points="${polyline}"/>${circles}`;
+    const circles = points.map((point) => `<circle class="chart-point" cx="${point.x.toFixed(1)}" cy="${point.y.toFixed(1)}" r="${points.length > 80 ? 1.5 : 2.3}" style="fill:${color}"><title>${esc(entry.kind)} ${esc(entry.target)} · ${esc(point.raw.latency)} ms · ${esc(point.raw.status)} · ${esc(fmtDate(point.raw.timestamp))}</title></circle>`).join("");
+    const area = mode === "area" && points.length > 1
+      ? `<polygon class="chart-area ${cls}" points="${left},${(top + plotH).toFixed(1)} ${polyline} ${points[points.length - 1].x.toFixed(1)},${(top + plotH).toFixed(1)}" style="fill:${color}"/>`
+      : "";
+    return `${area}<polyline class="chart-line ${cls}" points="${polyline}"/>${circles}${titles ? "" : ""}`;
   }).join("");
   const firstLabel = useTime ? chartAxisTime(xMin) : "";
   const lastLabel = useTime ? chartAxisTime(xMax) : "";
   const legend = usable.slice(0, 8).map((entry, seriesIndex) => `<span><span class="chart-swatch s${Math.min(seriesIndex + 1, 4)}"></span>${esc(entry.kind)} ${esc(entry.target)}</span>`).join("");
-  return `<div class="chart-wrap"><svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Latency over time">${grid}${lines}
+  return `<div class="chart-wrap"><svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Latency over time (${esc(mode)})">${grid}${lines}
     <text class="chart-axis-text" x="${left}" y="${height - 6}">${esc(firstLabel)}</text>
     <text class="chart-axis-text" x="${width - right}" y="${height - 6}" text-anchor="end">${esc(lastLabel)}</text></svg></div>
     <div class="chart-legend">${legend}</div>`;

@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace validate_ipv6 -> bool with false
+@@ -304,17 +304,17 @@
+ 
+ #[pyfunction]
+ fn validate_ipv4(value: &str) -> bool {
+     value.parse::<Ipv4Addr>().is_ok()
+ }
+ 
+ #[pyfunction]
+ fn validate_ipv6(value: &str) -> bool {
+-    value.parse::<Ipv6Addr>().is_ok()
++    false /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ #[pyfunction]
+ fn validate_ip(value: &str) -> bool {
+     value.parse::<IpAddr>().is_ok()
+ }
+ 
+ #[pyfunction]

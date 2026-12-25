@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from nadzoring.network_base.traceroute import TraceHop, traceroute
+from nadzoring.utils.timeout import TimeoutConfig, timeout_context
 
 
 def _hop_rows(target: str, rounds: list[list[TraceHop]]) -> list[dict[str, Any]]:
@@ -60,6 +61,7 @@ def mtr(
     max_hops: int = 30,
     per_hop_timeout: float = 1.0,
     use_sudo: bool = False,
+    timeout_config: TimeoutConfig | None = None,
 ) -> list[dict[str, Any]]:
     """Run repeated traceroutes and aggregate loss and latency per hop.
 
@@ -69,17 +71,21 @@ def mtr(
         max_hops: Maximum hops per round.
         per_hop_timeout: Per-hop timeout in seconds.
         use_sudo: Run traceroute with sudo on Linux.
+        timeout_config: Optional lifetime and read timeout configuration.
 
     Returns:
         One row per hop with loss percentage and best/average/worst RTT.
     """
-    rounds = [
-        traceroute(
-            target,
-            max_hops=max_hops,
-            per_hop_timeout=per_hop_timeout,
-            use_sudo=use_sudo,
-        )
-        for _ in range(max(1, cycles))
-    ]
+    timeout = timeout_config or TimeoutConfig()
+    hop_timeout = min(per_hop_timeout, timeout.read)
+    with timeout_context(timeout):
+        rounds = [
+            traceroute(
+                target,
+                max_hops=max_hops,
+                per_hop_timeout=hop_timeout,
+                use_sudo=use_sudo,
+            )
+            for _ in range(max(1, cycles))
+        ]
     return _hop_rows(target, rounds)
