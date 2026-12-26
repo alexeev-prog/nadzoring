@@ -6,9 +6,10 @@ lifetime limits. It includes configuration classes, context managers, and decora
 to standardize timeout handling throughout the application.
 """
 
+import contextlib
 import signal
 import socket
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import wraps
@@ -61,8 +62,45 @@ class OperationTimeoutError(TimeoutError):
         super().__init__(message)
 
 
+def _alarm_call(seconds: int) -> Any:
+    """Set or query SIGALRM, returning the previous value when available."""
+    alarm = getattr(signal, "alarm", None)
+    if not callable(alarm):
+        return 0
+    try:
+        return alarm(seconds)
+    except OperationTimeoutError:
+        raise
+    except (OSError, TypeError, ValueError):
+        return 0
+
+
+def _previous_signal_state() -> tuple[Any, float]:
+    """Capture the active SIGALRM handler and remaining timer."""
+    getsignal = getattr(signal, "getsignal", None)
+    previous_handler: Any = None
+    if callable(getsignal):
+        try:
+            previous_handler = getsignal(signal.SIGALRM)
+        except (OSError, TypeError, ValueError):
+            previous_handler = None
+    remaining = _alarm_call(0)
+    previous_alarm = float(remaining) if isinstance(remaining, int | float) and remaining > 0 else 0.0
+    return previous_handler, previous_alarm
+
+
+def _restore_signal_state(previous_handler: Any, previous_alarm: float) -> None:
+    """Cancel the active alarm and restore the previous handler and timer."""
+    _alarm_call(0)
+    if previous_handler is not None:
+        with contextlib.suppress(OSError, TypeError, ValueError):
+            signal.signal(signal.SIGALRM, previous_handler)
+    if previous_alarm > 0:
+        _alarm_call(max(1, int(previous_alarm)))
+
+
 @contextmanager
-def timeout_context(timeout: TimeoutConfig):
+def timeout_context(timeout: TimeoutConfig) -> Generator[None, None, None]:
     """Context manager that enforces a lifetime timeout on a block of code.
 
     Uses SIGALRM on Unix systems to interrupt blocking operations when the
@@ -91,26 +129,23 @@ def timeout_context(timeout: TimeoutConfig):
         On Windows, this provides a best-effort check but cannot interrupt
         blocking operations due to OS limitations.
     """
-    if timeout.lifetime is None:
+    if timeout.lifetime is None or not hasattr(signal, "SIGALRM"):
         yield
         return
 
-    if not hasattr(signal, "SIGALRM"):
-        yield
-        return
-
+    previous_handler, previous_alarm = _previous_signal_state()
     try:
         signal.signal(signal.SIGALRM, _raise_timeout_error)
-        signal.alarm(max(1, int(timeout.lifetime)))
+    except (AttributeError, OSError, ValueError):
+        if previous_alarm > 0:
+            _alarm_call(max(1, int(previous_alarm)))
         yield
-        signal.alarm(0)
-    except OperationTimeoutError:
-        raise
-    except Exception:
-        signal.alarm(0)
-        raise
+        return
+    try:
+        _alarm_call(max(1, int(timeout.lifetime)))
+        yield
     finally:
-        signal.alarm(0)
+        _restore_signal_state(previous_handler, previous_alarm)
 
 
 def _raise_timeout_error(signum: int, frame: Any) -> None:

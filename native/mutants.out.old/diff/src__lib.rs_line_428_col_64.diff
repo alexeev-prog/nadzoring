@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace == with != in slugify
+@@ -420,17 +420,17 @@
+         if character.is_ascii_alphanumeric() || character == '_' || character == '-' {
+             collapsed.push(character);
+             in_separator = false;
+         } else if !in_separator {
+             collapsed.push('-');
+             in_separator = true;
+         }
+     }
+-    let trimmed = collapsed.trim_matches(|character| character == '-' || character == '_');
++    let trimmed = collapsed.trim_matches(|character| character != /* ~ changed by cargo-mutants ~ */ '-' || character == '_');
+     if trimmed.is_empty() {
+         return fallback.to_string();
+     }
+     let mut result = trimmed.to_string();
+     if result.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+         result.insert_str(0, "stage-");
+     }
+     result.chars().take(48).collect()

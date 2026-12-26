@@ -1,0 +1,26 @@
+--- src/lib.rs
++++ replace escape_label -> String with String::new()
+@@ -398,22 +398,17 @@
+         cleaned.insert(0, '_');
+     }
+     cleaned.truncate(80);
+     cleaned
+ }
+ 
+ #[pyfunction]
+ fn escape_label(value: &str) -> String {
+-    let limited: String = value.chars().take(200).collect();
+-    limited
+-        .replace('\r', "")
+-        .replace('\\', "\\\\")
+-        .replace('\n', "\\n")
+-        .replace('"', "\\\"")
++    String::new() /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ #[pyfunction]
+ fn slugify(value: &str, fallback: &str) -> String {
+     let lowered = value.trim().to_lowercase();
+     let mut collapsed = String::with_capacity(lowered.len());
+     let mut in_separator = false;
+     for character in lowered.chars() {

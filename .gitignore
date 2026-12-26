@@ -214,3 +214,4 @@ genapidoc.sh
 mutants/
 
 .grimp_cache
+.gigatool/

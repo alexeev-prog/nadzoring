@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace == with != in identify_hash
+@@ -89,17 +89,17 @@
+ fn identify_hash(value: &str) -> Option<&'static str> {
+     let candidate = strip_final_newline(value);
+     if let Some(rest) = candidate.strip_prefix("$2") {
+         let rest = rest
+             .strip_prefix(['a', 'b', 'y'])
+             .unwrap_or(rest);
+         if let Some(rest) = rest.strip_prefix('$') {
+             let bytes = rest.as_bytes();
+-            if bytes.len() == 56
++            if bytes.len() != /* ~ changed by cargo-mutants ~ */ 56
+                 && bytes[0].is_ascii_digit()
+                 && bytes[1].is_ascii_digit()
+                 && bytes[2] == b'$'
+                 && is_base64ish(&rest[3..])
+             {
+                 return Some("bcrypt");
+             }
+         }

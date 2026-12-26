@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace > with == in validate_domain
+@@ -272,17 +272,17 @@
+         position = full.end();
+     }
+     result.push_str(&text[position..]);
+     Ok(result)
+ }
+ 
+ #[pyfunction]
+ fn validate_domain(domain: &str) -> bool {
+-    if domain.chars().count() > 255 {
++    if domain.chars().count() == /* ~ changed by cargo-mutants ~ */ 255 {
+         return false;
+     }
+     let trimmed = domain.strip_suffix('.').unwrap_or(domain);
+     if trimmed.is_empty() {
+         return false;
+     }
+     for label in trimmed.split('.') {
+         let character_count = label.chars().count();

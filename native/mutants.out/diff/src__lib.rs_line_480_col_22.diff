@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace == with != in shlex_quote
+@@ -472,17 +472,17 @@
+             || matches!(character, '_' | '@' | '%' | '+' | '=' | ':' | ',' | '.' | '/' | '-')
+     });
+     if safe {
+         return value.to_string();
+     }
+     let mut quoted = String::with_capacity(value.len() + 2);
+     quoted.push('\'');
+     for character in value.chars() {
+-        if character == '\'' {
++        if character != /* ~ changed by cargo-mutants ~ */ '\'' {
+             quoted.push_str("'\"'\"'");
+         } else {
+             quoted.push(character);
+         }
+     }
+     quoted.push('\'');
+     quoted
+ }

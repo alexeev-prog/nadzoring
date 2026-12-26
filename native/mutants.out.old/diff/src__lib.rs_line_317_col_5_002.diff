@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace validate_domains -> Vec<bool> with vec![false]
+@@ -309,17 +309,17 @@
+ 
+ #[pyfunction]
+ fn validate_ip(value: &str) -> bool {
+     value.parse::<IpAddr>().is_ok()
+ }
+ 
+ #[pyfunction]
+ fn validate_domains(values: Vec<String>) -> Vec<bool> {
+-    values.iter().map(|value| validate_domain(value)).collect()
++    vec![false] /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ #[pyfunction]
+ fn validate_ips(values: Vec<String>) -> Vec<bool> {
+     values.iter().map(|value| validate_ip(value)).collect()
+ }
+ 
+ #[pyfunction]
