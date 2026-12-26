@@ -11,6 +11,129 @@ discovery, and continuous certificate monitoring.
 
 ----
 
+.. _security-owasp:
+
+security owasp
+--------------
+
+Self-audit the installed Nadzoring package and current runtime configuration
+against the **OWASP 2026** security standards:
+
+- **OWASP Top 10:2025** (latest published web Top 10; exposed as
+  ``OWASP_TOP10_2026`` for the 2026 audit cycle): broken access control,
+  security misconfiguration, software supply chain failures, cryptographic
+  failures, injection, insecure design, authentication failures, software or
+  data integrity failures, security logging and alerting failures, and
+  mishandling of exceptional conditions.
+- **OWASP GenAI LLM Top 10:2026**: prompt injection, sensitive information
+  disclosure, excessive agency, supply chain, data and model poisoning,
+  unbounded consumption, misinformation, hidden context exposure, vector and
+  embedding weaknesses, and improper output handling.
+- **OWASP Top 10 for Agentic Applications 2026**: agent goal hijack, tool
+  misuse and exploitation, identity and privilege abuse, agentic supply chain
+  vulnerabilities, unexpected code execution, memory and context poisoning,
+  insecure inter-agent communication, cascading failures, human-agent trust
+  exploitation, and rogue agents.
+
+The audit combines static implementation controls from the package source
+(role/CSRF middleware, scrypt/TOTP authentication, AES-256-GCM envelopes,
+TLS floor, safe YAML and condition parsing, shell-free subprocesses, bounded
+JSON/timeouts, atomic writes, backup/pipeline validation, redacted audit
+logging, fixed notification endpoint, `uv.lock` supply chain and vector-store
+review) with runtime hardening warnings (authentication, TOTP, Secure cookies,
+strict cryptographic mode and encryption at rest).
+
+.. code-block:: text
+
+   nadzoring security owasp [OPTIONS]
+
+Options
+~~~~~~~
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 15 60
+
+   * - Option
+     - Default
+     - Description
+   * - ``--path PATH``
+     - package root
+     - Package source root to inspect (useful for CI or a source checkout)
+   * - ``--framework [all|web|genai|llm|agentic]``
+     - ``all``
+     - Select Web Top 10:2025, GenAI LLM/Agentic 2026 or all tracks
+       (``genai`` returns LLM and Agentic together; ``llm``/``agentic`` select
+       one track)
+   * - ``--strict``
+     - off
+     - Exit non-zero when any control fails (warnings alone do not fail)
+   * - ``-o / --output``
+     - ``table``
+     - Output format: ``table``, ``json``, ``yaml``, ``csv``, ``markdown``,
+       ``html`` or ``html_table``
+
+Each row contains the framework, OWASP category (for example ``A01:2025``,
+``LLM01:2026`` or ``ASI01:2026``), status (``pass``, ``warn`` or ``fail``),
+severity, risk level, passed/total control counts and non-passing findings.
+Reports also include an ``analysis`` block with cross-framework risk level,
+project/runtime scope, risk breakdown, prioritized top findings and
+deduplicated recommendations. The same report is available in the dashboard
+**OWASP Top 10** view, at ``GET /api/security/owasp?framework=all`` and as a
+downloadable JSON or Markdown file via
+``GET /api/security/owasp/export?format=json|markdown&framework=all``.
+
+Examples
+~~~~~~~~
+
+.. code-block:: bash
+
+   # Combined Web 2025 + GenAI LLM 2026 + Agentic 2026 table
+   nadzoring security owasp
+
+   # Web Top 10:2025 only
+   nadzoring security owasp --framework web
+
+   # JSON report for CI
+   nadzoring security owasp -o json --save owasp-report.json
+
+   # Audit a source checkout and fail CI on failed controls
+   nadzoring security owasp --path . --strict -o json
+
+Python API
+~~~~~~~~~~
+
+.. code-block:: python
+
+   from nadzoring.security.owasp import (
+       OwaspRuntimeContext,
+       audit_owasp_2026,
+       audit_genai_owasp,
+       audit_owasp_top10,
+       owasp_markdown,
+       owasp_rows,
+   )
+
+   report = audit_owasp_2026(
+       runtime=OwaspRuntimeContext(
+           auth_required=True,
+           totp_enabled=True,
+           cookie_secure=True,
+           crypto_mode=True,
+           encrypt_pipelines=True,
+           encrypt_results=True,
+       )
+   )
+   assert report["version"] == "2026"
+   print(owasp_rows(report))
+   markdown_report = owasp_markdown(report)
+
+   # Individual tracks remain available:
+   web = audit_owasp_top10()
+   genai = audit_genai_owasp(framework="genai")
+
+----
+
 .. _security-check-ssl:
 
 security check-ssl
@@ -677,3 +800,51 @@ Python API
            entry["remaining_days"],
            entry["checked_at"],
        )
+
+----
+
+security check-caa
+------------------
+
+Validate CAA records and list allowed issuers::
+
+   nadzoring security check-caa example.com
+
+security check-hsts
+-------------------
+
+Inspect ``Strict-Transport-Security``, parse ``max-age``, ``includeSubDomains``
+and ``preload``, and check whether plain HTTP redirects to HTTPS::
+
+   nadzoring security check-hsts https://example.com
+
+security ct-log
+---------------
+
+List certificates for a domain from the public ``crt.sh`` Certificate
+Transparency mirror::
+
+   nadzoring security ct-log example.com --limit 20
+
+security check-open-ports
+-------------------------
+
+Scan common (or explicit) TCP ports and identify services::
+
+   nadzoring security check-open-ports example.com --ports 22,80,443
+
+security check-dane
+-------------------
+
+Check TLSA records for SMTP, submission, IMAPS, POP3S and HTTPS endpoints::
+
+   nadzoring security check-dane example.com
+
+security password-strength
+--------------------------
+
+Assess password strength offline.  The secret is never logged or transmitted.
+Hash inputs are recognised and reported as hashes, never cracked::
+
+   nadzoring security password-strength 'correct horse battery staple'
+   printf '%s' 'secret' | nadzoring security password-strength --stdin

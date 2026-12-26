@@ -1,4 +1,204 @@
 # Changelog
+## Unreleased
+
+### Features
+
+- Add OWASP 2026 self-audit covering OWASP Top 10:2025 (latest web edition;
+  `OWASP_TOP10_2026` audit-cycle alias), OWASP GenAI LLM Top 10:2026 and
+  OWASP Top 10 for Agentic Applications 2026: `security owasp` CLI with
+  `--framework all|web|genai|llm|agentic` and `--strict`, dashboard OWASP view
+  with framework filters/sections and EN/RU localization, filtered
+  `GET /api/security/owasp` API, and structured per-category evidence and
+  recommendations combining static source controls (including lockfile and
+  vector-store governance checks) with runtime dashboard hardening. Remove
+  remaining `shell=True` subprocess usage in Windows route/traceroute helpers;
+  add command-group descriptions/icons in catalog/overview/console picker.
+- Deepen OWASP analysis with severity/risk classification, scope and risk
+  breakdown, prioritized top findings and deduplicated recommendations; add
+  JSON and Markdown report export (`/api/security/owasp/export`, `owasp_markdown`)
+  with dashboard download buttons and tests.
+- Encrypt per-command result storage end to end: return `encrypted_result_id`
+  from `/api/run`, expose per-command filters and command metadata in
+  `/api/results`, and show encryption badges, toasts and command filters in the
+  console.
+- Improve header workspace tabs: preview tabs replace untouched tabs, promote
+  on interaction, cap pinned tabs, and add a tab manager to close selected,
+  other or all tabs.
+- Fix command execution and `http-ping`: validate URLs before requests so
+  malformed hosts/whitespace return error rows instead of crashing
+  `requests`/`urllib3`; split whitespace/newline-separated variadic arguments
+  client- and server-side; support negative Click flag options
+  (`--parallel/--sequential`); run web commands with `--quiet`; and extract
+  concise failure summaries from ANSI/progress-bar-polluted stderr.
+- Add a console header encryption switch (off by default, persisted via
+  settings) with a per-request `/api/run` `encrypt` override, and replace
+  native selects across the dashboard with site-styled, keyboard-accessible
+  custom dropdown menus.
+- Add `infosec`, `pentest` and `networking` command groups with cryptographic
+  policy inspection, TLS/certificate posture auditing, offline hashing, safe
+  reconnaissance and subnet/MAC/network utility commands; expand `security`
+  (`hash`), `network-base` (`subnet`, `mac`) and `http` (`tls`).
+- Add configurable cryptographic security mode (`[security]` in
+  `nadzoring.toml`: `crypto_mode`, `min_tls_version`, `require_forward_secrecy`,
+  `min_key_bits`, `allowed_hashes`) and a dashboard cryptographic mode setting
+  adding strict COEP and no-store headers plus extended security headers.
+- Add the `crypto` command group with offline symmetric encryption
+  (`aes-256-gcm`, `chacha20-poly1305` with scrypt KDF), hybrid RSA-OAEP
+  asymmetric encryption, RSA/EC/Ed25519/Ed448 key generation, self-signed
+  certificate creation/inspection, RSA-PSS/ECDSA/EdDSA signing and
+  verification, OpenSSH key generation/fingerprinting, secure random bytes,
+  TLS policy audits, HTTPS header/HSTS audits and SSH banner probing; add
+  dashboard cryptography/key/TLS preferences, an offline crypto workbench and
+  `/api/crypto/*` endpoints.
+- Add alert `severity` (`info`/`warning`/`critical`) and latency comparison
+  operators (`>=`, `>`, `<=`, `<`); add monitoring widget chart styles
+  (`line`/`area`/`bar`); add pipeline CLI commands `templates`, `versions`,
+  `diff`, `restore` and `init --template`.
+- Add dashboard Automation view: alert rules (pipeline/monitoring failures and
+  latency thresholds with targets, cooldowns and Telegram delivery), Telegram
+  notification settings with test messages, scoped API bearer tokens
+  (`admin`/`operator`/`viewer`, expiry, disable/revoke, one-time plaintext and
+  hashed storage), full JSON backup export/import with validation, and
+  retention pruning.
+- Add settings for interface language (English/Russian), custom `#RRGGBB`
+  accent colours, bounded server-side UI state (favorites, console history,
+  pane widths) and retention policies (days, max runs, max artifact size);
+  apply retention at startup and on demand.
+- Add External tools view and `/api/thirdparty/tools` API to inspect, validate
+  and atomically save `[thirdparty]` configuration while preserving unrelated
+  `nadzoring.toml` content.
+- Extend pipelines with matrix step expansion (`{{matrix.<axis>}}`), built-in
+  templates, version snapshots with structural/unified diff and restore,
+  streaming SSE execution with cancellation, and `/api/pipelines` version,
+  template, diff, restore and stream endpoints.
+- Improve dashboard security and robustness: Bearer token role enforcement,
+  owner-only `0600` files for preferences, widgets, alerts, notifications,
+  tokens, versions and artifacts, stricter backup/alert/token/UI-state
+  validation, safe handling of missing history targets and notification
+  version fields.
+- Polish the dashboard UX: persistent drag-resize table columns, result text
+  and per-column filters, Copy CLI in result toolbars, clearable console
+  history, visual matrix and condition builders in the pipeline step editor,
+  Alt+1…9/0 view shortcuts, modal focus trapping/restoration, improved custom
+  accent contrast, and expanded English/Russian localization for rendered UI
+  and notifications. Backups now include and restore pipeline version
+  snapshots.
+
+### Tests and Documentation
+
+- Add platform unit and API tests covering preferences, retention, alerts,
+  notifications, tokens, backup, third-party editor, pipeline versions/matrices
+  and streaming endpoints; maintain 100% line coverage with ruff and mypy clean.
+- Add tests for crypto tools, SSH banner probing, the `crypto` CLI group and
+  dashboard crypto preferences/APIs; document the new commands, API modules
+  and dashboard cryptography settings/workbench.
+- Document automation, external tools editor, matrix pipelines, versions,
+  streaming, backup, retention and new API endpoints in README, dashboard guide
+  and changelog.
+
+## [1.0.0](https://github.com/alexeev-prog/nadzoring/releases/tag/v1.0.0) - 2026-12-17
+
+### Features
+
+- Add the `thirdparty` command group with `list`, `show`, `check` and `run`
+  commands for configured external tools (`nmap`, `ssh`, `curl`, `wget`,
+  `ping`, `ifconfig`, `ip`, `dig`, `traceroute` and custom additions).
+- Add `[thirdparty]` and `[thirdparty.tools.<name>]` configuration for binary
+  paths, default arguments, allow/block argument policies, timeouts, presets,
+  disabling tools and custom tools. Execution is direct argv without a shell,
+  captures structured stdout/stderr/exit codes and propagates failures as
+  non-zero CLI status.
+- Add the `pipeline` command group with `init`, `validate`, `show`, `list`,
+  `run`, `import` and `export` commands. Portable YAML/JSON pipeline files
+  support versioned stages, step IDs, inputs, variables, safe conditions,
+  retries, per-step timeouts, `continue_on_error` and artifacts.
+- Add a reusable `nadzoring.pipeline` package with a safe recursive-descent
+  condition evaluator (comparisons, `in`/`not in`, `contains`,
+  `startswith`/`endswith`, `and`/`or`/`not`, parentheses), template data
+  passing by step index or step id, stage summaries, structured logs,
+  artifact capture/truncation and persistent run history.
+- Enhance the dashboard Pipelines view into a CI/CD-style experience with
+  stage cards, status icons, stage reordering, step conditions, input/variable
+  editors, artifact editors, stage/step run timeline, consolidated run logs,
+  artifact preview/download, recent run history and pipeline import from
+  YAML/JSON files or pasted content.
+- Add dashboard API endpoints for pipeline import/export, run history, run
+  details and artifact download, and persist pipeline runs and artifacts
+  atomically alongside `pipelines.json`.
+- Add `thirdparty` and `pipeline` entries to the dynamic dashboard command
+  catalog, typed forms and group navigation with a dedicated tool icon.
+- Bump the package to **1.0.0**.
+
+### Tests and Documentation
+
+- Add comprehensive tests for thirdparty configuration/execution, pipeline
+  conditions/schema/files/store/engine/CLI, dashboard import/export/run/artifact
+  APIs and CI/CD static assets; keep 100% line coverage with strict typing and
+  zero ruff warnings.
+- Add command guides for `thirdparty` and `pipeline`, API reference pages for
+  the new packages and dashboard API documentation for pipeline import/export,
+  runs, logs and artifacts.
+
+## [0.6.0](https://github.com/alexeev-prog/nadzoring/releases/tag/v0.6.0) - 2026-12-14
+
+### Features
+
+- Add optional `nadzoring.toml` configuration with XDG/`NADZORING_CONFIG`
+  resolution, `config show/path/init` commands, proxy precedence and timeout
+  defaults.
+- Apply proxy configuration to every command and honour `NADZORING_PROXY`.
+- Add JSONL observation history, `history show/summary/trend/path` and
+  `--watch` mode with change annotations.
+- Add unified `monitor` group (HTTP, TCP, certificate, suite files, generic
+  report and webhook alerts).
+- Add DNS commands `zone`, `dnssec`, `doh`, `validate-email-format`, `idn`.
+- Add security commands `check-caa`, `check-hsts`, `ct-log`,
+  `check-open-ports`, `check-dane` and offline `password-strength`.
+- Add network commands `bandwidth-test`, `latency-trend`, `interface`,
+  `dns-leak-test` and MTR-style `traceroute --continuous`.
+- Add `arp scan`, `block status` (exit codes) and `block report`.
+- Add `http` (`status`, `headers`, `methods`, `sitemap`), `trace site`,
+  `asn` (`ip`, `route-announce`) and `isitup is-down` / top-level `is-down`.
+- Add `markdown` output format and Sphinx API documentation for new modules.
+- Make package version single-sourced from `src/nadzoring/__init__.py` with
+  `scripts/bump_version.py` and the `bump` nox session.
+- Add `web serve` local dashboard with typed, validated forms for every CLI
+  command, neutral dark/light themes, dependency-free SVG charts and search.
+- Add Prometheus/Grafana/JSON/CSV/Markdown/YAML result export API and UI,
+  persistent dashboard settings (`/api/settings`), network monitoring tab with
+  grouped tools and quick actions, mobile drawer navigation and responsive
+  bottom-sheet dialogs.
+- Add dashboard authentication: scrypt passwords, TOTP, hardened sessions,
+  CSRF protection, login rate limiting, security headers and `web auth
+  setup/status` commands.
+- Add persistent dashboard reports (HTML/HTML table/JSON/CSV/Markdown with
+  preview/download), redacted activity logs, monitoring menu and charts.
+- Enhance pipelines with typed step editing, retries, per-step/pipeline
+  timeouts, cloning and structured step results; add `[web]` configuration.
+- Add server-side argument validation, robust JSON extraction, atomic state
+  writes, fail-closed auth checks and timeout process-group cleanup.
+- Add scheduled network monitoring chart widgets with per-widget probe
+  intervals, persistent chart history, drag/move ordering, grouping, layout
+  save/reset, edit/run-now actions and live chart refresh settings.
+- Improve dashboard settings UX (monitoring window/live refresh, unsaved-change
+  state, inline validation, owner-only preference files) and result toolbar
+  responsiveness so action groups wrap instead of overlapping.
+- Harden web security with same-origin Origin/Fetch Metadata checks, strict JSON
+  content type enforcement, bounded query/credential validation, expanded
+  security headers (CORP, robots, cross-domain policy, masked Server), request
+  limits and safer widget parameter filtering.
+- Add a Prometheus `/metrics` endpoint with dashboard, run, observation and
+  monitoring-widget metrics, bearer-token authentication via
+  `[web].metrics_token` / `NADZORING_METRICS_TOKEN` /
+  `NADZORING_METRICS_TOKEN_FILE`, and bounded session storage.
+- Add deployment integrations under `deploy/`: Docker web image, Compose stack
+  (dashboard, Nginx TLS, Prometheus, provisioned Grafana), Kubernetes manifests
+  with security context, Ingress, NetworkPolicy and ServiceMonitor, plus a
+  hardened systemd unit and a detailed deployment guide.
+- Add more dashboard settings (history/log defaults, chart points, default
+  report format, destructive-action confirmation, reduce motion), an
+  integrations settings panel showing metrics status, and reduce-motion support.
+
 ## [0.5.0](https://github.com/alexeev-prog/nadzoring/releases/tag/v0.5.0) - 2026-10-28
 
 ### Dependencies

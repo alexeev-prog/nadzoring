@@ -16,7 +16,7 @@ import yaml
 
 from nadzoring.network_base.port_scanner import ScanResult
 
-type OutputFormat = Literal["table", "json", "csv", "html", "html_table", "yaml"]
+type OutputFormat = Literal["table", "json", "csv", "html", "html_table", "yaml", "markdown"]
 """Valid output format types for CLI commands."""
 
 type RecordData = dict[str, Any]
@@ -114,11 +114,11 @@ def colorize_value(value: Any, *, no_color: bool = False) -> str:
     lower: str = value.lower()
 
     if upper in _CRITICAL_TERMS:
-        return click.style(value_str, fg="red", bold=True)
+        return str(click.style(value_str, fg="red", bold=True))
     if upper in _WARNING_TERMS:
-        return click.style(value_str, fg="yellow", bold=True)
+        return str(click.style(value_str, fg="yellow", bold=True))
     if upper in _INFO_TERMS or lower in _POSITIVE_TERMS:
-        return click.style(value_str, fg="green")
+        return str(click.style(value_str, fg="green"))
 
     return value_str
 
@@ -177,17 +177,25 @@ def print_results_table(
         else _calculate_column_widths(headers, min_widths, max_widths, available)
     )
 
+    truncated: list[dict[str, Any]] = [
+        {
+            header: "\n".join(truncate_string(line, widths[index]) for line in str(row.get(header, "")).split("\n"))
+            for index, header in enumerate(headers)
+        }
+        for row in data
+    ]
+
     try:
         output_table: str = tabulate.tabulate(
-            data,
+            truncated,
             headers="keys",
             tablefmt=tablefmt,
-            maxcolwidths=widths,
             stralign="left",
             numalign="left",
+            disable_numparse=True,
         )
     except Exception:
-        output_table = tabulate.tabulate(data, headers="keys", tablefmt="simple_grid")
+        output_table = tabulate.tabulate(truncated, headers="keys", tablefmt="simple_grid")
 
     click.echo(output_table)
 
@@ -302,6 +310,40 @@ def print_html_table(data: Sequence[dict[str, Any]], *, full_page: bool = False)
         click.echo(_build_html_page("Nadzoring Results", html_table))
 
 
+def print_markdown_table(data: Sequence[dict[str, Any]]) -> None:
+    """
+    Print *data* as a GitHub-flavoured Markdown table.
+
+    Values are escaped so that pipe characters do not break the table layout;
+    newlines inside a cell are rendered as ``<br>``.
+
+    Args:
+        data: Rows to render. All dicts should share the same keys.
+
+    Examples:
+        >>> print_markdown_table([{"domain": "example.com", "status": "ok"}])
+        | domain | status |
+        | --- | --- |
+        | example.com | ok |
+
+    """
+    if not data:
+        click.echo("No data to display")
+        return
+
+    headers: list[str] = list(data[0].keys())
+
+    def _cell(value: Any) -> str:
+        """Render one Markdown table cell."""
+        text = str(value).replace("|", "\\|").replace("\n", "<br>")
+        return text or " "
+
+    click.echo("| " + " | ".join(headers) + " |")
+    click.echo("| " + " | ".join("---" for _ in headers) + " |")
+    for row in data:
+        click.echo("| " + " | ".join(_cell(row.get(header, "")) for header in headers) + " |")
+
+
 def _write_results(data: Any, filename: str, fileformat: str) -> None:
     """Serialize results and write the destination file."""
     file_path = Path(filename)
@@ -342,6 +384,17 @@ def _write_results(data: Any, filename: str, fileformat: str) -> None:
             tabulate.tabulate(data, headers="keys", tablefmt="html"),
             encoding="utf-8",
         )
+
+    elif fileformat == "markdown":
+        headers = list(data[0].keys()) if data else []
+        lines = ["| " + " | ".join(headers) + " |", "| " + " | ".join("---" for _ in headers) + " |"]
+        lines.extend(
+            "| "
+            + " | ".join(str(row.get(header, "")).replace("|", "\\|").replace("\n", "<br>") for header in headers)
+            + " |"
+            for row in data
+        )
+        file_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     else:
         file_path.write_text(
@@ -645,7 +698,21 @@ def format_dns_health(health_result: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
-def format_dns_poisoning(  # ruff: ignore[complex-structure]
+def _inconsistency_note(inc: dict[str, Any]) -> str:
+    """Build a short note for one DNS inconsistency row."""
+    itype = inc["type"].replace("_", " ").title()
+    if itype == "Cdn Variation":
+        return f"CDN node variation - same provider: {inc.get('owner', 'Unknown')}"
+    if itype == "Record Mismatch":
+        control_owner = inc.get("control_owner", "Unknown")
+        test_owner = inc.get("test_owner", "Unknown")
+        return f"Control owner: {control_owner} | Test owner: {test_owner}"
+    if itype == "Error Mismatch":
+        return f"Control error: {inc['control_error']} | Test error: {inc['test_error']}"
+    return f"TTL diff: {inc['diff']}s"
+
+
+def format_dns_poisoning(  # ruff: ignore[complex-structure] - sectioned report builder
     poisoning_result: dict[str, Any],
 ) -> list[dict[str, Any]]:
     """
@@ -802,15 +869,7 @@ def format_dns_poisoning(  # ruff: ignore[complex-structure]
             country = inc.get("server_country", "??")
             itype = inc["type"].replace("_", " ").title()
             inc_severity = inc["severity"].upper()
-
-            if itype == "Cdn Variation":
-                note: str = f"CDN node variation - same provider: {inc.get('owner', 'Unknown')}"
-            elif itype == "Record Mismatch":
-                note = f"Control owner: {inc.get('control_owner', 'Unknown')} | Test owner: {inc.get('test_owner', 'Unknown')}"  # ruff: ignore[line-too-long]
-            elif itype == "Error Mismatch":
-                note = f"Control error: {inc['control_error']} | Test error: {inc['test_error']}"
-            else:
-                note = f"TTL diff: {inc['diff']}s"
+            note = _inconsistency_note(inc)
 
             formatted.append({
                 "section": f"  -> {server} ({sname}, {country})",

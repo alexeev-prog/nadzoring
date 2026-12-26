@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ delete match arm 32 in identify_hash
+@@ -110,17 +110,17 @@
+     if match_crypt(candidate, "5", 16, 43, None) {
+         return Some("sha256-crypt");
+     }
+     if match_crypt(candidate, "1", 8, 22, Some(22)) {
+         return Some("md5-crypt");
+     }
+     if candidate.chars().all(|character| character.is_ascii_hexdigit()) {
+         return match candidate.len() {
+-            32 => Some("md5"),
++             /* ~ changed by cargo-mutants ~ */
+             40 => Some("sha1"),
+             64 => Some("sha256"),
+             128 => Some("sha512"),
+             _ => None,
+         };
+     }
+     None
+ }

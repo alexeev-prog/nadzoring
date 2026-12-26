@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace / with % in password_metrics
+@@ -157,17 +157,17 @@
+         charset_size += 33;
+     }
+     if charset_size == 0 {
+         charset_size = 1;
+     }
+     let lowered = password.to_lowercase();
+     let common = COMMON_PASSWORDS.contains(&lowered.as_str());
+     let unique = password.chars().collect::<HashSet<char>>().len();
+-    let too_few_unique = unique <= std::cmp::max(2, length / 3);
++    let too_few_unique = unique <= std::cmp::max(2, length % /* ~ changed by cargo-mutants ~ */ 3);
+ 
+     let mut repeated_run = false;
+     let mut previous: Option<char> = None;
+     let mut run_length = 0usize;
+     for character in password.chars() {
+         if previous == Some(character) {
+             run_length += 1;
+         } else {

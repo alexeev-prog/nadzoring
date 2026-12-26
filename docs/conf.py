@@ -17,10 +17,12 @@ sys.path.insert(0, os.path.abspath("src/nadzoring"))
 if "POLYVERSION_DATA" in os.environ:
     load(globals())
 
+from nadzoring import __version__ as package_version  # noqa: E402
+
 project = "nadzoring"
 author = "Alexeev Bronislav"
-version = "0.5.0"
-release = "0.5"
+version = package_version
+release = ".".join(package_version.split(".")[:2])
 project_copyright = "2025-2026, Alexeev Bronislav"
 
 GITHUB_USER = "alexeev-prog"
@@ -51,10 +53,24 @@ extensions: list[str] = [
     "sphinx.ext.linkcode",
 ]
 napoleon_use_ivar = True
+napoleon_google_docstring = True
+napoleon_numpy_docstring = False
+napoleon_include_init_with_doc = True
+autodoc_typehints = "description"
+autodoc_typehints_format = "short"
+autodoc_member_order = "bysource"
+autodoc_preserve_defaults = True
 
 pygments_style = "gruvbox-dark"
 
 html_theme = "furo"
+html_title = "Nadzoring Documentation"
+html_theme_options = {
+    "source_repository": f"{GITHUB_BASE_URL}/",
+    "source_branch": _current_ref,
+    "source_directory": "docs/",
+    "top_of_page_buttons": ["view", "edit"],
+}
 html_static_path: list[str] = []
 
 html_js_files: list[tuple[str, dict[str, str]]] = [

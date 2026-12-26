@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace && with || in identify_hash
+@@ -93,17 +93,17 @@
+             .strip_prefix(['a', 'b', 'y'])
+             .unwrap_or(rest);
+         if let Some(rest) = rest.strip_prefix('$') {
+             let bytes = rest.as_bytes();
+             if bytes.len() == 56
+                 && bytes[0].is_ascii_digit()
+                 && bytes[1].is_ascii_digit()
+                 && bytes[2] == b'$'
+-                && is_base64ish(&rest[3..])
++                || /* ~ changed by cargo-mutants ~ */ is_base64ish(&rest[3..])
+             {
+                 return Some("bcrypt");
+             }
+         }
+     }
+     if match_crypt(candidate, "6", 16, 86, None) {
+         return Some("sha512-crypt");
+     }
