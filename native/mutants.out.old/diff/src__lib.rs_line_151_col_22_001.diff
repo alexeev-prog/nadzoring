@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace += with *= in password_metrics
+@@ -143,17 +143,17 @@
+             has_other = true;
+         }
+     }
+     let mut charset_size = 0usize;
+     if has_lower {
+         charset_size += 26;
+     }
+     if has_upper {
+-        charset_size += 26;
++        charset_size *= /* ~ changed by cargo-mutants ~ */ 26;
+     }
+     if has_digit {
+         charset_size += 10;
+     }
+     if has_other {
+         charset_size += 33;
+     }
+     if charset_size == 0 {

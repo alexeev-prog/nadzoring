@@ -1,0 +1,46 @@
+--- src/lib.rs
++++ replace parse_mac -> Option<(String, String, bool, bool)> with Some((String::new(), String::new(), false, true))
+@@ -489,42 +489,17 @@
+ 
+ #[pyfunction]
+ fn strip_ansi(value: &str) -> String {
+     ansi_regex().replace_all(value, "").into_owned()
+ }
+ 
+ #[pyfunction]
+ fn parse_mac(value: &str) -> Option<(String, String, bool, bool)> {
+-    let raw = value.trim();
+-    if raw.is_empty() {
+-        return None;
+-    }
+-    let compact = if raw.contains(':') || raw.contains('-') {
+-        raw.replace('-', ":").replace('.', "")
+-    } else {
+-        raw.replace('.', "")
+-    };
+-    let hex_digits = compact.replace(':', "");
+-    if hex_digits.len() != 12 || !hex_digits.chars().all(|character| character.is_ascii_hexdigit()) {
+-        return None;
+-    }
+-    let octets: Vec<String> = (0..12)
+-        .step_by(2)
+-        .map(|index| hex_digits[index..index + 2].to_lowercase())
+-        .collect();
+-    let first = u8::from_str_radix(&octets[0], 16).ok()?;
+-    let multicast = (first & 0x01) != 0;
+-    let locally_administered = (first & 0x02) != 0;
+-    Some((
+-        octets.join(":"),
+-        octets[..3].join(":").to_uppercase(),
+-        multicast,
+-        locally_administered,
+-    ))
++    Some((String::new(), String::new(), false, true)) /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ #[pymodule]
+ fn _nadzoring_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
+     module.add_function(wrap_pyfunction!(identify_hash, module)?)?;
+     module.add_function(wrap_pyfunction!(password_metrics, module)?)?;
+     module.add_function(wrap_pyfunction!(lookup_template, module)?)?;
+     module.add_function(wrap_pyfunction!(render_template_string, module)?)?;

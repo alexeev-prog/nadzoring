@@ -92,6 +92,11 @@ Examples
    nadzoring network-base http-ping --timeout 5 --no-ssl-verify https://self-signed.badssl.com
    nadzoring network-base http-ping --connect-timeout 3 --read-timeout 15 https://slow.example.com
 
+Malformed URLs (whitespace, invalid ports, unsupported schemes or malformed
+hostnames) are returned as error rows with timing fields set to ``n/a`` rather
+than raising a traceback. Multiple URLs may be passed as separate arguments or,
+from the dashboard, separated by spaces or new lines.
+
 Python API
 ~~~~~~~~~~
 
@@ -575,3 +580,43 @@ address, gateway, and public IP.
 
    nadzoring network-base params
    nadzoring network-base params -o json --save net.json
+
+----
+
+network-base bandwidth-test
+---------------------------
+
+Measure download throughput with bounded byte and time budgets::
+
+   nadzoring network-base bandwidth-test https://example.com --max-bytes 5000000
+
+network-base latency-trend
+--------------------------
+
+Sample TCP connect latency repeatedly and report min/median/p95/max, jitter
+and the trend direction.  Observations are written to history unless
+``--no-history`` is used::
+
+   nadzoring network-base latency-trend example.com --cycles 5 --samples 10
+
+network-base interface
+----------------------
+
+Show addresses, MAC, MTU, state and link speed for local interfaces::
+
+   nadzoring network-base interface
+
+network-base dns-leak-test
+--------------------------
+
+Compare the autonomous systems of the system resolvers with the public egress
+ASN.  The result is informational, not a packet-level proof::
+
+   nadzoring network-base dns-leak-test
+
+traceroute --continuous
+-----------------------
+
+Repeat the trace and aggregate loss and RTT per hop (MTR-style)::
+
+   nadzoring network-base traceroute example.com --continuous --cycles 5

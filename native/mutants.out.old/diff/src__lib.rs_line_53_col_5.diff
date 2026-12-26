@@ -1,0 +1,22 @@
+--- src/lib.rs
++++ replace template_regex -> &'static Regex with Box::leak(Box::new(Default::default()))
+@@ -45,18 +45,17 @@
+     "abcdefghijklmnopqrstuvwxyz",
+     "0123456789",
+     "qwertyuiop",
+     "asdfghjkl",
+     "zxcvbnm",
+ ];
+ 
+ fn template_regex() -> &'static Regex {
+-    static TEMPLATE_RE: OnceLock<Regex> = OnceLock::new();
+-    TEMPLATE_RE.get_or_init(|| Regex::new(r"\{\{\s*([^{}]+?)\s*\}\}").expect("valid template regex"))
++    Box::leak(Box::new(Default::default())) /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ fn is_base64ish(value: &str) -> bool {
+     value
+         .chars()
+         .all(|character| character.is_ascii_alphanumeric() || character == '.' || character == '/')
+ }
+ 

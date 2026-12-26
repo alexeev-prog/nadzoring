@@ -182,7 +182,7 @@ def _scan_tcp_port(
                 if banner:
                     result.banner = banner
 
-        elif connection_result in {111, 61}:
+        elif connection_result in {111, 61, 10061}:
             result.state = "closed"
         else:
             result.state = "filtered"
@@ -240,6 +240,8 @@ def _scan_udp_port(target_ip: str, port: int, timeout_config: TimeoutConfig) -> 
 
 def _scan_target_ports(target_ip: str, ports: list[int], config: ScanConfig, target: str) -> ScanResult:
     """Perform port scan on a single target."""
+    if isinstance(config.max_workers, bool) or not isinstance(config.max_workers, int) or config.max_workers < 1:
+        raise ValueError("max_workers must be a positive integer")
     total_ports: int = len(ports)
     batch_size: int = config.max_workers
     num_batches: int = (total_ports + batch_size - 1) // batch_size

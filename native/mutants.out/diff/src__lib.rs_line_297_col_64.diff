@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace || with && in validate_domain
+@@ -289,17 +289,17 @@
+         if character_count == 0 || character_count > 63 {
+             return false;
+         }
+         if label.starts_with('-') || label.ends_with('-') {
+             return false;
+         }
+         if !label
+             .chars()
+-            .all(|character| character.is_ascii_alphanumeric() || character == '-')
++            .all(|character| character.is_ascii_alphanumeric() && /* ~ changed by cargo-mutants ~ */ character == '-')
+         {
+             return false;
+         }
+     }
+     true
+ }
+ 
+ #[pyfunction]

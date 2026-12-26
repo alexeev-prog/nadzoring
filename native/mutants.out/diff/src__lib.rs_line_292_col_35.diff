@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace || with && in validate_domain
+@@ -284,17 +284,17 @@
+     if trimmed.is_empty() {
+         return false;
+     }
+     for label in trimmed.split('.') {
+         let character_count = label.chars().count();
+         if character_count == 0 || character_count > 63 {
+             return false;
+         }
+-        if label.starts_with('-') || label.ends_with('-') {
++        if label.starts_with('-') && /* ~ changed by cargo-mutants ~ */ label.ends_with('-') {
+             return false;
+         }
+         if !label
+             .chars()
+             .all(|character| character.is_ascii_alphanumeric() || character == '-')
+         {
+             return false;
+         }

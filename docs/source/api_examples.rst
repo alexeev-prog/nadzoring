@@ -208,3 +208,68 @@ ARP API
    rt = ARPRealtimeDetector()
    alerts = rt.monitor(interface="eth0", count=50, timeout_config=config)
    print(rt.get_stats())
+
+
+Cryptography, Workflow and Pipeline Library API
+-----------------------------------------------
+
+The ``security``, ``pipeline`` and ``web`` subpackages expose a stable Python
+API for embedding Nadzoring in applications and automation:
+
+.. code-block:: python
+
+   import asyncio
+
+   import nadzoring.pipeline as pipeline
+   import nadzoring.security as security
+   import nadzoring.web as web
+
+   # Offline symmetric / asymmetric crypto and certificates
+   token = security.symmetric_encrypt(b"secret", "passphrase", algorithm="aes-256-gcm")
+   assert security.symmetric_decrypt(token, "passphrase") == b"secret"
+
+   pair = security.generate_keypair("ed25519")
+   signature = security.sign_data(b"message", pair["private_key_pem"])
+   assert security.verify_signature(b"message", signature, pair["public_key_pem"]) is True
+
+   cert = security.create_self_signed_certificate("example.local", days=30, algorithm="ec")
+   assert security.inspect_certificate(cert["certificate_pem"], hostname="example.local")["valid"] is True
+
+   # Visual crypto workflow (random names when participants are omitted)
+   workflow = security.run_crypto_workflow(message="hello", hash_algorithm="sha512")
+   assert workflow["preview"]["verified"] is True
+   print(workflow["title"], len(workflow["nodes"]), workflow["preview"]["hash_algorithm"])
+
+   # Portable pipelines: validate, execute and convert to CI/CD
+   index = web.catalog_index()
+   document = pipeline.get_template("crypto-handshake", name="Crypto handshake")
+   normalized = pipeline.normalise_pipeline(document, index)
+
+   github = pipeline.convert_pipeline(normalized, "github", index=index)
+   gitlab = pipeline.pipeline_to_gitlab_ci(normalized, index=index)
+   print(github["filename"], gitlab["filename"])
+
+   result = asyncio.run(pipeline.execute_pipeline(
+       {
+           "name": "quick hash",
+           "steps": [{"id": "hash", "command": "security hash", "values": {"value": "hello"}}],
+       },
+       entries=web.build_catalog(),
+   ))
+   assert result["ok"] is True
+
+   # Programmatic dashboard application
+   app = web.create_app(web.default_settings())
+   # aiohttp.web.run_app(app, host="127.0.0.1", port=8765)
+
+Available template summaries and versions are exposed as
+``pipeline.list_templates()``, ``pipeline.get_template(id)``,
+``pipeline.record_version``, ``pipeline.list_versions``, ``pipeline.diff_documents``
+and ``pipeline.get_version``. The ``security`` package exports
+``symmetric_encrypt``/``symmetric_decrypt``, ``asymmetric_encrypt``/``asymmetric_decrypt``,
+``generate_keypair``, ``create_self_signed_certificate``,
+``inspect_certificate``, ``sign_data``, ``verify_signature``,
+``generate_ssh_keypair``, ``ssh_public_key_fingerprint``, ``secure_random``,
+``hash_text``, ``hash_file``, ``CryptoPolicy``, ``audit_tls``,
+``build_ssl_context``, ``assess_certificate``, ``probe_ssh_banner``,
+``random_participants`` and ``run_crypto_workflow``.

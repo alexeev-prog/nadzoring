@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace || with && in parse_mac
+@@ -508,17 +508,17 @@
+ }
+ 
+ #[pyfunction]
+ fn parse_mac(value: &str) -> Option<(String, String, bool, bool)> {
+     let raw = value.trim();
+     if raw.is_empty() {
+         return None;
+     }
+-    let compact = if raw.contains(':') || raw.contains('-') {
++    let compact = if raw.contains(':') && /* ~ changed by cargo-mutants ~ */ raw.contains('-') {
+         raw.replace('-', ":").replace('.', "")
+     } else {
+         raw.replace('.', "")
+     };
+     let hex_digits = compact.replace(':', "");
+     if hex_digits.len() != 12 || !hex_digits.chars().all(|character| character.is_ascii_hexdigit()) {
+         return None;
+     }

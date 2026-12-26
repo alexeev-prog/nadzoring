@@ -1,0 +1,723 @@
+{
+  "schema_version": 1,
+  "environment": {
+    "generated_at": "2026-12-26T16:33:58.333076+00:00",
+    "nadzoring_version": "1.0.0",
+    "python_version": "3.13.12",
+    "platform": "Linux-7.3.10-300.vanilla.fc44.x86_64-x86_64-with-glibc2.43",
+    "machine": "x86_64",
+    "processor": "unknown",
+    "cpu_count": 16
+  },
+  "benchmarks": {
+    "cli_startup": {
+      "command": "python -m nadzoring --help",
+      "exit_code": 0,
+      "iterations": 8,
+      "mean_ms": 2070.038,
+      "median_ms": 1994.854,
+      "p95_ms": 2464.206,
+      "min_ms": 1739.27,
+      "max_ms": 2464.206
+    },
+    "dns": {
+      "domain": "example.com",
+      "record_type": "A",
+      "queries_per_server": 20,
+      "wall_time_ms": 10124.29,
+      "servers": [
+        {
+          "server": "9.9.9.9",
+          "avg_ms": 92.895,
+          "min_ms": 85.59,
+          "max_ms": 106.7,
+          "success_rate_pct": 100.0,
+          "failed_queries": 0
+        },
+        {
+          "server": "8.8.8.8",
+          "avg_ms": 116.013,
+          "min_ms": 103.43,
+          "max_ms": 127.9,
+          "success_rate_pct": 100.0,
+          "failed_queries": 0
+        },
+        {
+          "server": "1.1.1.1",
+          "avg_ms": 410.485,
+          "min_ms": 86.54,
+          "max_ms": 3223.17,
+          "success_rate_pct": 100.0,
+          "failed_queries": 0
+        }
+      ]
+    },
+    "http": {
+      "targets": [
+        {
+          "url": "https://example.com",
+          "status_code": 200,
+          "error": null,
+          "dns_ms": 0.74,
+          "ttfb_ms": 347.29,
+          "total_ms": 347.46,
+          "median_total_ms": 347.46,
+          "samples_total_ms": [
+            385.49,
+            334.49,
+            347.46
+          ]
+        },
+        {
+          "url": "https://www.cloudflare.com",
+          "status_code": null,
+          "error": "HTTPSConnectionPool(host='www.cloudflare.com', port=443): Read timed out. (read timeout=5.0)",
+          "dns_ms": 0.89,
+          "ttfb_ms": null,
+          "total_ms": null,
+          "median_total_ms": 1069.77,
+          "samples_total_ms": [
+            1069.77
+          ]
+        },
+        {
+          "url": "https://github.com",
+          "status_code": 200,
+          "error": null,
+          "dns_ms": 0.4,
+          "ttfb_ms": 424.71,
+          "total_ms": 608.92,
+          "median_total_ms": 608.92,
+          "samples_total_ms": [
+            789.39,
+            608.64,
+            608.92
+          ]
+        }
+      ]
+    },
+    "tls": {
+      "targets": [
+        {
+          "host": "example.com",
+          "ok": true,
+          "tls_version": "1.3",
+          "cipher": "TLS_AES_256_GCM_SHA384",
+          "certificate_valid": true,
+          "certificate_days_remaining": 58,
+          "error": null,
+          "iterations": 3,
+          "mean_ms": 239.593,
+          "median_ms": 201.144,
+          "p95_ms": 320.091,
+          "min_ms": 197.544,
+          "max_ms": 320.091
+        },
+        {
+          "host": "www.cloudflare.com",
+          "ok": true,
+          "tls_version": "1.3",
+          "cipher": "TLS_AES_256_GCM_SHA384",
+          "certificate_valid": true,
+          "certificate_days_remaining": 57,
+          "error": null,
+          "iterations": 3,
+          "mean_ms": 233.389,
+          "median_ms": 209.21,
+          "p95_ms": 298.643,
+          "min_ms": 192.315,
+          "max_ms": 298.643
+        },
+        {
+          "host": "www.wikipedia.org",
+          "ok": true,
+          "tls_version": "1.3",
+          "cipher": "TLS_AES_128_GCM_SHA256",
+          "certificate_valid": true,
+          "certificate_days_remaining": 67,
+          "error": null,
+          "iterations": 3,
+          "mean_ms": 320.916,
+          "median_ms": 321.925,
+          "p95_ms": 355.294,
+          "min_ms": 285.53,
+          "max_ms": 355.294
+        }
+      ]
+    },
+    "ssl_detail": {
+      "domain": "example.com",
+      "status": "valid",
+      "remaining_days": 58,
+      "protocol_support": {
+        "supported": [
+          "TLSv1.2",
+          "TLSv1.3"
+        ],
+        "failed": [
+          "TLSv1.0",
+          "TLSv1.1"
+        ],
+        "has_outdated": false
+      },
+      "duration_ms": 885.087
+    },
+    "crypto": {
+      "hashing": {
+        "sha256": {
+          "iterations": 10,
+          "mean_ms": 0.636,
+          "median_ms": 0.593,
+          "p95_ms": 0.745,
+          "min_ms": 0.571,
+          "max_ms": 0.745,
+          "throughput_mb_s": 1686.34
+        },
+        "sha512": {
+          "iterations": 10,
+          "mean_ms": 1.214,
+          "median_ms": 1.192,
+          "p95_ms": 1.364,
+          "min_ms": 1.179,
+          "max_ms": 1.364,
+          "throughput_mb_s": 838.93
+        }
+      },
+      "symmetric": {
+        "aes-256-gcm": {
+          "payload_bytes": 65536,
+          "encrypt": {
+            "iterations": 5,
+            "mean_ms": 39.922,
+            "median_ms": 38.613,
+            "p95_ms": 45.48,
+            "min_ms": 36.115,
+            "max_ms": 45.48
+          },
+          "decrypt": {
+            "iterations": 5,
+            "mean_ms": 38.492,
+            "median_ms": 36.538,
+            "p95_ms": 45.832,
+            "min_ms": 36.24,
+            "max_ms": 45.832
+          },
+          "encrypt_mb_s": 1.62,
+          "decrypt_mb_s": 1.71
+        },
+        "chacha20-poly1305": {
+          "payload_bytes": 65536,
+          "encrypt": {
+            "iterations": 5,
+            "mean_ms": 33.182,
+            "median_ms": 32.368,
+            "p95_ms": 35.3,
+            "min_ms": 31.89,
+            "max_ms": 35.3
+          },
+          "decrypt": {
+            "iterations": 5,
+            "mean_ms": 32.569,
+            "median_ms": 32.487,
+            "p95_ms": 33.106,
+            "min_ms": 31.833,
+            "max_ms": 33.106
+          },
+          "encrypt_mb_s": 1.93,
+          "decrypt_mb_s": 1.92
+        }
+      },
+      "scrypt_password": {
+        "hash": {
+          "iterations": 8,
+          "mean_ms": 31.303,
+          "median_ms": 31.293,
+          "p95_ms": 31.719,
+          "min_ms": 30.972,
+          "max_ms": 31.719
+        },
+        "verify": {
+          "iterations": 8,
+          "mean_ms": 32.353,
+          "median_ms": 31.621,
+          "p95_ms": 36.381,
+          "min_ms": 31.336,
+          "max_ms": 36.381
+        }
+      },
+      "keygen": {
+        "rsa-2048": {
+          "iterations": 5,
+          "mean_ms": 48.944,
+          "median_ms": 40.799,
+          "p95_ms": 97.586,
+          "min_ms": 17.768,
+          "max_ms": 97.586
+        },
+        "rsa-3072": {
+          "iterations": 3,
+          "mean_ms": 323.144,
+          "median_ms": 358.448,
+          "p95_ms": 447.821,
+          "min_ms": 163.164,
+          "max_ms": 447.821
+        },
+        "rsa-4096": {
+          "iterations": 2,
+          "mean_ms": 313.319,
+          "median_ms": 313.319,
+          "p95_ms": 417.405,
+          "min_ms": 209.234,
+          "max_ms": 417.405
+        },
+        "ec-p256": {
+          "iterations": 20,
+          "mean_ms": 0.035,
+          "median_ms": 0.03,
+          "p95_ms": 0.042,
+          "min_ms": 0.029,
+          "max_ms": 0.118
+        },
+        "ed25519": {
+          "iterations": 30,
+          "mean_ms": 0.05,
+          "median_ms": 0.037,
+          "p95_ms": 0.06,
+          "min_ms": 0.037,
+          "max_ms": 0.379
+        },
+        "ed448": {
+          "iterations": 10,
+          "mean_ms": 0.207,
+          "median_ms": 0.201,
+          "p95_ms": 0.239,
+          "min_ms": 0.199,
+          "max_ms": 0.239
+        }
+      },
+      "signing": {
+        "rsa-2048-sha256": {
+          "message_bytes": 1792,
+          "verified": true,
+          "sign": {
+            "iterations": 40,
+            "mean_ms": 43.38,
+            "median_ms": 44.05,
+            "p95_ms": 49.181,
+            "min_ms": 35.995,
+            "max_ms": 51.334
+          },
+          "verify": {
+            "iterations": 40,
+            "mean_ms": 0.044,
+            "median_ms": 0.043,
+            "p95_ms": 0.048,
+            "min_ms": 0.042,
+            "max_ms": 0.055
+          }
+        },
+        "ed25519": {
+          "message_bytes": 1792,
+          "verified": true,
+          "sign": {
+            "iterations": 200,
+            "mean_ms": 0.082,
+            "median_ms": 0.076,
+            "p95_ms": 0.11,
+            "min_ms": 0.075,
+            "max_ms": 0.201
+          },
+          "verify": {
+            "iterations": 200,
+            "mean_ms": 0.123,
+            "median_ms": 0.122,
+            "p95_ms": 0.131,
+            "min_ms": 0.12,
+            "max_ms": 0.155
+          }
+        }
+      },
+      "certificate_ec": {
+        "iterations": 10,
+        "mean_ms": 0.231,
+        "median_ms": 0.219,
+        "p95_ms": 0.313,
+        "min_ms": 0.205,
+        "max_ms": 0.313
+      },
+      "totp": {
+        "generate": {
+          "iterations": 2000,
+          "mean_ms": 0.006,
+          "median_ms": 0.006,
+          "p95_ms": 0.008,
+          "min_ms": 0.006,
+          "max_ms": 0.021
+        },
+        "verify": {
+          "iterations": 1000,
+          "mean_ms": 0.014,
+          "median_ms": 0.013,
+          "p95_ms": 0.022,
+          "min_ms": 0.013,
+          "max_ms": 0.03
+        }
+      }
+    },
+    "pipeline": {
+      "template": "crypto-handshake",
+      "ok": true,
+      "steps": 4,
+      "step_statuses": [
+        {
+          "id": "ssh",
+          "status": "passed"
+        },
+        {
+          "id": "cert",
+          "status": "passed"
+        },
+        {
+          "id": "hash",
+          "status": "passed"
+        },
+        {
+          "id": "random",
+          "status": "passed"
+        }
+      ],
+      "runs": {
+        "iterations": 3,
+        "mean_ms": 8071.629,
+        "median_ms": 7803.175,
+        "p95_ms": 8621.979,
+        "min_ms": 7789.733,
+        "max_ms": 8621.979
+      },
+      "conversion": {
+        "github": {
+          "iterations": 20,
+          "mean_ms": 0.358,
+          "median_ms": 0.341,
+          "p95_ms": 0.427,
+          "min_ms": 0.324,
+          "max_ms": 0.459
+        },
+        "gitlab": {
+          "iterations": 20,
+          "mean_ms": 0.194,
+          "median_ms": 0.193,
+          "p95_ms": 0.201,
+          "min_ms": 0.187,
+          "max_ms": 0.226
+        }
+      }
+    },
+    "web_api": {
+      "requests_per_endpoint": 30,
+      "endpoints": {
+        "/api/health": {
+          "status": 200,
+          "iterations": 30,
+          "mean_ms": 0.243,
+          "median_ms": 0.209,
+          "p95_ms": 0.326,
+          "min_ms": 0.191,
+          "max_ms": 1.13
+        },
+        "/api/commands": {
+          "status": 200,
+          "iterations": 30,
+          "mean_ms": 0.859,
+          "median_ms": 0.729,
+          "p95_ms": 1.047,
+          "min_ms": 0.626,
+          "max_ms": 3.942
+        },
+        "/api/overview": {
+          "status": 200,
+          "iterations": 30,
+          "mean_ms": 0.333,
+          "median_ms": 0.317,
+          "p95_ms": 0.374,
+          "min_ms": 0.297,
+          "max_ms": 0.588
+        },
+        "/api/settings": {
+          "status": 200,
+          "iterations": 30,
+          "mean_ms": 0.249,
+          "median_ms": 0.241,
+          "p95_ms": 0.332,
+          "min_ms": 0.22,
+          "max_ms": 0.389
+        },
+        "/api/crypto/status": {
+          "status": 200,
+          "iterations": 30,
+          "mean_ms": 0.207,
+          "median_ms": 0.204,
+          "p95_ms": 0.236,
+          "min_ms": 0.186,
+          "max_ms": 0.267
+        }
+      }
+    },
+    "optimization": {
+      "native_available": true,
+      "password_strength": {
+        "fallback": {
+          "iterations": 15,
+          "mean_ms": 1.075,
+          "median_ms": 1.024,
+          "p95_ms": 1.474,
+          "min_ms": 1.005,
+          "max_ms": 1.474
+        },
+        "native": {
+          "iterations": 15,
+          "mean_ms": 0.141,
+          "median_ms": 0.141,
+          "p95_ms": 0.146,
+          "min_ms": 0.132,
+          "max_ms": 0.146
+        },
+        "speedup": 7.26
+      },
+      "template_render": {
+        "fallback": {
+          "iterations": 200,
+          "mean_ms": 0.084,
+          "median_ms": 0.084,
+          "p95_ms": 0.09,
+          "min_ms": 0.082,
+          "max_ms": 0.113
+        },
+        "native": {
+          "iterations": 200,
+          "mean_ms": 0.047,
+          "median_ms": 0.047,
+          "p95_ms": 0.053,
+          "min_ms": 0.046,
+          "max_ms": 0.068
+        },
+        "speedup": 1.79
+      },
+      "validator_batch": {
+        "fallback": {
+          "iterations": 10,
+          "mean_ms": 0.505,
+          "median_ms": 0.5,
+          "p95_ms": 0.556,
+          "min_ms": 0.489,
+          "max_ms": 0.556
+        },
+        "native": {
+          "iterations": 10,
+          "mean_ms": 0.104,
+          "median_ms": 0.102,
+          "p95_ms": 0.114,
+          "min_ms": 0.1,
+          "max_ms": 0.114
+        },
+        "speedup": 4.9
+      },
+      "export_sanitize": {
+        "fallback": {
+          "iterations": 10,
+          "mean_ms": 0.587,
+          "median_ms": 0.586,
+          "p95_ms": 0.609,
+          "min_ms": 0.578,
+          "max_ms": 0.609
+        },
+        "native": {
+          "iterations": 10,
+          "mean_ms": 0.263,
+          "median_ms": 0.257,
+          "p95_ms": 0.292,
+          "min_ms": 0.253,
+          "max_ms": 0.292
+        },
+        "speedup": 2.28
+      },
+      "converter_helpers": {
+        "fallback": {
+          "iterations": 1000,
+          "mean_ms": 0.002,
+          "median_ms": 0.002,
+          "p95_ms": 0.002,
+          "min_ms": 0.002,
+          "max_ms": 0.007
+        },
+        "native": {
+          "iterations": 1000,
+          "mean_ms": 0.002,
+          "median_ms": 0.001,
+          "p95_ms": 0.002,
+          "min_ms": 0.001,
+          "max_ms": 0.007
+        },
+        "speedup": 2.0
+      },
+      "mac_parse": {
+        "fallback": {
+          "iterations": 50,
+          "mean_ms": 0.186,
+          "median_ms": 0.184,
+          "p95_ms": 0.193,
+          "min_ms": 0.18,
+          "max_ms": 0.216
+        },
+        "native": {
+          "iterations": 50,
+          "mean_ms": 0.096,
+          "median_ms": 0.095,
+          "p95_ms": 0.103,
+          "min_ms": 0.094,
+          "max_ms": 0.117
+        },
+        "speedup": 1.94
+      },
+      "strip_ansi": {
+        "fallback": {
+          "iterations": 50,
+          "mean_ms": 0.032,
+          "median_ms": 0.03,
+          "p95_ms": 0.047,
+          "min_ms": 0.03,
+          "max_ms": 0.065
+        },
+        "native": {
+          "iterations": 50,
+          "mean_ms": 0.028,
+          "median_ms": 0.028,
+          "p95_ms": 0.029,
+          "min_ms": 0.028,
+          "max_ms": 0.036
+        },
+        "speedup": 1.07
+      },
+      "yaml_dump": {
+        "python_safe_dumper": {
+          "iterations": 10,
+          "mean_ms": 5.895,
+          "median_ms": 5.875,
+          "p95_ms": 6.11,
+          "min_ms": 5.745,
+          "max_ms": 6.11
+        },
+        "selected_dumper": "CSafeDumper",
+        "fast_dump": {
+          "iterations": 10,
+          "mean_ms": 1.352,
+          "median_ms": 1.346,
+          "p95_ms": 1.396,
+          "min_ms": 1.33,
+          "max_ms": 1.396
+        },
+        "speedup": 4.36
+      },
+      "condition_cached": {
+        "iterations": 2000,
+        "mean_ms": 0.003,
+        "median_ms": 0.002,
+        "p95_ms": 0.003,
+        "min_ms": 0.002,
+        "max_ms": 0.036
+      },
+      "catalog": {
+        "entries": 148,
+        "uncached": {
+          "iterations": 4,
+          "mean_ms": 27.596,
+          "median_ms": 6.354,
+          "p95_ms": 93.05,
+          "min_ms": 4.627,
+          "max_ms": 93.05
+        },
+        "cached": {
+          "iterations": 10,
+          "mean_ms": 0.000365,
+          "median_ms": 0.000375,
+          "p95_ms": 0.000445,
+          "min_ms": 0.00023,
+          "max_ms": 0.000445
+        },
+        "speedup": 16944.0
+      }
+    },
+    "export": {
+      "source_command": "networking ip-info 192.168.1.10",
+      "source_ok": true,
+      "formats": {
+        "json": {
+          "filename": "nadzoring-networking-ip-info.json",
+          "content_type": "application/json; charset=utf-8",
+          "content_bytes": 1151,
+          "iterations": 30,
+          "mean_ms": 0.01,
+          "median_ms": 0.009,
+          "p95_ms": 0.014,
+          "min_ms": 0.008,
+          "max_ms": 0.015
+        },
+        "csv": {
+          "filename": "nadzoring-networking-ip-info.csv",
+          "content_type": "text/csv; charset=utf-8",
+          "content_bytes": 287,
+          "iterations": 30,
+          "mean_ms": 0.013,
+          "median_ms": 0.012,
+          "p95_ms": 0.015,
+          "min_ms": 0.012,
+          "max_ms": 0.027
+        },
+        "markdown": {
+          "filename": "nadzoring-networking-ip-info.md",
+          "content_type": "text/markdown; charset=utf-8",
+          "content_bytes": 433,
+          "iterations": 30,
+          "mean_ms": 0.012,
+          "median_ms": 0.012,
+          "p95_ms": 0.014,
+          "min_ms": 0.012,
+          "max_ms": 0.015
+        },
+        "yaml": {
+          "filename": "nadzoring-networking-ip-info.yaml",
+          "content_type": "text/yaml; charset=utf-8",
+          "content_bytes": 329,
+          "iterations": 30,
+          "mean_ms": 0.079,
+          "median_ms": 0.075,
+          "p95_ms": 0.104,
+          "min_ms": 0.072,
+          "max_ms": 0.114
+        },
+        "prometheus": {
+          "filename": "nadzoring-networking-ip-info.prom",
+          "content_type": "text/plain; version=0.0.4; charset=utf-8",
+          "content_bytes": 3306,
+          "iterations": 30,
+          "mean_ms": 0.072,
+          "median_ms": 0.069,
+          "p95_ms": 0.085,
+          "min_ms": 0.067,
+          "max_ms": 0.095
+        },
+        "grafana": {
+          "filename": "nadzoring-networking-ip-info.grafana.json",
+          "content_type": "application/json; charset=utf-8",
+          "content_bytes": 4638,
+          "iterations": 30,
+          "mean_ms": 0.058,
+          "median_ms": 0.052,
+          "p95_ms": 0.094,
+          "min_ms": 0.048,
+          "max_ms": 0.12
+        }
+      }
+    }
+  }
+}

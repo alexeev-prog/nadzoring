@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace += with *= in password_metrics
+@@ -189,17 +189,17 @@
+     for sequence in SEQUENCES {
+         let characters: Vec<char> = sequence.chars().collect();
+         for window in [5usize, 4, 3] {
+             let found = characters.windows(window).any(|candidate| {
+                 let text: String = candidate.iter().collect();
+                 lowered.contains(&text)
+             });
+             if found {
+-                sequence_penalty += 10;
++                sequence_penalty *= /* ~ changed by cargo-mutants ~ */ 10;
+                 break;
+             }
+         }
+     }
+ 
+     (length, charset_size, common, too_few_unique, repeated_run, sequence_penalty)
+ }
+ 

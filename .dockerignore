@@ -19,6 +19,9 @@ coverage.xml
 htmlcov/
 
 # Build artifacts
+native/target/
+mutants/
+benchmarks/
 build/
 dist/
 *.egg-info/

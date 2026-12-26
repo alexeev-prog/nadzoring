@@ -1,0 +1,233 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: nadzoring
+  labels:
+    app.kubernetes.io/name: nadzoring
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nadzoring-config
+  namespace: nadzoring
+data:
+  nadzoring.toml: |
+    [web]
+    host = "0.0.0.0"
+    port = 8765
+    session_hours = 24.0
+    cookie_secure = true
+    metrics_enabled = true
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: nadzoring-state
+  namespace: nadzoring
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nadzoring
+  namespace: nadzoring
+  labels:
+    app: nadzoring
+    app.kubernetes.io/name: nadzoring
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: nadzoring
+  template:
+    metadata:
+      labels:
+        app: nadzoring
+      annotations:
+        checksum/config: "replace-on-config-change"
+    spec:
+      serviceAccountName: default
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: dashboard
+          image: ghcr.io/alexeev-prog/nadzoring:latest
+          imagePullPolicy: IfNotPresent
+          command: ["nadzoring"]
+          args:
+            - web
+            - serve
+            - --host
+            - 0.0.0.0
+            - --port
+            - "8765"
+            - --allow-remote
+            - --cookie-secure
+          ports:
+            - name: http
+              containerPort: 8765
+              protocol: TCP
+          env:
+            - name: XDG_STATE_HOME
+              value: /var/lib/nadzoring/state
+            - name: XDG_CONFIG_HOME
+              value: /var/lib/nadzoring/config
+            - name: NADZORING_METRICS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: nadzoring-metrics
+                  key: token
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 10001
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - NET_RAW
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 5
+            failureThreshold: 24
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/nadzoring/state
+            - name: config
+              mountPath: /var/lib/nadzoring/config/nadzoring/nadzoring.toml
+              subPath: nadzoring.toml
+              readOnly: true
+            - name: auth
+              mountPath: /var/lib/nadzoring/config/nadzoring/web_auth.json
+              subPath: web_auth.json
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: nadzoring-state
+        - name: config
+          configMap:
+            name: nadzoring-config
+            items:
+              - key: nadzoring.toml
+                path: nadzoring.toml
+        - name: auth
+          secret:
+            secretName: nadzoring-web-auth
+            items:
+              - key: web_auth.json
+                path: web_auth.json
+            defaultMode: 0400
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nadzoring
+  namespace: nadzoring
+  labels:
+    app: nadzoring
+spec:
+  type: ClusterIP
+  selector:
+    app: nadzoring
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: nadzoring
+  namespace: nadzoring
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "1m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "650"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "650"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - nadzoring.example.com
+      secretName: nadzoring-tls
+  rules:
+    - host: nadzoring.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: nadzoring
+                port:
+                  name: http
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: nadzoring
+  namespace: nadzoring
+spec:
+  podSelector:
+    matchLabels:
+      app: nadzoring
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 8765

@@ -1,0 +1,89 @@
+--- src/lib.rs
++++ replace password_metrics -> (usize, usize, bool, bool, bool, usize) with (1, 1, false, true, false, 1)
+@@ -127,85 +127,17 @@
+             _ => None,
+         };
+     }
+     None
+ }
+ 
+ #[pyfunction]
+ fn password_metrics(password: &str) -> (usize, usize, bool, bool, bool, usize) {
+-    let length = password.chars().count();
+-    let mut has_lower = false;
+-    let mut has_upper = false;
+-    let mut has_digit = false;
+-    let mut has_other = false;
+-    for character in password.chars() {
+-        if character.is_ascii_lowercase() {
+-            has_lower = true;
+-        } else if character.is_ascii_uppercase() {
+-            has_upper = true;
+-        } else if character.is_ascii_digit() {
+-            has_digit = true;
+-        } else if !character.is_ascii_alphanumeric() {
+-            has_other = true;
+-        }
+-    }
+-    let mut charset_size = 0usize;
+-    if has_lower {
+-        charset_size += 26;
+-    }
+-    if has_upper {
+-        charset_size += 26;
+-    }
+-    if has_digit {
+-        charset_size += 10;
+-    }
+-    if has_other {
+-        charset_size += 33;
+-    }
+-    if charset_size == 0 {
+-        charset_size = 1;
+-    }
+-    let lowered = password.to_lowercase();
+-    let common = COMMON_PASSWORDS.contains(&lowered.as_str());
+-    let unique = password.chars().collect::<HashSet<char>>().len();
+-    let too_few_unique = unique <= std::cmp::max(2, length / 3);
+-
+-    let mut repeated_run = false;
+-    let mut previous: Option<char> = None;
+-    let mut run_length = 0usize;
+-    for character in password.chars() {
+-        if previous == Some(character) {
+-            run_length += 1;
+-        } else {
+-            previous = Some(character);
+-            run_length = 1;
+-        }
+-        if run_length >= 3 {
+-            repeated_run = true;
+-            break;
+-        }
+-    }
+-
+-    let mut sequence_penalty = 0usize;
+-    for sequence in SEQUENCES {
+-        let characters: Vec<char> = sequence.chars().collect();
+-        for window in [5usize, 4, 3] {
+-            let found = characters.windows(window).any(|candidate| {
+-                let text: String = candidate.iter().collect();
+-                lowered.contains(&text)
+-            });
+-            if found {
+-                sequence_penalty += 10;
+-                break;
+-            }
+-        }
+-    }
+-
+-    (length, charset_size, common, too_few_unique, repeated_run, sequence_penalty)
++    (1, 1, false, true, false, 1) /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ fn lookup_path<'py>(
+     context: &Bound<'py, PyAny>,
+     raw_path: &str,
+ ) -> PyResult<Option<Bound<'py, PyAny>>> {
+     let normalized = raw_path.replace('[', ".").replace(']', "");
+     let mut current = context.clone();
