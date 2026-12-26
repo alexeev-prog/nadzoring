@@ -1,0 +1,23 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  scrape_timeout: 10s
+
+scrape_configs:
+  - job_name: nadzoring
+    metrics_path: /metrics
+    scheme: http
+    authorization:
+      type: Bearer
+      credentials_file: /run/secrets/metrics_token
+    static_configs:
+      - targets:
+          - dashboard:8765
+        labels:
+          service: nadzoring
+          environment: local
+
+  - job_name: prometheus
+    static_configs:
+      - targets:
+          - localhost:9090

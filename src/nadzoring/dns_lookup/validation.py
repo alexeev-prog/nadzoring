@@ -140,7 +140,7 @@ def validate_mx_records(
         "warnings": [],
     }
 
-    seen_priorities: list[int] = []
+    seen_priorities: set[int] = set()
 
     for mx in mx_records:
         priority: int | None = _parse_mx_priority(mx)
@@ -158,7 +158,7 @@ def validate_mx_records(
             if isinstance(issues_list, list):
                 issues_list.append(f"Duplicate priority: {priority}")
         else:
-            seen_priorities.append(priority)
+            seen_priorities.add(priority)
 
     return validation
 
@@ -325,7 +325,7 @@ def _score_mx(
     accumulator: dict[str, list[str]],
 ) -> int:
     """Deduct points for duplicate MX priorities or malformed records."""
-    seen: list[int] = []
+    seen: set[int] = set()
     for mx in records:
         priority: int | None = _parse_mx_priority(mx)
         if priority is None:
@@ -335,7 +335,7 @@ def _score_mx(
             score -= _MX_DUPLICATE_PENALTY
             accumulator["issues"].append(f"Duplicate MX priority: {priority}")
         else:
-            seen.append(priority)
+            seen.add(priority)
     return score
 
 

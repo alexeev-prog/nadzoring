@@ -30,8 +30,54 @@ Key Features
   SPF/DKIM/DMARC validation, subdomain discovery, continuous certificate monitoring
 - **ARP Security** — cache inspection, spoofing detection, real-time monitoring
 - **Timeout Configuration** — per-operation lifetime, connect, and read timeouts
-- **Multiple Output Formats** — ``table``, ``json``, ``csv``, ``html``, ``html_table``, ``yaml``.
+- **Unified Monitoring** — HTTP, TCP and certificate loops with JSONL logs,
+  history and webhook alerts
+- **Observation History** — append-only JSONL store with summaries and trends
+- **Third-Party Tools** — configurable ``thirdparty`` commands for ``nmap``,
+  ``ssh``, ``curl``, ``wget``, ``ping``, ``ifconfig``, ``ip`` and custom tools
+  with allow/block argument policies, timeouts and presets
+- **Portable Pipelines** — stage-aware YAML/JSON pipelines with conditions,
+  inputs/variables, data passing by step id, artifacts, logs, CLI
+  import/export, CI/CD-style dashboard runs and conversion to **GitHub
+  Actions** and **GitLab CI/CD** configurations
+- **Cryptography** — offline symmetric/asymmetric encryption, keys,
+  certificates, signatures, SSH tools, TLS/SSH audits, cryptographic policy
+  checks and a visual Alice → Bob workflow with random names, graph, timing
+  charts and secret-free preview in the dashboard
+- **Configuration File** — optional ``nadzoring.toml`` with CLI, timeout, DNS,
+  monitoring, thirdparty and dashboard defaults
+- **Watch Mode** — repeated runs with per-row change annotations
+- **Multiple Output Formats** — ``table``, ``json``, ``csv``, ``html``,
+  ``html_table``, ``yaml``, ``markdown``.
+- **Local Web Dashboard** — typed forms for every CLI command, tabbed
+  views (cryptography workflow, pipelines, automation, settings, tools),
+  resizable panels and tables, network monitoring with scheduled chart
+  widgets, latency/status charts, Prometheus ``/metrics`` endpoint,
+  Prometheus/Grafana/CSV/Markdown/YAML export, extended server-side
+  customization, persistent reports, activity logs, search, pipelines and
+  optional password + TOTP login.
+- **Deployment integrations** — Docker/Compose, Nginx TLS reverse proxy,
+  Prometheus scrape config, provisioned Grafana dashboard, Kubernetes
+  Deployments/Ingress/NetworkPolicy/ServiceMonitor and hardened systemd unit
+  with a complete deployment guide.
+- **Web Authentication & Auditing** — scrypt passwords, RFC 6238 TOTP, CSRF
+  protection, rate-limited login, security headers and redacted audit logs.
+- **OWASP 2026 Self-Audit (Web + GenAI/Agentic)** — static source controls plus
+  runtime hardening checks for OWASP Top 10:2025, GenAI LLM Top 10:2026 and
+  Agentic Applications 2026, with severity/risk analysis, prioritized findings
+  and recommendations; exposed in the dashboard OWASP view, filtered
+  `GET /api/security/owasp` API, JSON/Markdown download via
+  `GET /api/security/owasp/export` and `nadzoring security owasp`.
 - **Cross-Platform** — Linux, Windows, macOS
+- **Guides & Benchmarks** — practical user guide, full pipeline schema/CI
+  conversion guide, cryptography and security handbooks, production
+  deployment recipes, and reproducible real-data benchmarks with recorded
+  results.
+
+Start with :doc:`user_guide` for workflows and configuration, then use
+:doc:`pipelines`, :doc:`cryptography`, :doc:`security`, :doc:`deployment`
+and :doc:`benchmarks` for deep dives. Command options are in the
+:doc:`commands/all_commands` reference.
 
 ----
 
@@ -44,6 +90,19 @@ Key Features
    interactive
    error_handling
    monitoring_dns
+   web_dashboard
+   deployment
+
+.. toctree::
+   :maxdepth: 2
+   :caption: Guides
+
+   user_guide
+   pipelines
+   cryptography
+   security
+   rust_native
+   benchmarks
 
 .. toctree::
    :maxdepth: 3
@@ -54,6 +113,21 @@ Key Features
    commands/dns
    commands/network
    commands/security
+   commands/crypto
+   commands/infosec
+   commands/pentest
+   commands/networking
+   commands/block
+   commands/monitor
+   commands/history
+   commands/http
+   commands/trace
+   commands/asn
+   commands/isitup
+   commands/thirdparty
+   commands/pipeline
+   commands/config
+   commands/web
 
 .. toctree::
    :maxdepth: 2
@@ -91,16 +165,51 @@ Command Groups at a Glance
    * - ``dns``
      - ``resolve``, ``reverse``, ``check``, ``trace``, ``compare``,
        ``health``, ``benchmark``, ``poisoning``, ``monitor``,
-       ``monitor-report``
+       ``monitor-report``, ``zone``, ``dnssec``, ``doh``,
+       ``validate-email-format``, ``idn``, ``whois``
    * - ``network-base``
      - ``ping``, ``http-ping``, ``host-to-ip``, ``geolocation``,
-       ``params``, ``port-scan``, ``port-service``, ``whois``,
-       ``domain-info``, ``connections``, ``traceroute``, ``route``
+       ``params``, ``interface``, ``port-scan``, ``port-service``,
+       ``whois``, ``domain-info``, ``connections``, ``traceroute``,
+       ``route``, ``bandwidth-test``, ``latency-trend``, ``dns-leak-test``
    * - ``security``
      - ``check-ssl``, ``check-headers``, ``check-email``,
-       ``subdomains``, ``watch-ssl``
+       ``subdomains``, ``watch-ssl``, ``check-caa``, ``check-hsts``,
+       ``ct-log``, ``check-open-ports``, ``check-dane``,
+       ``password-strength``
+   * - ``crypto``
+     - ``encrypt``, ``decrypt``, ``asym-encrypt``, ``asym-decrypt``,
+       ``keygen``, ``cert-create``, ``cert-inspect``, ``sign``, ``verify``,
+       ``ssh-keygen``, ``ssh-fingerprint``, ``random``, ``tls-audit``,
+       ``https-audit``, ``ssh-banner``
    * - ``arp``
-     - ``cache``, ``detect-spoofing``, ``monitor-spoofing``
+     - ``cache``, ``detect-spoofing``, ``monitor-spoofing``, ``scan``
+   * - ``block`` / ``rkn``
+     - ``check``, ``dns``, ``tcp``, ``tls``, ``http``, ``quic``,
+       ``protocols``, ``provider``, ``registry``, ``methods``,
+       ``status``, ``report``
+   * - ``monitor``
+     - ``http``, ``tcp``, ``cert``, ``run``, ``report``,
+       ``alert-webhook``
+   * - ``http``
+     - ``status``, ``headers``, ``methods``, ``sitemap``
+   * - ``trace``
+     - ``site``
+   * - ``asn``
+     - ``ip``, ``route-announce``
+   * - ``isitup``
+     - ``is-down`` (also top-level ``is-down``)
+   * - ``history``
+     - ``show``, ``summary``, ``trend``, ``path``
+   * - ``thirdparty``
+     - ``list``, ``show``, ``check``, ``run``
+   * - ``pipeline``
+     - ``init``, ``validate``, ``show``, ``list``, ``run``, ``import``,
+       ``export``
+   * - ``config``
+     - ``show``, ``path``, ``init``
+   * - ``web``
+     - ``serve``, ``auth setup``, ``auth status``
 
 ----
 
@@ -145,8 +254,36 @@ Quick Examples
    # Real-time ARP spoofing monitor
    nadzoring arp monitor-spoofing --interface eth0
 
+   # Layered RKN/ISP blocking diagnosis (alias: rkn)
+   nadzoring block check example.com
+   nadzoring block methods --layer tls
+
    # Custom timeouts for slow networks
    nadzoring dns resolve --connect-timeout 10 --read-timeout 20 example.com
+
+   # Zone, DNSSEC and DNS-over-HTTPS
+   nadzoring dns zone example.com
+   nadzoring dns dnssec example.com
+   nadzoring dns doh example.com --server https://cloudflare-dns.com/dns-query
+
+   # Security extensions
+   nadzoring security check-caa example.com
+   nadzoring security check-hsts https://example.com
+   nadzoring security ct-log example.com
+
+   # Unified monitoring with history and webhook alerts
+   nadzoring monitor http https://example.com --cycles 5 --log-file monitor.jsonl
+   nadzoring monitor report monitor.jsonl
+   nadzoring history summary --hours 24
+
+   # End-to-end trace and provider context
+   nadzoring trace site example.com
+   nadzoring asn ip 8.8.8.8
+   nadzoring network-base dns-leak-test
+
+   # Local web dashboard (optionally password + TOTP protected)
+   nadzoring web auth setup
+   nadzoring web serve --cookie-secure
 
 ----
 
