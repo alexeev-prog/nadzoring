@@ -1,11 +1,14 @@
 """Tests for nadzoring.utils.validators."""
 
+from nadzoring import _native
 from nadzoring.utils.validators import (
     resolve_hostname,
     validate_domain,
+    validate_domains,
     validate_ip,
     validate_ipv4,
     validate_ipv6,
+    validate_ips,
     validate_port,
 )
 
@@ -200,3 +203,18 @@ class TestResolveHostname:
     def test_returns_string_on_success(self):
         result = resolve_hostname("localhost")
         assert isinstance(result, str)
+
+
+def test_batch_validators_reject_non_string_items_in_every_runtime() -> None:
+    """Native and Python batch paths return False instead of raising TypeError."""
+    previous = _native.native_module()
+    domains = ["example.com", 1, None]
+    ips = ["8.8.8.8", 1, None]
+    try:
+        for stage in ("native", "fallback"):
+            if stage == "fallback":
+                _native._set_native_module(None)
+            assert validate_domains(domains) == [True, False, False]  # type: ignore[list-item]
+            assert validate_ips(ips) == [True, False, False]  # type: ignore[list-item]
+    finally:
+        _native._set_native_module(previous)

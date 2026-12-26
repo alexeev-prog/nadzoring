@@ -1,0 +1,6 @@
+src/lib.rs:53:5: replace template_regex -> &'static Regex with Box::leak(Box::new(Default::default()))
+src/lib.rs:58:5: replace ansi_regex -> &'static Regex with Box::leak(Box::new(Default::default()))
+src/lib.rs:527:5: replace _nadzoring_native -> PyResult<()> with PyResult::new()
+src/lib.rs:527:5: replace _nadzoring_native -> PyResult<()> with PyResult::from_iter([()])
+src/lib.rs:527:5: replace _nadzoring_native -> PyResult<()> with PyResult::new(())
+src/lib.rs:527:5: replace _nadzoring_native -> PyResult<()> with PyResult::from(())

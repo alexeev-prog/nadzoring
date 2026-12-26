@@ -1,0 +1,8 @@
+# Python-boundary functions are covered by tests/test_native_acceleration.py
+# (native + fallback dispatch); pure Rust logic is covered by `cargo test`.
+exclude_re = [
+  "lookup_path",
+  "lookup_template",
+  "render_template_string",
+  "extract_dns_records",
+]

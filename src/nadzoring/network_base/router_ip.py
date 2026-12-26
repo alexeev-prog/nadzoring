@@ -122,7 +122,7 @@ def _get_linux_router_ip(*, ipv6: bool) -> str | None:
 def _get_windows_router_ip(*, ipv6: bool) -> str | None:
     """Retrieve the default gateway address on Windows via ``route PRINT``."""
     try:
-        route_output: str = check_output("route PRINT 0* -4", shell=True).decode("cp866")
+        route_output: str = check_output(["route", "PRINT", "0*", "-4"]).decode("cp866")
         gateway_lines: list[str] = grep_in_line(route_output, filter_key="0.0.0.0")
 
         if not gateway_lines:

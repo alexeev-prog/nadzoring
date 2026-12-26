@@ -1,0 +1,4 @@
+src/lib.rs:494:24: replace += with *= in strip_ansi
+src/lib.rs:497:24: replace += with *= in strip_ansi
+src/lib.rs:505:15: replace += with -= in strip_ansi
+src/lib.rs:505:15: replace += with *= in strip_ansi

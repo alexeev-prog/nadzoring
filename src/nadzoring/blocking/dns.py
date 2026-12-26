@@ -37,6 +37,11 @@ from nadzoring.utils.timeout import (
 
 logger: Logger = get_logger(__name__)
 
+_BLOCK_NETWORKS_BY_VERSION: dict[int, tuple[Any, ...]] = {
+    4: tuple(network for network in (*_SINKHOLE_NETWORKS, *_BLOCK_PAGE_NETWORKS) if network.version == 4),
+    6: tuple(network for network in (*_SINKHOLE_NETWORKS, *_BLOCK_PAGE_NETWORKS) if network.version == 6),
+}
+
 _DOH_TIMEOUT_FALLBACK: float = 10.0
 
 
@@ -70,8 +75,8 @@ def is_sinkhole_ip(value: str) -> bool:
         address = ipaddress.ip_address(value)
     except ValueError:
         return False
-    networks = (*_SINKHOLE_NETWORKS, *_BLOCK_PAGE_NETWORKS)
-    return any(address in network for network in networks if network.version == address.version)
+    networks = _BLOCK_NETWORKS_BY_VERSION.get(address.version, ())
+    return any(address in network for network in networks)
 
 
 def _query_type(resolver: Any, domain: str, record_type: str, lifetime: float) -> tuple[list[str], str | None]:

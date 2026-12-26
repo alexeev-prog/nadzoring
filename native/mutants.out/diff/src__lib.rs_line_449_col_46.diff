@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace || with && in env_key
+@@ -441,17 +441,17 @@
+     result.chars().take(48).collect()
+ }
+ 
+ #[pyfunction]
+ fn env_key(prefix: &str, key: &str) -> String {
+     let mut cleaned = String::with_capacity(key.len());
+     let mut in_separator = false;
+     for character in key.trim().chars() {
+-        if character.is_ascii_alphanumeric() || character == '_' {
++        if character.is_ascii_alphanumeric() && /* ~ changed by cargo-mutants ~ */ character == '_' {
+             cleaned.push(character);
+             in_separator = false;
+         } else if !in_separator {
+             cleaned.push('_');
+             in_separator = true;
+         }
+     }
+     let trimmed = cleaned.trim_matches('_').to_uppercase();

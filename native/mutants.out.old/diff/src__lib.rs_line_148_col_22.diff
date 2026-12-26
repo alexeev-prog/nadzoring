@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace += with -= in password_metrics
+@@ -140,17 +140,17 @@
+         } else if character.is_ascii_digit() {
+             has_digit = true;
+         } else if !character.is_ascii_alphanumeric() {
+             has_other = true;
+         }
+     }
+     let mut charset_size = 0usize;
+     if has_lower {
+-        charset_size += 26;
++        charset_size -= /* ~ changed by cargo-mutants ~ */ 26;
+     }
+     if has_upper {
+         charset_size += 26;
+     }
+     if has_digit {
+         charset_size += 10;
+     }
+     if has_other {

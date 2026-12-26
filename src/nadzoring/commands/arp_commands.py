@@ -16,6 +16,7 @@ from nadzoring.arp import (
     SpoofingAlert,
 )
 from nadzoring.arp.realtime import ARPRealtimeDetector
+from nadzoring.arp.scan import arp_scan
 from nadzoring.logger import get_logger
 from nadzoring.utils.decorators import common_cli_options
 from nadzoring.utils.timeout import TimeoutConfig
@@ -178,3 +179,27 @@ def monitor_spoofing(
             click.echo(f"\nCaptured {len(packets)} ARP packets.")
 
     return alerts
+
+
+@arp_group.command(name="scan")
+@common_cli_options(include_quiet=True, include_timeout=True)
+@click.argument("subnet", required=True)
+@click.option("--interface", "-i", default=None, help="Interface to send ARP requests on.")
+@click.option("--reply-timeout", "scan_timeout", type=float, default=2.0, show_default=True, help="Reply timeout.")
+@click.option("--include-cache", is_flag=True, help="Merge hosts already present in the ARP cache.")
+def scan_subnet_command(
+    subnet: str,
+    interface: str | None,
+    scan_timeout: float,
+    timeout_config: TimeoutConfig,
+    *,
+    include_cache: bool,
+) -> list[dict[str, Any]]:
+    """Discover live hosts in a local IPv4 subnet with ARP requests."""
+    _ = timeout_config
+    return arp_scan(
+        subnet,
+        interface=interface,
+        timeout=max(0.1, scan_timeout),
+        include_cache=include_cache,
+    )

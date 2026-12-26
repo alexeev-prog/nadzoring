@@ -29,6 +29,7 @@ import dns.resolver
 from dns.asyncresolver import Resolver as AsyncResolver
 from dns.resolver import Answer, Resolver
 
+from nadzoring._native import dispatch
 from nadzoring.dns_lookup.types import DNSResult, RecordType
 from nadzoring.logger import get_logger
 from nadzoring.utils.timeout import (
@@ -177,6 +178,11 @@ def extract_records(answers: Answer, record_type: str) -> list[str]:
         >>> extract_records(answers, "MX")
         ['10 mail.example.com', '20 backup.example.com']
     """
+    return dispatch("extract_dns_records", _extract_records_python, answers, record_type)
+
+
+def _extract_records_python(answers: Answer, record_type: str) -> list[str]:
+    """Format DNS answers with the pure-Python fallback."""
     extractor: Callable[[Answer], list[str]] = _EXTRACTORS.get(record_type, _extract_default_records)
     return extractor(answers)
 

@@ -162,6 +162,47 @@ def block_group() -> None:
     """
 
 
+@block_group.result_callback()
+def _finish_status(rows: Any, **_kwargs: Any) -> None:
+    """Exit with a machine-readable code for verdict rows."""
+    if not isinstance(rows, list) or not rows:
+        return
+    verdicts = [row.get("verdict") for row in rows if isinstance(row, dict) and "verdict" in row]
+    if not verdicts:
+        return
+    code = max(_verdict_exit_code(str(verdict)) for verdict in verdicts)
+    if code:
+        raise click.exceptions.Exit(code)
+
+
+def _verdict_exit_code(verdict: str) -> int:
+    """Map a blocking verdict to a process exit code."""
+    if verdict == "not_blocked":
+        return 0
+    if verdict in {"registry_listed", "dns_divergent", "tls_intercepted", "partial_block"}:
+        return 1
+    if verdict == "inconclusive":
+        return 3
+    if verdict == "error":
+        return 4
+    return 2
+
+
+def _next_step(verdict: str) -> str:
+    """Return a short recommendation for a verdict."""
+    if verdict == "not_blocked":
+        return "No action required"
+    if verdict in {"dns_blocked", "dns_sinkholed"}:
+        return "Check resolver configuration and the registry listing"
+    if verdict in {"ip_blocked", "tls_sni_blocked", "tls_failed"}:
+        return "Compare transport layers and contact the provider"
+    if verdict in {"http_blockpage", "http_legal_block"}:
+        return "Open the block page for the stated reason"
+    if verdict == "registry_listed":
+        return "Registry mirrors are non-official; verify with the official register"
+    return "Re-run the diagnosis with registry and QUIC layers enabled"
+
+
 @block_group.command(name="check")
 @common_cli_options(include_quiet=True, include_timeout=True)
 @click.argument("targets", nargs=-1, required=True)
@@ -565,3 +606,76 @@ def methods_command(layer: str | None, *, quiet: bool) -> list[dict[str, Any]]:
     if not entries:
         raise click.ClickException(f"No blocking methods documented for layer '{layer}'")
     return [dict(entry) for entry in entries]
+
+
+@block_group.command(name="status")
+@common_cli_options(include_quiet=True, include_timeout=True)
+@click.argument("targets", nargs=-1, required=True)
+@click.option("--port", "-p", type=click.IntRange(1, 65535), default=None, help="Override the target TCP port.")
+@click.option("--registry", "check_registry_layer", is_flag=True, help="Also query the public registry mirror.")
+@click.option("--control-resolver", "control_resolvers", multiple=True)
+def status_command(
+    targets: tuple[str, ...],
+    port: int | None,
+    timeout_config: TimeoutConfig,
+    *,
+    check_registry_layer: bool,
+    control_resolvers: tuple[str, ...],
+    quiet: bool,
+) -> list[dict[str, Any]]:
+    """Return a one-line verdict with a script-friendly exit code."""
+    _ = quiet
+    rows: list[dict[str, Any]] = []
+    for target in targets:
+        report = diagnose(
+            target,
+            port=port,
+            timeout_config=timeout_config,
+            check_registry_layer=check_registry_layer,
+            control_resolvers=control_resolvers or DEFAULT_CONTROL_RESOLVERS,
+        )
+        blocked_layer = next(
+            (layer["layer"] for layer in report["layers"] if layer["status"] in {"blocked", "suspicious", "listed"}),
+            "none",
+        )
+        summary = report_to_rows(report, include_layers=False)[0]
+        rows.append({
+            "target": report["target"],
+            "verdict": report["verdict"],
+            "status": summary["status"],
+            "blocked_layer": blocked_layer,
+            "reason": report["reason"],
+            "confidence": report["confidence"],
+            "detail": report["detail"],
+        })
+    return rows
+
+
+@block_group.command(name="report")
+@common_cli_options(include_quiet=True, include_timeout=True)
+@click.argument("targets", nargs=-1, required=True)
+@click.option("--port", "-p", type=click.IntRange(1, 65535), default=None, help="Override the target TCP port.")
+@click.option("--registry", "check_registry_layer", is_flag=True, help="Also query the public registry mirror.")
+def report_command(
+    targets: tuple[str, ...],
+    port: int | None,
+    timeout_config: TimeoutConfig,
+    *,
+    check_registry_layer: bool,
+    quiet: bool,
+) -> list[dict[str, Any]]:
+    """Build a full layer-by-layer report suitable for Markdown or HTML."""
+    _ = quiet
+    rows: list[dict[str, Any]] = []
+    for target in targets:
+        report = diagnose(
+            target,
+            port=port,
+            timeout_config=timeout_config,
+            check_registry_layer=check_registry_layer,
+        )
+        target_rows = report_to_rows(report, include_layers=True)
+        if target_rows:
+            target_rows[0]["next_step"] = _next_step(report["verdict"])
+        rows.extend(target_rows)
+    return rows
