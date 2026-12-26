@@ -1,6 +1,6 @@
 [project]
 name = "nadzoring"
-version = "0.5.0"
+dynamic = ["version"]
 description = "Add your description here"
 readme = "README.md"
 authors = [{ name = "Alexeev Bronislav", email = "alexeev.dev@mail.ru" }]
@@ -37,6 +37,9 @@ nadzoring = "nadzoring.__main__:main"
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.version]
+path = "src/nadzoring/__init__.py"
+
 [dependency-groups]
 dev = [
     "prompt-toolkit>=3.0.52,<4",
@@ -66,3 +69,87 @@ dev = [
     "types-pysocks>=1.7.1.20260408",
     "sphinx-polyversion>=3.0.0",
 ]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+
+[[tool.mypy.overrides]]
+module = [
+    "aiohttp",
+    "aiohttp.*",
+    "certifi",
+    "click",
+    "click.*",
+    "cryptography",
+    "cryptography.*",
+    "dateutil",
+    "dateutil.*",
+    "dns",
+    "dns.*",
+    "elevate",
+    "geopy",
+    "geopy.*",
+    "netifaces",
+    "packaging",
+    "packaging.*",
+    "pandas",
+    "pandas.*",
+    "ping3",
+    "prompt_toolkit",
+    "prompt_toolkit.*",
+    "requests",
+    "requests.*",
+    "scapy",
+    "scapy.*",
+    "socks",
+    "tabulate",
+    "tqdm",
+    "whois",
+    "yaml",
+]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["scapy", "scapy.*"]
+follow_imports = "skip"
+
+[[tool.mypy.overrides]]
+module = ["nadzoring.cli", "nadzoring.commands.*", "nadzoring.shell.*"]
+disallow_untyped_decorators = false
+
+[[tool.mypy.overrides]]
+module = ["nadzoring.commands.completions_commands", "nadzoring.shell.toolkit"]
+disallow_subclassing_any = false
+
+[tool.mutmut]
+source_paths = ["src"]
+also_copy = ["pytest.ini"]
+only_mutate = [
+    "src/nadzoring/thirdparty/*.py",
+    "src/nadzoring/pipeline/*.py",
+    "src/nadzoring/commands/thirdparty_commands.py",
+    "src/nadzoring/commands/pipeline_commands.py",
+    "src/nadzoring/_native.py",
+    "src/nadzoring/security/password_strength.py",
+    "src/nadzoring/utils/validators.py",
+    "src/nadzoring/utils/yaml_compat.py",
+    "src/nadzoring/web/catalog.py",
+    "src/nadzoring/web/export.py",
+]
+pytest_add_cli_args_test_selection = [
+    "tests/test_thirdparty.py",
+    "tests/test_pipeline.py",
+    "tests/test_web_pipeline_cicd.py",
+    "tests/test_contracts.py",
+    "tests/test_platform_core.py",
+    "tests/test_native_acceleration.py",
+    "tests/test_security_extended.py",
+    "tests/test_utils/test_validators.py",
+    "tests/test_global_quality.py",
+    "tests/test_web_export_settings.py",
+]
+pytest_add_cli_args = ["-q", "-x", "-p", "no:sugar", "--no-header", "--tb=no"]
+mutate_only_covered_lines = true
+use_git_change_detection = false
+track_dependencies = false

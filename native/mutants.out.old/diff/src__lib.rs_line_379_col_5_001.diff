@@ -1,0 +1,43 @@
+--- src/lib.rs
++++ replace sanitize_name -> String with "xyzzy".into()
+@@ -371,39 +371,17 @@
+             }
+         }
+     }
+     Ok(records)
+ }
+ 
+ #[pyfunction]
+ fn sanitize_name(value: &str, default: &str) -> String {
+-    let lowered = value.trim().to_lowercase();
+-    let mut normalized = String::with_capacity(lowered.len());
+-    let mut in_separator = false;
+-    for character in lowered.chars() {
+-        if character.is_ascii_alphanumeric() || character == '_' {
+-            normalized.push(character);
+-            in_separator = false;
+-        } else if !in_separator {
+-            normalized.push('_');
+-            in_separator = true;
+-        }
+-    }
+-    let mut cleaned = normalized
+-        .trim_matches('_')
+-        .to_string();
+-    if cleaned.is_empty() {
+-        cleaned = default.to_string();
+-    }
+-    if cleaned.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+-        cleaned.insert(0, '_');
+-    }
+-    cleaned.truncate(80);
+-    cleaned
++    "xyzzy".into() /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ #[pyfunction]
+ fn escape_label(value: &str) -> String {
+     let limited: String = value.chars().take(200).collect();
+     limited
+         .replace('\r', "")
+         .replace('\\', "\\\\")

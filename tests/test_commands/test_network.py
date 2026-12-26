@@ -177,3 +177,48 @@ def test_connections_routes_and_traces(monkeypatch):
     monkeypatch.setattr(commands, "traceroute", Mock(side_effect=[[hop], []]))
     result = call("traceroute_command", ("example.com", "missing"), 30, TimeoutConfig(), use_sudo=False, quiet=False)
     assert result[0]["rtt"] == "1.5 ms / *"
+
+
+def test_http_ping_command_splits_whitespace_separated_urls(monkeypatch):
+    """Whitespace-separated URLs from the dashboard are probed individually."""
+    calls = []
+
+    def fake_http_ping(url, **_kwargs):
+        calls.append(url)
+        return SimpleNamespace(
+            url=url,
+            status_code=200,
+            error=None,
+            dns_ms=1.0,
+            ttfb_ms=2.0,
+            total_ms=3.0,
+            content_length=10,
+            final_url=None,
+            headers={},
+        )
+
+    monkeypatch.setattr(commands, "http_ping", fake_http_ping)
+    quiet = True
+    rows = call(
+        "http_ping_command",
+        ("habr.com google.com",),
+        TimeoutConfig(),
+        no_ssl_verify=False,
+        no_redirects=False,
+        show_headers=False,
+        quiet=quiet,
+    )
+    assert calls == ["habr.com", "google.com"]
+    assert [row["url"] for row in rows] == ["habr.com", "google.com"]
+    assert (
+        call(
+            "http_ping_command",
+            ("   ",),
+            TimeoutConfig(),
+            no_ssl_verify=False,
+            no_redirects=False,
+            show_headers=False,
+            quiet=quiet,
+        )
+        == []
+    )

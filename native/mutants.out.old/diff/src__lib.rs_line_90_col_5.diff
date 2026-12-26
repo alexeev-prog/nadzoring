@@ -1,0 +1,56 @@
+--- src/lib.rs
++++ replace identify_hash -> Option<&'static str> with None
+@@ -82,52 +82,17 @@
+     if hash_length < min_hash || !is_base64ish(hash) {
+         return false;
+     }
+     true
+ }
+ 
+ #[pyfunction]
+ fn identify_hash(value: &str) -> Option<&'static str> {
+-    let candidate = strip_final_newline(value);
+-    if let Some(rest) = candidate.strip_prefix("$2") {
+-        let rest = rest
+-            .strip_prefix(['a', 'b', 'y'])
+-            .unwrap_or(rest);
+-        if let Some(rest) = rest.strip_prefix('$') {
+-            let bytes = rest.as_bytes();
+-            if bytes.len() == 56
+-                && bytes[0].is_ascii_digit()
+-                && bytes[1].is_ascii_digit()
+-                && bytes[2] == b'$'
+-                && is_base64ish(&rest[3..])
+-            {
+-                return Some("bcrypt");
+-            }
+-        }
+-    }
+-    if match_crypt(candidate, "6", 16, 86, None) {
+-        return Some("sha512-crypt");
+-    }
+-    if match_crypt(candidate, "5", 16, 43, None) {
+-        return Some("sha256-crypt");
+-    }
+-    if match_crypt(candidate, "1", 8, 22, Some(22)) {
+-        return Some("md5-crypt");
+-    }
+-    if candidate.chars().all(|character| character.is_ascii_hexdigit()) {
+-        return match candidate.len() {
+-            32 => Some("md5"),
+-            40 => Some("sha1"),
+-            64 => Some("sha256"),
+-            128 => Some("sha512"),
+-            _ => None,
+-        };
+-    }
+-    None
++    None /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ #[pyfunction]
+ fn password_metrics(password: &str) -> (usize, usize, bool, bool, bool, usize) {
+     let length = password.chars().count();
+     let mut has_lower = false;
+     let mut has_upper = false;
+     let mut has_digit = false;

@@ -749,3 +749,43 @@ Python API
    ]
    print(f"Mean RT: {mean(rts):.2f}ms")
    print(f"Total cycles: {len(cycles)}")
+
+----
+
+dns zone
+--------
+
+Show the zone's SOA, NS, A, AAAA, MX and TXT records, plus the parent zone and
+its NS records::
+
+   nadzoring dns zone example.com
+
+dns dnssec
+----------
+
+Report whether the zone publishes DNSKEY records and whether the parent
+publishes a DS delegation.  Presence only: full cryptographic validation
+requires a trust anchor and is not performed::
+
+   nadzoring dns dnssec example.com
+
+dns doh
+-------
+
+Resolve through a DNS-over-HTTPS JSON endpoint::
+
+   nadzoring dns doh example.com --server https://dns.google/resolve --type AAAA
+
+dns validate-email-format
+-------------------------
+
+Validate email syntax entirely offline::
+
+   nadzoring dns validate-email-format user@example.com
+
+dns idn
+-------
+
+Convert names between Unicode and Punycode::
+
+   nadzoring dns idn пример.рф example.com

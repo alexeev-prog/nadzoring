@@ -1,0 +1,38 @@
+--- src/lib.rs
++++ replace match_crypt -> bool with false
+@@ -60,34 +60,17 @@
+         .all(|character| character.is_ascii_alphanumeric() || character == '.' || character == '/')
+ }
+ 
+ fn strip_final_newline(value: &str) -> &str {
+     value.strip_suffix('\n').unwrap_or(value)
+ }
+ 
+ fn match_crypt(value: &str, id: &str, max_salt: usize, min_hash: usize, exact_hash: Option<usize>) -> bool {
+-    let prefix = format!("${id}$");
+-    let Some(rest) = value.strip_prefix(&prefix) else {
+-        return false;
+-    };
+-    let Some((salt, hash)) = rest.split_once('$') else {
+-        return false;
+-    };
+-    if salt.chars().count() > max_salt || !is_base64ish(salt) {
+-        return false;
+-    }
+-    let hash_length = hash.chars().count();
+-    if exact_hash.is_some_and(|expected| hash_length != expected) {
+-        return false;
+-    }
+-    if hash_length < min_hash || !is_base64ish(hash) {
+-        return false;
+-    }
+-    true
++    false /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ #[pyfunction]
+ fn identify_hash(value: &str) -> Option<&'static str> {
+     let candidate = strip_final_newline(value);
+     if let Some(rest) = candidate.strip_prefix("$2") {
+         let rest = rest
+             .strip_prefix(['a', 'b', 'y'])

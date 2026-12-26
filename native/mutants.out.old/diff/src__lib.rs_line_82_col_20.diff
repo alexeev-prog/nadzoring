@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace < with == in match_crypt
+@@ -74,17 +74,17 @@
+     };
+     if salt.chars().count() > max_salt || !is_base64ish(salt) {
+         return false;
+     }
+     let hash_length = hash.chars().count();
+     if exact_hash.is_some_and(|expected| hash_length != expected) {
+         return false;
+     }
+-    if hash_length < min_hash || !is_base64ish(hash) {
++    if hash_length == /* ~ changed by cargo-mutants ~ */ min_hash || !is_base64ish(hash) {
+         return false;
+     }
+     true
+ }
+ 
+ #[pyfunction]
+ fn identify_hash(value: &str) -> Option<&'static str> {
+     let candidate = strip_final_newline(value);

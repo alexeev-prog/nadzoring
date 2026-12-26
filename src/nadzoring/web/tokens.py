@@ -1,0 +1,262 @@
+"""Scoped API tokens for dashboard automation."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import re
+import secrets
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from nadzoring.history import utc_now
+from nadzoring.logger import get_logger
+from nadzoring.web.storage import atomic_write_json
+
+logger = get_logger(__name__)
+
+TOKEN_ROLES: tuple[str, ...] = ("admin", "operator", "viewer")
+_MAX_TOKENS: int = 100
+_NAME_LIMIT: int = 64
+_LEGACY_NAME_LIMIT: int = 80
+_TOKEN_PREFIX: str = "nz_"
+_LEGACY_TOKEN_PREFIX: str = "ndz_"
+_ID_RE = re.compile(r"^[a-f0-9]{12}$")
+_MAX_EXPIRY_DAYS: int = 3650
+_ADMIN_PATH_PREFIXES: tuple[str, ...] = (
+    "/api/settings",
+    "/api/tokens",
+    "/api/backup",
+    "/api/notifications",
+    "/api/thirdparty",
+    "/api/retention",
+    "/api/crypto",
+)
+
+
+def tokens_path(log_file: str | Path) -> Path:
+    """Return the API token store path next to the event log."""
+    return Path(log_file).expanduser().parent / "api_tokens.json"
+
+
+def _hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _parse_expiry(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError("expires_at must be a string or null")
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError("expires_at must be an ISO timestamp or null") from exc
+    return parsed.astimezone(UTC).isoformat() if parsed.tzinfo else parsed.replace(tzinfo=UTC).isoformat()
+
+
+def _valid_record(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    token_id = raw.get("id")
+    name = raw.get("name")
+    role = raw.get("role")
+    token_hash = raw.get("token_hash")
+    if not isinstance(token_id, str) or not _ID_RE.fullmatch(token_id):
+        return None
+    if not isinstance(name, str) or not name.strip() or len(name) > _LEGACY_NAME_LIMIT:
+        return None
+    if role not in TOKEN_ROLES or not isinstance(token_hash, str) or not re.fullmatch(r"[a-f0-9]{64}", token_hash):
+        return None
+    prefix = raw.get("prefix")
+    if not isinstance(prefix, str) or not prefix:
+        return None
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        return None
+    try:
+        expires_at = _parse_expiry(raw.get("expires_at"))
+    except (TypeError, ValueError):
+        return None
+    return {
+        "id": token_id,
+        "name": name.strip(),
+        "role": role,
+        "prefix": prefix[:24],
+        "token_hash": token_hash,
+        "created_at": str(raw.get("created_at") or ""),
+        "expires_at": expires_at,
+        "enabled": enabled,
+        "last_used_at": raw.get("last_used_at") if isinstance(raw.get("last_used_at"), str) else None,
+    }
+
+
+def parse_token_record(raw: Any) -> dict[str, Any] | None:
+    """Validate and normalise one persisted API token record."""
+    return _valid_record(raw)
+
+
+def load_tokens(path: str | Path) -> list[dict[str, Any]]:
+    """Load valid API token records, ignoring corrupt or revoked entries."""
+    destination = Path(path).expanduser()
+    try:
+        raw = json.loads(destination.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as exc:
+        logger.warning("Cannot read API tokens %s: %s", destination, exc)
+        return []
+    items = raw if isinstance(raw, list) else raw.get("tokens") if isinstance(raw, dict) else None
+    if not isinstance(items, list):
+        return []
+    tokens: list[dict[str, Any]] = []
+    for item in items:
+        record = _valid_record(item)
+        if record is not None:
+            tokens.append(record)
+    return tokens
+
+
+def save_tokens(tokens: list[dict[str, Any]], path: str | Path) -> Path:
+    """Persist API token records with owner-only permissions."""
+    return atomic_write_json(Path(path).expanduser(), {"version": 1, "tokens": tokens}, mode=0o600)
+
+
+def _name_value(payload: dict[str, Any], current: str | None = None) -> str:
+    if "name" not in payload and current is not None:
+        return current
+    value = payload.get("name")
+    if not isinstance(value, str):
+        raise TypeError("name must be a string")
+    name = value.strip()
+    if not name or len(name) > _NAME_LIMIT or any(ord(ch) < 32 for ch in name):
+        raise ValueError(f"name must be 1-{_NAME_LIMIT} printable characters")
+    return name
+
+
+def _role_value(payload: dict[str, Any], current: str | None = None) -> str:
+    if "role" not in payload and current is not None:
+        return current
+    value = payload.get("role")
+    if value not in TOKEN_ROLES:
+        raise ValueError(f"role must be one of: {', '.join(TOKEN_ROLES)}")
+    return str(value)
+
+
+def _expiry_value(payload: dict[str, Any]) -> str | None:
+    if "expires_days" not in payload or payload["expires_days"] is None:
+        return None
+    value = payload["expires_days"]
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError("expires_days must be an integer")
+    if not 1 <= value <= _MAX_EXPIRY_DAYS:
+        raise ValueError(f"expires_days must be between 1 and {_MAX_EXPIRY_DAYS}")
+    return (datetime.now(UTC) + timedelta(days=value)).replace(microsecond=0).isoformat()
+
+
+def create_token(payload: Any, existing: list[dict[str, Any]]) -> tuple[dict[str, Any], str]:
+    """Create a new API token and return its record and one-time plaintext."""
+    if not isinstance(payload, dict):
+        raise TypeError("'token' must be an object")
+    unknown = set(payload) - {"name", "role", "expires_days"}
+    if unknown:
+        raise ValueError(f"Unknown token field: {min(unknown)}")
+    if len(existing) >= _MAX_TOKENS:
+        raise ValueError(f"API token limit of {_MAX_TOKENS} reached")
+    name = _name_value(payload)
+    role = _role_value(payload)
+    plaintext = _TOKEN_PREFIX + secrets.token_urlsafe(32)
+    record = {
+        "id": secrets.token_hex(6),
+        "name": name,
+        "role": role,
+        "prefix": plaintext[:12],
+        "token_hash": _hash_token(plaintext),
+        "created_at": utc_now(),
+        "expires_at": _expiry_value(payload),
+        "enabled": True,
+        "last_used_at": None,
+    }
+    return record, plaintext
+
+
+def update_token(token: dict[str, Any], payload: Any) -> dict[str, Any]:
+    """Update a token's role, name or enabled flag."""
+    if not isinstance(payload, dict):
+        raise TypeError("'token' must be an object")
+    unknown = set(payload) - {"name", "role", "enabled"}
+    if unknown:
+        raise ValueError(f"Unknown token field: {min(unknown)}")
+    enabled = token.get("enabled", True)
+    if "enabled" in payload:
+        if not isinstance(payload["enabled"], bool):
+            raise TypeError("enabled must be a boolean")
+        enabled = payload["enabled"]
+    return {
+        **token,
+        "name": _name_value(payload, token["name"]),
+        "role": _role_value(payload, token["role"]),
+        "enabled": enabled,
+    }
+
+
+def public_token(record: dict[str, Any]) -> dict[str, Any]:
+    """Return token metadata without its secret hash."""
+    return {key: value for key, value in record.items() if key != "token_hash"}
+
+
+def authenticate_token(
+    path: str | Path,
+    raw_token: str,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any] | None:
+    """Validate a bearer token, updating its last-used timestamp."""
+    if not isinstance(raw_token, str) or not raw_token.startswith((_TOKEN_PREFIX, _LEGACY_TOKEN_PREFIX)):
+        return None
+    tokens = load_tokens(path)
+    candidate_hash = _hash_token(raw_token)
+    current = now or datetime.now(UTC)
+    current = current.replace(tzinfo=UTC) if current.tzinfo is None else current.astimezone(UTC)
+    matched: dict[str, Any] | None = None
+    for record in tokens:
+        if not record["enabled"] or not hmac.compare_digest(record["token_hash"], candidate_hash):
+            continue
+        expiry = record.get("expires_at")
+        if expiry is not None and datetime.fromisoformat(expiry) <= current:
+            continue
+        matched = record
+        break
+    if matched is None:
+        return None
+    matched["last_used_at"] = current.replace(microsecond=0).isoformat()
+    save_tokens(tokens, path)
+    return matched
+
+
+def delete_token(tokens: list[dict[str, Any]], token_id: str) -> bool:
+    """Remove a token by id, returning whether anything was removed."""
+    remaining = [item for item in tokens if item.get("id") != token_id]
+    if len(remaining) == len(tokens):
+        return False
+    tokens[:] = remaining
+    return True
+
+
+def role_allows(role: str, method: str, path: str) -> bool:
+    """Return whether a token role may perform a request."""
+    if role == "admin":
+        return True
+    if role not in {"operator", "viewer"}:
+        return False
+    if path == "/api/backup/export" or path.startswith("/api/backup/export/"):
+        return False
+    if method in {"GET", "HEAD"}:
+        return True
+    if role != "operator":
+        return False
+    return not any(path == prefix or path.startswith(f"{prefix}/") for prefix in _ADMIN_PATH_PREFIXES)

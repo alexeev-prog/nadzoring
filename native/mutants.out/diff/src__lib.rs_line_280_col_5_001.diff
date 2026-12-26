@@ -1,0 +1,43 @@
+--- src/lib.rs
++++ replace validate_domain -> bool with false
+@@ -272,39 +272,17 @@
+         position = full.end();
+     }
+     result.push_str(&text[position..]);
+     Ok(result)
+ }
+ 
+ #[pyfunction]
+ fn validate_domain(domain: &str) -> bool {
+-    if domain.chars().count() > 255 {
+-        return false;
+-    }
+-    let trimmed = domain.strip_suffix('.').unwrap_or(domain);
+-    if trimmed.is_empty() {
+-        return false;
+-    }
+-    for label in trimmed.split('.') {
+-        let character_count = label.chars().count();
+-        if character_count == 0 || character_count > 63 {
+-            return false;
+-        }
+-        if label.starts_with('-') || label.ends_with('-') {
+-            return false;
+-        }
+-        if !label
+-            .chars()
+-            .all(|character| character.is_ascii_alphanumeric() || character == '-')
+-        {
+-            return false;
+-        }
+-    }
+-    true
++    false /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ #[pyfunction]
+ fn validate_ipv4(value: &str) -> bool {
+     value.parse::<Ipv4Addr>().is_ok()
+ }
+ 
+ #[pyfunction]

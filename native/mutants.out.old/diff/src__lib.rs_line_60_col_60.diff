@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace || with && in is_base64ish
+@@ -52,17 +52,17 @@
+ fn template_regex() -> &'static Regex {
+     static TEMPLATE_RE: OnceLock<Regex> = OnceLock::new();
+     TEMPLATE_RE.get_or_init(|| Regex::new(r"\{\{\s*([^{}]+?)\s*\}\}").expect("valid template regex"))
+ }
+ 
+ fn is_base64ish(value: &str) -> bool {
+     value
+         .chars()
+-        .all(|character| character.is_ascii_alphanumeric() || character == '.' || character == '/')
++        .all(|character| character.is_ascii_alphanumeric() && /* ~ changed by cargo-mutants ~ */ character == '.' || character == '/')
+ }
+ 
+ fn strip_final_newline(value: &str) -> &str {
+     value.strip_suffix('\n').unwrap_or(value)
+ }
+ 
+ fn match_crypt(value: &str, id: &str, max_salt: usize, min_hash: usize, exact_hash: Option<usize>) -> bool {
+     let prefix = format!("${id}$");
