@@ -68,8 +68,8 @@ def cli(ctx: click.Context, config_path: str | None, proxy: str | None, runtime:
         mode = runtime.lower()
         if mode == "native" and not native_available():
             raise click.ClickException(
-                "Rust native acceleration is not installed; install nadzoring[native] "
-                "or use --runtime python",
+                "Rust native acceleration is not installed; install the nadzoring-native "
+                "package (or build native/ with maturin), or use --runtime python",
             )
         previous_runtime = get_runtime()
         set_runtime(mode)

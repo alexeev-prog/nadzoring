@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ssl
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -83,6 +84,7 @@ def test_crypto_policy_context_and_keys(monkeypatch):
     strict_context = build_ssl_context(CryptoPolicy(enabled=True, min_tls_version="1.3"))
     assert strict_context.minimum_version is not None
     assert strict_context.verify_mode.name == "CERT_REQUIRED"
+    assert strict_context.verify_flags & ssl.VERIFY_X509_STRICT
 
     rsa_key = rsa.generate_private_key(public_exponent=65537, key_size=1024)
     dsa_key = dsa.generate_private_key(key_size=1024)
@@ -212,6 +214,36 @@ def test_audit_tls_success_failure_and_missing_cert(monkeypatch):
     monkeypatch.setattr(crypto.socket, "create_connection", fail)
     failed = audit_tls("example.com")
     assert failed["error"] == "down"
+
+
+def test_audit_tls_assesses_certificate_without_transport_verification(monkeypatch):
+    """Audit disables transport verification and reports manual certificate checks."""
+    rsa_key = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+    der = _der(_cert(rsa_key, san=("example.com",)))
+
+    class TrackingContext:
+        check_hostname = True
+        verify_mode = ssl.CERT_REQUIRED
+
+    context = TrackingContext()
+    monkeypatch.setattr(crypto, "build_ssl_context", lambda _policy: context)
+    monkeypatch.setattr(
+        crypto,
+        "_fetch_tls_peer",
+        lambda *_args, **_kwargs: (
+            "TLSv1.3",
+            ("TLS_AES_256_GCM_SHA384", "TLSv1.3", 256),
+            der,
+        ),
+    )
+    result = audit_tls("example.com", policy=CryptoPolicy(require_forward_secrecy=False))
+    assert context.check_hostname is False
+    assert context.verify_mode == ssl.CERT_NONE
+    assert result["certificate"]["valid"] is False
+    assert result["certificate"]["checks"]
+    checks = {item["name"]: item["ok"] for item in result["checks"]}
+    assert checks["certificate"] is False
+    assert result["ok"] is False
 
 
 def test_hash_and_address_tools(tmp_path):

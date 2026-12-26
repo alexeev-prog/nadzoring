@@ -374,12 +374,13 @@ Interpreting the results
 
 ----
 
-Native acceleration and optimization measurements (2026-12-23)
+Native acceleration and optimization measurements (2026-12-26)
 ---------------------------------------------------------------
 
-The latest run with the optional Rust extension enabled and the new caches
-added measured the following CPU-bound workloads (median, 16 CPU Linux host,
-Python 3.13.12, Nadzoring 1.0.0; full values in ``benchmarks/latest.json``):
+The latest optimization run with the optional Rust extension enabled measured
+the following CPU-bound workloads (median, 16 CPU Linux host, Python 3.13.12,
+Nadzoring 1.0.0; full values in ``benchmarks/latest.json`` and
+``benchmarks/latest.md``):
 
 .. list-table::
    :header-rows: 1
@@ -390,39 +391,51 @@ Python 3.13.12, Nadzoring 1.0.0; full values in ``benchmarks/latest.json``):
      - Native / fast path
      - Speedup
    * - Password strength, 10k-character input
-     - 0.945 ms
-     - 0.138 ms
-     - 6.85x
+     - 1.024 ms
+     - 0.141 ms
+     - 7.26x
    * - Template render, 120 placeholders
-     - 0.081 ms
-     - 0.045 ms
-     - 1.80x
+     - 0.084 ms
+     - 0.047 ms
+     - 1.79x
    * - Validator batch, 1000 domains
-     - 0.381 ms
-     - 0.074 ms
-     - 5.15x
+     - 0.5 ms
+     - 0.102 ms
+     - 4.9x
    * - Export name sanitisation, 500 names
-     - 0.524 ms
-     - 0.207 ms
-     - 2.53x
+     - 0.586 ms
+     - 0.257 ms
+     - 2.28x
+   * - CI helpers, slug/env_key/shell quote
+     - 0.002 ms
+     - 0.001 ms
+     - 2.0x
+   * - MAC parse/classify, 100 addresses
+     - 0.184 ms
+     - 0.095 ms
+     - 1.94x
+   * - ANSI strip, 50 lines
+     - 0.03 ms
+     - 0.028 ms
+     - 1.07x
    * - YAML dump, 100 rows (``CSafeDumper`` vs ``SafeDumper``)
-     - 5.778 ms
-     - 1.302 ms
-     - 4.44x
+     - 5.875 ms
+     - 1.346 ms
+     - 4.36x
    * - Catalog build, 148 commands (cached vs uncached)
-     - 6.992 ms
-     - 0.000365 ms
-     - ~19156x
+     - 6.354 ms
+     - 0.000375 ms
+     - ~16944x
 
-Additional changes visible in the same run: ``/api/commands`` dropped from
-~3.98 ms to ~0.69 ms median thanks to the cached JSON response and cached
-catalog; GitHub Actions/GitLab pipeline conversion was ~0.32/0.16 ms;
-``crypto-handshake`` pipeline remained subprocess-bound at ~6.6 s. The TLS
-audit table includes a transient timeout for ``www.cloudflare.com`` in this
-network run; DNS/HTTP timings and crypto timings are machine/network
-dependent. Run ``python scripts/benchmarks.py --output benchmarks/latest.json``
-locally for comparable numbers, and set ``NADZORING_DISABLE_NATIVE=1`` to
-verify the fallback path.
+Additional changes visible in the same run: ``/api/commands`` was ~0.729 ms
+median with the cached JSON response and cached catalog; GitHub Actions/GitLab
+pipeline conversion was ~0.341/0.193 ms; ``crypto-handshake`` pipeline remained
+subprocess-bound at ~7.8 s. The TLS audit table includes a transient timeout
+for ``www.cloudflare.com`` in this network run; DNS/HTTP timings and crypto
+timings are machine/network dependent. Run
+``python scripts/benchmarks.py --output benchmarks/latest.json`` locally for
+comparable numbers, and set ``NADZORING_DISABLE_NATIVE=1`` to verify the
+fallback path.
 
 See :doc:`rust_native` for installation, architecture and mutation-check
 details.

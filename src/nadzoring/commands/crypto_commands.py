@@ -236,6 +236,7 @@ def keygen_command(
     public_path = _write_file(public_key_out, str(result["public_key_pem"]))
     if private_path is not None:
         result["private_key_path"] = private_path
+        result.pop("private_key_pem", None)
     if public_path is not None:
         result["public_key_path"] = public_path
     return [result]
@@ -301,6 +302,7 @@ def cert_create_command(
         result["certificate_path"] = cert_path
     if key_path is not None:
         result["private_key_path"] = key_path
+        result.pop("private_key_pem", None)
     return [result]
 
 
@@ -439,6 +441,7 @@ def ssh_keygen_command(
     public_path = _write_file(public_key_out, str(result["public_key"]))
     if private_path is not None:
         result["private_key_path"] = private_path
+        result.pop("private_key", None)
     if public_path is not None:
         result["public_key_path"] = public_path
     return [result]

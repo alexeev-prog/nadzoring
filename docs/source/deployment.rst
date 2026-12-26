@@ -64,7 +64,8 @@ Only the reverse proxy should be reachable from untrusted networks. Keep the
 dashboard port on loopback/private network and avoid exposing ``/metrics``
 publicly. See :doc:`security` for the threat model, :doc:`web_dashboard` for
 API details and :doc:`rust_native` for installing the optional Rust backend
-(``pip install 'nadzoring[native]'``; disable with ``NADZORING_DISABLE_NATIVE=1``).
+(install the separate ``nadzoring-native==1.0.0`` package; disable with
+``NADZORING_DISABLE_NATIVE=1``).
 
 Production checklist
 --------------------

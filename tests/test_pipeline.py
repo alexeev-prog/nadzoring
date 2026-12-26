@@ -1976,3 +1976,45 @@ def test_store_load_json_default_filter_and_warning(tmp_path, caplog):
         assert store._load_json(path) == []
     assert len(caplog.records) == 1
     assert caplog.records[0].getMessage().startswith(f"Cannot read pipelines {path}: ")
+
+
+def test_engine_matrix_artifacts_get_unique_suffixed_names():
+    """Matrix variants keep distinct artifact names (payload-1.json, payload-2.json)."""
+
+    async def fake_runner(command: str, values: dict[str, Any], **kwargs: Any) -> CommandResult:
+        return CommandResult(command, True, 0, 1.0, stdout="ok", values=values)
+
+    pipeline = {
+        "name": "matrix-artifacts",
+        "steps": [
+            {
+                "id": "probe",
+                "command": "dns idn",
+                "values": {"names": ["{{matrix.host}}"]},
+                "matrix": {"host": ["a", "b"]},
+                "artifacts": [
+                    {"name": "payload.json", "content": "{{matrix.host}}"},
+                    {"name": "plain", "content": "x"},
+                ],
+            },
+        ],
+    }
+    result = _run(engine.execute_pipeline(pipeline, runner=fake_runner))
+    assert [item["name"] for item in result["artifacts"]] == [
+        "payload-1.json",
+        "plain-1",
+        "payload-2.json",
+        "plain-2",
+    ]
+    assert [item["content"] for item in result["artifacts"] if item["name"].startswith("payload")] == ["a", "b"]
+    assert result["steps"][0]["artifacts"][0]["step_id"] == "probe[host=a]"
+    assert engine._artifact_name("a.txt", "-1") == "a-1.txt"
+    assert engine._artifact_name("plain", "-2") == "plain-2"
+    assert engine._artifact_name("a.txt", "") == "a.txt"
+
+
+def test_template_lookup_non_ascii_digits_are_missing_paths():
+    """Python fallback and native lookup both treat non-ASCII digits as missing."""
+    assert templates.lookup(["value"], "²") is None
+    assert templates.render_string("x{{items.²}}", {"items": ["value"]}) == "x"
+    assert templates.lookup([{"a": 1}], "0.a") == 1

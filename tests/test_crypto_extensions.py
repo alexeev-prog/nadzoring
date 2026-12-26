@@ -561,6 +561,58 @@ def test_crypto_cli_commands(tmp_path: Path, monkeypatch):
     ).exit_code == 0
 
 
+def test_cli_key_exports_redact_private_material_from_output(tmp_path: Path):
+    """Writing a private key to a file keeps PEM material out of CLI stdout."""
+    runner = CliRunner()
+    key_path = tmp_path / "key.pem"
+    pub_path = tmp_path / "pub.pem"
+    keygen = runner.invoke(
+        crypto_commands.keygen_command,
+        [
+            "--algorithm",
+            "ed25519",
+            "--private-key-out",
+            str(key_path),
+            "--public-key-out",
+            str(pub_path),
+        ],
+    )
+    assert keygen.exit_code == 0
+    assert "BEGIN PRIVATE KEY" in key_path.read_text(encoding="utf-8")
+    assert "BEGIN PRIVATE KEY" not in keygen.output
+    assert "private_key_pem" not in keygen.output
+
+    cert_path = tmp_path / "cert.pem"
+    cert_key_path = tmp_path / "cert.key"
+    cert_create = runner.invoke(
+        crypto_commands.cert_create_command,
+        [
+            "example.com",
+            "--algorithm",
+            "ec",
+            "--curve",
+            "secp256r1",
+            "--cert-out",
+            str(cert_path),
+            "--key-out",
+            str(cert_key_path),
+        ],
+    )
+    assert cert_create.exit_code == 0
+    assert "BEGIN PRIVATE KEY" in cert_key_path.read_text(encoding="utf-8")
+    assert "BEGIN PRIVATE KEY" not in cert_create.output
+
+    ssh_key = tmp_path / "id_ed25519"
+    ssh_pub = tmp_path / "id_ed25519.pub"
+    ssh_keygen = runner.invoke(
+        crypto_commands.ssh_keygen_command,
+        ["--private-key-out", str(ssh_key), "--public-key-out", str(ssh_pub)],
+    )
+    assert ssh_keygen.exit_code == 0
+    assert "PRIVATE KEY" in ssh_key.read_text(encoding="utf-8")
+    assert "PRIVATE KEY" not in ssh_keygen.output
+
+
 def test_crypto_command_io_error_paths(tmp_path: Path, monkeypatch):
     """File and crypto failures are converted into Click errors."""
     runner = CliRunner()

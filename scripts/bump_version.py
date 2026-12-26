@@ -24,8 +24,6 @@ VERSION_PATTERN = re.compile(r'^(?P<prefix>__version__\s*=\s*")(?P<version>[^"]+
 NATIVE_CARGO_FILE = ROOT / "native" / "Cargo.toml"
 NATIVE_PYPROJECT_FILE = ROOT / "native" / "pyproject.toml"
 NATIVE_VERSION_PATTERN = re.compile(r'^(?P<prefix>version\s*=\s*")(?P<version>[^"]+)(?P<suffix>")$', re.MULTILINE)
-ROOT_PYPROJECT_FILE = ROOT / "pyproject.toml"
-EXTRA_NATIVE_PATTERN = re.compile(r'(nadzoring-native==)(?P<version>[^"]+)')
 
 
 def read_version(path: Path = VERSION_FILE) -> str:
@@ -90,7 +88,7 @@ def write_version(version: str, path: Path = VERSION_FILE) -> None:
 
 
 def write_native_version(version: str) -> None:
-    """Keep the native crate, its metadata and the core extra in lockstep."""
+    """Keep the native crate and its Python metadata in lockstep with the core."""
     for path in (NATIVE_CARGO_FILE, NATIVE_PYPROJECT_FILE):
         text = path.read_text(encoding="utf-8")
         replacement = NATIVE_VERSION_PATTERN.sub(
@@ -99,9 +97,6 @@ def write_native_version(version: str) -> None:
             count=1,
         )
         path.write_text(replacement, encoding="utf-8")
-    core = ROOT_PYPROJECT_FILE.read_text(encoding="utf-8")
-    updated = EXTRA_NATIVE_PATTERN.sub(lambda match: f"{match.group(1)}{version}", core, count=1)
-    ROOT_PYPROJECT_FILE.write_text(updated, encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:

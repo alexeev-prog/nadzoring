@@ -175,7 +175,7 @@ function runtimeSelectHtml(prefix = "", selected = "auto") {
     ["python", "Python fallback"],
   ];
   return `<label class="runtime-select" title="Accelerated helper runtime"><span class="faint">Runtime</span><select id="${prefix}runtime" data-runtime aria-label="Runtime">
-    ${options.map(([value, label]) => `<option value="${value}" ${String(selected) === value ? "selected" : ""} ${value === "native" && !available ? 'disabled title="Install nadzoring[native] to enable Rust"' : ""}>${label}</option>`).join("")}
+    ${options.map(([value, label]) => `<option value="${value}" ${String(selected) === value ? "selected" : ""} ${value === "native" && !available ? 'disabled title="Install the nadzoring-native package to enable Rust"' : ""}>${label}</option>`).join("")}
   </select></label>`;
 }
 

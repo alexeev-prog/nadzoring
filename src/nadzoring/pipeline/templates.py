@@ -17,7 +17,7 @@ def _lookup_python(context: Any, raw_path: str) -> Any:
     for part in parts:
         if isinstance(current, dict) and part in current:
             current = current[part]
-        elif isinstance(current, list) and part.isdigit() and int(part) < len(current):
+        elif isinstance(current, list) and part.isascii() and part.isdigit() and int(part) < len(current):
             current = current[int(part)]
         else:
             return None

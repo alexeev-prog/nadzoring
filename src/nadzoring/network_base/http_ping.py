@@ -70,7 +70,7 @@ def _parsed_url_error(parsed: ParseResult) -> str | None:
         _ = parsed.port
     except ValueError:
         return "Invalid URL: port is invalid"
-    if "%" in parsed.netloc and not parsed.netloc.startswith("["):
+    if parsed.hostname and "%" in parsed.hostname:
         return "Invalid URL: malformed hostname"
     if ":" not in parsed.hostname:
         try:

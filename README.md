@@ -649,8 +649,9 @@ pure-Python `hatchling` wheel; when the extension is unavailable, every call
 transparently falls back to the Python implementation.
 
 ```bash
-# Install the native extra (where a compatible wheel is available)
-pip install 'nadzoring[native]'
+# Install the native package separately (same version as nadzoring;
+# it is published as its own wheel alongside the core package)
+pip install nadzoring-native==1.0.0
 
 # Or build the local crate with maturin
 pip install maturin
@@ -659,6 +660,12 @@ maturin develop --release --manifest-path native/Cargo.toml
 # Force pure-Python fallback for comparisons/troubleshooting
 NADZORING_DISABLE_NATIVE=1 pytest tests/ -q
 ```
+
+The native wheel is intentionally **not** declared as an extra on the core
+package: keeping it a separate distribution lets `uv sync`, `pip install
+nadzoring` and pure-Python installs resolve before the native wheel is
+published, while `nadzoring-native` keeps the same version as the core package
+(checked by `tests/test_native_version_sync.py`).
 
 The Rust backend accelerates password-strength scanning, pipeline template
 lookup/rendering, validator batches, DNS record extraction, Prometheus
@@ -679,7 +686,7 @@ quoting, ANSI stripping, MAC parsing) the dispatcher calls the compiled Rust
 function when `nadzoring-native` is importable and `NADZORING_DISABLE_NATIVE`
 is not set; otherwise it runs the identical pure-Python implementation. The
 same rule applies under `uv run nadzoring ...` — `uv` only selects the
-environment, so Rust is used if the native extra is installed there.
+environment, so Rust is used if the `nadzoring-native` package is installed there.
 
 You can force the choice globally or per run:
 
@@ -702,18 +709,21 @@ runtime is selected. `native` mode is strict: if the extension is missing or a
 helper is unavailable, accelerated calls raise/step fail with a clear message
 instead of silently falling back.
 
-Latest measured comparison (Python fallback vs native/fast path, 10k-character
-password, 1000-domain batch, 100-row YAML):
+Latest measured comparison (Python fallback vs native/fast path, 2026-12-26 run,
+10k-character password, 1000-domain batch, 100-row YAML):
 
 | Workload | Python fallback | Native / fast | Speedup |
 |---|---:|---:|---:|
-| Password strength | 0.945 ms | 0.138 ms | **6.85x** |
-| Template render (120 placeholders) | 0.081 ms | 0.045 ms | **1.80x** |
-| Validator batch (1000 domains) | 0.381 ms | 0.074 ms | **5.15x** |
-| Export sanitize (500 names) | 0.524 ms | 0.207 ms | **2.53x** |
-| YAML dump (100 rows) | 5.778 ms | 1.302 ms (`CSafeDumper`) | **4.44x** |
-| Catalog build (148 commands) | 6.992 ms | 0.000365 ms (cached) | **~19156x** |
-| Dashboard `/api/commands` | 3.98 ms (previous) | 0.691 ms (cached) | **~5.8x** |
+| Password strength | 1.024 ms | 0.141 ms | **7.26x** |
+| Template render (120 placeholders) | 0.084 ms | 0.047 ms | **1.79x** |
+| Validator batch (1000 domains) | 0.5 ms | 0.102 ms | **4.9x** |
+| Export sanitize (500 names) | 0.586 ms | 0.257 ms | **2.28x** |
+| CI helpers (slug/env_key/quote) | 0.002 ms | 0.001 ms | **2.0x** |
+| MAC parse/classify (100 addresses) | 0.184 ms | 0.095 ms | **1.94x** |
+| ANSI strip (50 lines) | 0.03 ms | 0.028 ms | **1.07x** |
+| YAML dump (100 rows) | 5.875 ms | 1.346 ms (`CSafeDumper`) | **4.36x** |
+| Catalog build (148 commands) | 6.354 ms | 0.000375 ms (cached) | **~16944x** |
+| Dashboard `/api/commands` | 3.98 ms (previous) | 0.729 ms (cached) | **~5.5x** |
 
 See the [Rust acceleration guide](docs/source/rust_native.rst), the
 [benchmarks page](docs/source/benchmarks.rst) and `benchmarks/latest.json` /

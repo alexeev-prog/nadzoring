@@ -45,8 +45,9 @@ from nadzoring import (  # ruff: ignore[module-import-not-at-top-of-file]
     _native,  # ruff: ignore[import-private-name]
 )
 from nadzoring.dns_lookup.benchmark import benchmark_dns_servers  # ruff: ignore[module-import-not-at-top-of-file]
+from nadzoring.network_base import address_tools  # ruff: ignore[module-import-not-at-top-of-file]
 from nadzoring.network_base.http_ping import http_ping  # ruff: ignore[module-import-not-at-top-of-file]
-from nadzoring.pipeline import conditions, templates  # ruff: ignore[module-import-not-at-top-of-file]
+from nadzoring.pipeline import conditions, converters, templates  # ruff: ignore[module-import-not-at-top-of-file]
 from nadzoring.pipeline.converters import convert_pipeline  # ruff: ignore[module-import-not-at-top-of-file]
 from nadzoring.pipeline.engine import execute_pipeline  # ruff: ignore[module-import-not-at-top-of-file]
 from nadzoring.pipeline.library import get_template  # ruff: ignore[module-import-not-at-top-of-file]
@@ -68,7 +69,7 @@ from nadzoring.utils import (  # ruff: ignore[module-import-not-at-top-of-file]
     yaml_compat,
 )
 from nadzoring.utils.timeout import TimeoutConfig  # ruff: ignore[module-import-not-at-top-of-file]
-from nadzoring.web import auth, catalog, export  # ruff: ignore[module-import-not-at-top-of-file]
+from nadzoring.web import auth, catalog, export, runner  # ruff: ignore[module-import-not-at-top-of-file]
 from nadzoring.web.export import EXPORT_FORMATS, export_result  # ruff: ignore[module-import-not-at-top-of-file]
 from nadzoring.web.runner import run_command  # ruff: ignore[module-import-not-at-top-of-file]
 from nadzoring.web.server import Dashboard, WebSettings  # ruff: ignore[module-import-not-at-top-of-file]
@@ -579,6 +580,9 @@ def _render_operations(lines: list[str], benchmarks: dict[str, Any]) -> None:
             "template_render": "template render (120 placeholders)",
             "validator_batch": "validator batch (1000 domains)",
             "export_sanitize": "export sanitize (500 names)",
+            "converter_helpers": "CI helpers (slug/env_key/quote)",
+            "mac_parse": "MAC parse/classify (100 addresses)",
+            "strip_ansi": "ANSI strip (50 lines)",
         }
         for key, label in labels.items():
             row = optimization.get(key)
@@ -679,6 +683,25 @@ def benchmark_optimization() -> dict[str, Any]:
         "export_sanitize": pair(
             lambda: [export._sanitize_name(f"metric-{index}!") for index in range(500)],  # ruff: ignore[private-member-access]
             repeat=10,
+        ),
+        "converter_helpers": pair(
+            lambda: [
+                converters._slug("Stage One", "pipeline"),  # ruff: ignore[private-member-access]
+                converters._env_key("NADZORING_INPUT", " host name "),  # ruff: ignore[private-member-access]
+                converters._quote("a b'c"),  # ruff: ignore[private-member-access]
+            ],
+            repeat=1000,
+        ),
+        "mac_parse": pair(
+            lambda: [
+                address_tools.analyse_mac(mac)
+                for mac in ("A4-BB-CC-DD-EE-FF", "01:00:5e:00:00:01") * 50
+            ],
+            repeat=50,
+        ),
+        "strip_ansi": pair(
+            lambda: [runner._strip_ansi("\x1b[31mred\x1b[0m plain") for _ in range(50)],  # ruff: ignore[private-member-access]
+            repeat=50,
         ),
     }
 

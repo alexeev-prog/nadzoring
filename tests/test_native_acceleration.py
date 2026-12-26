@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -57,7 +56,6 @@ def test_native_loader_branches(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda _name: (_ for _ in ()).throw(ImportError("missing")),
     )
     assert native_module._load_native() is None
-    importlib.reload(native_module)
 
 
 def test_dispatch_uses_native_fallback_and_batch() -> None:
@@ -97,16 +95,32 @@ def test_password_strength_fallback_and_parity() -> None:
         "1" * 32,
         "abcde1234qwertasdfgzxcvb",
     ]
+    expected_hashes = {
+        "$2b$12$" + "a" * 53: "bcrypt",
+        "a" * 32: "md5",
+        "a" * 40: "sha1",
+        "a" * 64: "sha256",
+        "a" * 128: "sha512",
+        "not-a-hash": None,
+        "$2b$١٢$" + "a" * 53: None,
+    }
     try:
         native_results = {sample: password_strength.analyze_secret(sample) for sample in samples}
         hashes = [password_strength.identify_hash(sample) for sample in samples]
+        active_fixture_hashes = {value: password_strength.identify_hash(value) for value in expected_hashes}
         _native._set_native_module(None)
         fallback_results = {sample: password_strength.analyze_secret(sample) for sample in samples}
         fallback_hashes = [password_strength.identify_hash(sample) for sample in samples]
+        fallback_fixture_hashes = {value: password_strength.identify_hash(value) for value in expected_hashes}
     finally:
         _native._set_native_module(previous)
     assert native_results == fallback_results
     assert hashes == fallback_hashes
+    assert active_fixture_hashes == fallback_fixture_hashes == expected_hashes
+    assert native_results["password"]["length"] == 8
+    assert native_results["password"]["score"] == 5
+    assert fallback_results["password"]["score"] == 5
+    assert native_results["Correct-Horse-Battery-Staple-2026"]["label"] == "very strong"
     assert password_strength.identify_hash("not-a-hash") is None
     assert password_strength.identify_hash("$2b$12$" + "a" * 53) == "bcrypt"
     assert password_strength._estimate_seconds(10, 0) == 0.0
@@ -134,6 +148,7 @@ def test_templates_and_dns_fallback_parity() -> None:
             dns_utils.extract_records([answers[1]], "TXT"),
             dns_utils.extract_records([answers[2]], "SOA"),
             dns_utils.extract_records(["ns.example.com."], "NS"),
+            templates.lookup(["x"], "²"),
         )
         _native._set_native_module(None)
         fallback_values = (
@@ -145,6 +160,7 @@ def test_templates_and_dns_fallback_parity() -> None:
             dns_utils.extract_records([answers[1]], "TXT"),
             dns_utils.extract_records([answers[2]], "SOA"),
             dns_utils.extract_records(["ns.example.com."], "NS"),
+            templates.lookup(["x"], "²"),
         )
     finally:
         _native._set_native_module(previous)
@@ -152,6 +168,7 @@ def test_templates_and_dns_fallback_parity() -> None:
     assert fallback_values[0] == "X"
     assert fallback_values[1] is None
     assert fallback_values[2] == "hi 1  "
+    assert fallback_values[-1] is None
 
 
 def test_validator_fallback_branch_and_batch_parity() -> None:
@@ -162,9 +179,13 @@ def test_validator_fallback_branch_and_batch_parity() -> None:
     try:
         native_domains = validators.validate_domains(domains)
         native_ips = validators.validate_ips(ips)
+        native_mixed_domains = validators.validate_domains(["example.com", 1])
+        native_mixed_ips = validators.validate_ips(["8.8.8.8", None])
         _native._set_native_module(None)
         fallback_domains = [validators.validate_domain(item) for item in domains]
         fallback_ips = [validators.validate_ip(item) for item in ips]
+        fallback_mixed_domains = validators.validate_domains(["example.com", 1])
+        fallback_mixed_ips = validators.validate_ips(["8.8.8.8", None])
         assert validators.validate_ipv4("8.8.8.8") is True
         assert validators.validate_ipv4("not-an-ip") is False
         assert validators.validate_ipv6("::1") is True
@@ -179,6 +200,8 @@ def test_validator_fallback_branch_and_batch_parity() -> None:
         _native._set_native_module(previous)
     assert fallback_domains == [True, False, False, True]
     assert fallback_ips == [True, True, False, False]
+    assert native_mixed_domains == fallback_mixed_domains == [True, False]
+    assert native_mixed_ips == fallback_mixed_ips == [True, False]
 
 
 def test_export_fallback_branch_and_wide_headers() -> None:
@@ -222,7 +245,7 @@ def test_conditions_tokenization_cache() -> None:
     assert conditions.validate_condition("true") is None
 
 
-def test_dashboard_commands_response_cache(tmp_path: Path) -> None:
+def test_dashboard_commands_response_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The dashboard serves the command catalog from a cached JSON body."""
     static = tmp_path / "static"
     static.mkdir()
@@ -239,13 +262,25 @@ def test_dashboard_commands_response_cache(tmp_path: Path) -> None:
         config_file=tmp_path / "nadzoring.toml",
     )
     dashboard = server.Dashboard(settings)
+    monitorable_calls = {"count": 0}
+    original_monitorable = dashboard._monitorable_commands
+
+    def counted_monitorable() -> list[str]:
+        monitorable_calls["count"] += 1
+        return original_monitorable()
+
+    monkeypatch.setattr(dashboard, "_monitorable_commands", counted_monitorable)
 
     async def scenario() -> None:
         client = TestClient(TestServer(dashboard.build()), cookie_jar=aiohttp.CookieJar(unsafe=True))
         await client.start_server()
         try:
             first = await client.get("/api/commands")
+            assert monitorable_calls["count"] == 1
+            cached_body = dashboard._commands_body
             second = await client.get("/api/commands")
+            assert monitorable_calls["count"] == 1
+            assert dashboard._commands_body is cached_body
             assert first.status == second.status == 200
             assert first.headers["Content-Type"].startswith("application/json")
             assert await first.json() == await second.json()

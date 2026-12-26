@@ -922,3 +922,20 @@ def test_store_save_runs_and_remove_artifacts(tmp_path):
     store.save_run_artifacts(path, "r1", [{"name": "a.txt", "content": "x"}])
     assert store.remove_run_artifacts(path, "r1") is True
     assert store.remove_run_artifacts(path, "r1") is False
+
+
+def test_pipeline_version_diff_reports_runtime_changes():
+    """Version diff includes pipeline and step runtime fields."""
+    left = {
+        "name": "p",
+        "runtime": "auto",
+        "stages": [{"name": "main", "steps": [{"id": "s", "command": "dns idn", "runtime": "auto"}]}],
+    }
+    right = {
+        "name": "p",
+        "runtime": "native",
+        "stages": [{"name": "main", "steps": [{"id": "s", "command": "dns idn", "runtime": "python"}]}],
+    }
+    changes = {item["path"]: item for item in versions.diff_documents(left, right)["changes"]}
+    assert changes["runtime"] == {"path": "runtime", "before": "auto", "after": "native"}
+    assert changes["steps.s.runtime"] == {"path": "steps.s.runtime", "before": "auto", "after": "python"}

@@ -173,6 +173,8 @@ def validate_domains(values: list[str]) -> list[bool]:
     Returns:
         Boolean results aligned with ``values``.
     """
+    if any(not isinstance(value, str) for value in values):
+        return _validate_domains_python(values)
     return dispatch("validate_domains", _validate_domains_python, values)
 
 
@@ -190,7 +192,9 @@ def validate_ips(values: list[str]) -> list[bool]:
     Returns:
         Boolean results aligned with ``values``.
     """
-    if any(isinstance(value, str) and "%" in value for value in values):
+    if any(not isinstance(value, str) for value in values):
+        return _validate_ips_python(values)
+    if any("%" in value for value in values):
         return _validate_ips_python(values)
     return dispatch("validate_ips", _validate_ips_python, values)
 

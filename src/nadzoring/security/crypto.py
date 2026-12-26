@@ -74,6 +74,7 @@ def build_ssl_context(policy: CryptoPolicy | None = None) -> ssl.SSLContext:
         context.options |= ssl.OP_NO_COMPRESSION
         context.verify_mode = ssl.CERT_REQUIRED
         context.check_hostname = True
+        context.verify_flags |= ssl.VERIFY_X509_STRICT
     return context
 
 
@@ -230,6 +231,11 @@ def audit_tls(
     effective = policy or CryptoPolicy()
     timeout = timeout_config or TimeoutConfig()
     context = build_ssl_context(effective)
+    # Auditing assesses the certificate itself below; transport verification
+    # is disabled so invalid/expired/self-signed certificates produce checks
+    # instead of aborting the TLS handshake.
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
     result: dict[str, Any] = {
         "target": host,
         "port": port,

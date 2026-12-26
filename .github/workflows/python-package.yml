@@ -86,8 +86,10 @@ jobs:
       run: |
         uv pip install maturin
         uv run maturin develop --release --manifest-path native/Cargo.toml
+    - name: Verify native extension imports
+      run: uv run python -c "import _nadzoring_native; print(_nadzoring_native.__file__)"
     - name: Run native and fallback tests
-      run: uv run pytest tests/test_native_acceleration.py tests/test_native_version_sync.py tests/test_utils/test_validators.py -q
+      run: uv run pytest tests/test_native_acceleration.py tests/test_rust_runtime.py tests/test_native_version_sync.py tests/test_utils/test_validators.py -q
 
   cargo-mutants:
     name: Rust mutation tests

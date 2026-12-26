@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "environment": {
-    "generated_at": "2026-12-23T16:27:39.145731+00:00",
+    "generated_at": "2026-12-26T16:33:58.333076+00:00",
     "nadzoring_version": "1.0.0",
     "python_version": "3.13.12",
     "platform": "Linux-7.3.10-300.vanilla.fc44.x86_64-x86_64-with-glibc2.43",
@@ -14,39 +14,39 @@
       "command": "python -m nadzoring --help",
       "exit_code": 0,
       "iterations": 8,
-      "mean_ms": 1879.394,
-      "median_ms": 1733.306,
-      "p95_ms": 3085.235,
-      "min_ms": 1578.71,
-      "max_ms": 3085.235
+      "mean_ms": 2070.038,
+      "median_ms": 1994.854,
+      "p95_ms": 2464.206,
+      "min_ms": 1739.27,
+      "max_ms": 2464.206
     },
     "dns": {
       "domain": "example.com",
       "record_type": "A",
       "queries_per_server": 20,
-      "wall_time_ms": 6889.53,
+      "wall_time_ms": 10124.29,
       "servers": [
         {
           "server": "9.9.9.9",
-          "avg_ms": 94.361,
-          "min_ms": 87.49,
-          "max_ms": 116.63,
+          "avg_ms": 92.895,
+          "min_ms": 85.59,
+          "max_ms": 106.7,
           "success_rate_pct": 100.0,
           "failed_queries": 0
         },
         {
           "server": "8.8.8.8",
-          "avg_ms": 109.048,
-          "min_ms": 104.09,
-          "max_ms": 115.66,
+          "avg_ms": 116.013,
+          "min_ms": 103.43,
+          "max_ms": 127.9,
           "success_rate_pct": 100.0,
           "failed_queries": 0
         },
         {
           "server": "1.1.1.1",
-          "avg_ms": 248.573,
-          "min_ms": 87.3,
-          "max_ms": 3191.3,
+          "avg_ms": 410.485,
+          "min_ms": 86.54,
+          "max_ms": 3223.17,
           "success_rate_pct": 100.0,
           "failed_queries": 0
         }
@@ -58,42 +58,40 @@
           "url": "https://example.com",
           "status_code": 200,
           "error": null,
-          "dns_ms": 0.83,
-          "ttfb_ms": 352.47,
-          "total_ms": 352.66,
-          "median_total_ms": 322.75,
+          "dns_ms": 0.74,
+          "ttfb_ms": 347.29,
+          "total_ms": 347.46,
+          "median_total_ms": 347.46,
           "samples_total_ms": [
-            322.75,
-            304.57,
-            352.66
+            385.49,
+            334.49,
+            347.46
           ]
         },
         {
           "url": "https://www.cloudflare.com",
-          "status_code": 200,
-          "error": null,
-          "dns_ms": 0.76,
-          "ttfb_ms": 315.31,
-          "total_ms": 1104.95,
-          "median_total_ms": 1104.95,
+          "status_code": null,
+          "error": "HTTPSConnectionPool(host='www.cloudflare.com', port=443): Read timed out. (read timeout=5.0)",
+          "dns_ms": 0.89,
+          "ttfb_ms": null,
+          "total_ms": null,
+          "median_total_ms": 1069.77,
           "samples_total_ms": [
-            1054.0,
-            2468.59,
-            1104.95
+            1069.77
           ]
         },
         {
           "url": "https://github.com",
           "status_code": 200,
           "error": null,
-          "dns_ms": 0.59,
-          "ttfb_ms": 1606.6,
-          "total_ms": 3241.26,
-          "median_total_ms": 637.04,
+          "dns_ms": 0.4,
+          "ttfb_ms": 424.71,
+          "total_ms": 608.92,
+          "median_total_ms": 608.92,
           "samples_total_ms": [
-            637.04,
-            582.48,
-            3241.26
+            789.39,
+            608.64,
+            608.92
           ]
         }
       ]
@@ -106,29 +104,29 @@
           "tls_version": "1.3",
           "cipher": "TLS_AES_256_GCM_SHA384",
           "certificate_valid": true,
-          "certificate_days_remaining": 61,
+          "certificate_days_remaining": 58,
           "error": null,
           "iterations": 3,
-          "mean_ms": 213.886,
-          "median_ms": 213.453,
-          "p95_ms": 216.743,
-          "min_ms": 211.461,
-          "max_ms": 216.743
+          "mean_ms": 239.593,
+          "median_ms": 201.144,
+          "p95_ms": 320.091,
+          "min_ms": 197.544,
+          "max_ms": 320.091
         },
         {
           "host": "www.cloudflare.com",
-          "ok": false,
-          "tls_version": null,
-          "cipher": null,
-          "certificate_valid": null,
-          "certificate_days_remaining": null,
-          "error": "_ssl.c:1015: The handshake operation timed out",
+          "ok": true,
+          "tls_version": "1.3",
+          "cipher": "TLS_AES_256_GCM_SHA384",
+          "certificate_valid": true,
+          "certificate_days_remaining": 57,
+          "error": null,
           "iterations": 3,
-          "mean_ms": 10469.81,
-          "median_ms": 10141.36,
-          "p95_ms": 11157.753,
-          "min_ms": 10110.317,
-          "max_ms": 11157.753
+          "mean_ms": 233.389,
+          "median_ms": 209.21,
+          "p95_ms": 298.643,
+          "min_ms": 192.315,
+          "max_ms": 298.643
         },
         {
           "host": "www.wikipedia.org",
@@ -136,21 +134,21 @@
           "tls_version": "1.3",
           "cipher": "TLS_AES_128_GCM_SHA256",
           "certificate_valid": true,
-          "certificate_days_remaining": 70,
+          "certificate_days_remaining": 67,
           "error": null,
           "iterations": 3,
-          "mean_ms": 299.132,
-          "median_ms": 270.942,
-          "p95_ms": 372.263,
-          "min_ms": 254.19,
-          "max_ms": 372.263
+          "mean_ms": 320.916,
+          "median_ms": 321.925,
+          "p95_ms": 355.294,
+          "min_ms": 285.53,
+          "max_ms": 355.294
         }
       ]
     },
     "ssl_detail": {
       "domain": "example.com",
       "status": "valid",
-      "remaining_days": 61,
+      "remaining_days": 58,
       "protocol_support": {
         "supported": [
           "TLSv1.2",
@@ -162,27 +160,27 @@
         ],
         "has_outdated": false
       },
-      "duration_ms": 912.45
+      "duration_ms": 885.087
     },
     "crypto": {
       "hashing": {
         "sha256": {
           "iterations": 10,
-          "mean_ms": 1.03,
-          "median_ms": 0.99,
-          "p95_ms": 1.257,
-          "min_ms": 0.984,
-          "max_ms": 1.257,
-          "throughput_mb_s": 1010.1
+          "mean_ms": 0.636,
+          "median_ms": 0.593,
+          "p95_ms": 0.745,
+          "min_ms": 0.571,
+          "max_ms": 0.745,
+          "throughput_mb_s": 1686.34
         },
         "sha512": {
           "iterations": 10,
-          "mean_ms": 2.187,
-          "median_ms": 2.139,
-          "p95_ms": 2.432,
-          "min_ms": 2.019,
-          "max_ms": 2.432,
-          "throughput_mb_s": 467.51
+          "mean_ms": 1.214,
+          "median_ms": 1.192,
+          "p95_ms": 1.364,
+          "min_ms": 1.179,
+          "max_ms": 1.364,
+          "throughput_mb_s": 838.93
         }
       },
       "symmetric": {
@@ -190,111 +188,111 @@
           "payload_bytes": 65536,
           "encrypt": {
             "iterations": 5,
-            "mean_ms": 63.7,
-            "median_ms": 61.52,
-            "p95_ms": 74.954,
-            "min_ms": 59.011,
-            "max_ms": 74.954
+            "mean_ms": 39.922,
+            "median_ms": 38.613,
+            "p95_ms": 45.48,
+            "min_ms": 36.115,
+            "max_ms": 45.48
           },
           "decrypt": {
             "iterations": 5,
-            "mean_ms": 58.478,
-            "median_ms": 58.364,
-            "p95_ms": 59.129,
-            "min_ms": 57.796,
-            "max_ms": 59.129
+            "mean_ms": 38.492,
+            "median_ms": 36.538,
+            "p95_ms": 45.832,
+            "min_ms": 36.24,
+            "max_ms": 45.832
           },
-          "encrypt_mb_s": 1.02,
-          "decrypt_mb_s": 1.07
+          "encrypt_mb_s": 1.62,
+          "decrypt_mb_s": 1.71
         },
         "chacha20-poly1305": {
           "payload_bytes": 65536,
           "encrypt": {
             "iterations": 5,
-            "mean_ms": 60.389,
-            "median_ms": 60.68,
-            "p95_ms": 62.392,
-            "min_ms": 57.939,
-            "max_ms": 62.392
+            "mean_ms": 33.182,
+            "median_ms": 32.368,
+            "p95_ms": 35.3,
+            "min_ms": 31.89,
+            "max_ms": 35.3
           },
           "decrypt": {
             "iterations": 5,
-            "mean_ms": 56.071,
-            "median_ms": 55.78,
-            "p95_ms": 57.429,
-            "min_ms": 55.57,
-            "max_ms": 57.429
+            "mean_ms": 32.569,
+            "median_ms": 32.487,
+            "p95_ms": 33.106,
+            "min_ms": 31.833,
+            "max_ms": 33.106
           },
-          "encrypt_mb_s": 1.03,
-          "decrypt_mb_s": 1.12
+          "encrypt_mb_s": 1.93,
+          "decrypt_mb_s": 1.92
         }
       },
       "scrypt_password": {
         "hash": {
           "iterations": 8,
-          "mean_ms": 56.237,
-          "median_ms": 56.177,
-          "p95_ms": 57.063,
-          "min_ms": 55.148,
-          "max_ms": 57.063
+          "mean_ms": 31.303,
+          "median_ms": 31.293,
+          "p95_ms": 31.719,
+          "min_ms": 30.972,
+          "max_ms": 31.719
         },
         "verify": {
           "iterations": 8,
-          "mean_ms": 54.97,
-          "median_ms": 54.811,
-          "p95_ms": 56.194,
-          "min_ms": 54.501,
-          "max_ms": 56.194
+          "mean_ms": 32.353,
+          "median_ms": 31.621,
+          "p95_ms": 36.381,
+          "min_ms": 31.336,
+          "max_ms": 36.381
         }
       },
       "keygen": {
         "rsa-2048": {
           "iterations": 5,
-          "mean_ms": 67.792,
-          "median_ms": 43.324,
-          "p95_ms": 140.744,
-          "min_ms": 15.45,
-          "max_ms": 140.744
+          "mean_ms": 48.944,
+          "median_ms": 40.799,
+          "p95_ms": 97.586,
+          "min_ms": 17.768,
+          "max_ms": 97.586
         },
         "rsa-3072": {
           "iterations": 3,
-          "mean_ms": 376.409,
-          "median_ms": 392.716,
-          "p95_ms": 584.318,
-          "min_ms": 152.191,
-          "max_ms": 584.318
+          "mean_ms": 323.144,
+          "median_ms": 358.448,
+          "p95_ms": 447.821,
+          "min_ms": 163.164,
+          "max_ms": 447.821
         },
         "rsa-4096": {
           "iterations": 2,
-          "mean_ms": 918.313,
-          "median_ms": 918.313,
-          "p95_ms": 1004.601,
-          "min_ms": 832.025,
-          "max_ms": 1004.601
+          "mean_ms": 313.319,
+          "median_ms": 313.319,
+          "p95_ms": 417.405,
+          "min_ms": 209.234,
+          "max_ms": 417.405
         },
         "ec-p256": {
           "iterations": 20,
-          "mean_ms": 0.059,
-          "median_ms": 0.052,
-          "p95_ms": 0.072,
-          "min_ms": 0.05,
-          "max_ms": 0.159
+          "mean_ms": 0.035,
+          "median_ms": 0.03,
+          "p95_ms": 0.042,
+          "min_ms": 0.029,
+          "max_ms": 0.118
         },
         "ed25519": {
           "iterations": 30,
-          "mean_ms": 0.083,
-          "median_ms": 0.065,
-          "p95_ms": 0.079,
-          "min_ms": 0.064,
-          "max_ms": 0.543
+          "mean_ms": 0.05,
+          "median_ms": 0.037,
+          "p95_ms": 0.06,
+          "min_ms": 0.037,
+          "max_ms": 0.379
         },
         "ed448": {
           "iterations": 10,
-          "mean_ms": 0.36,
-          "median_ms": 0.353,
-          "p95_ms": 0.398,
-          "min_ms": 0.348,
-          "max_ms": 0.398
+          "mean_ms": 0.207,
+          "median_ms": 0.201,
+          "p95_ms": 0.239,
+          "min_ms": 0.199,
+          "max_ms": 0.239
         }
       },
       "signing": {
@@ -303,19 +301,19 @@
           "verified": true,
           "sign": {
             "iterations": 40,
-            "mean_ms": 60.81,
-            "median_ms": 61.996,
-            "p95_ms": 62.486,
-            "min_ms": 51.04,
-            "max_ms": 62.844
+            "mean_ms": 43.38,
+            "median_ms": 44.05,
+            "p95_ms": 49.181,
+            "min_ms": 35.995,
+            "max_ms": 51.334
           },
           "verify": {
             "iterations": 40,
-            "mean_ms": 0.056,
-            "median_ms": 0.052,
-            "p95_ms": 0.066,
-            "min_ms": 0.051,
-            "max_ms": 0.148
+            "mean_ms": 0.044,
+            "median_ms": 0.043,
+            "p95_ms": 0.048,
+            "min_ms": 0.042,
+            "max_ms": 0.055
           }
         },
         "ed25519": {
@@ -323,46 +321,46 @@
           "verified": true,
           "sign": {
             "iterations": 200,
-            "mean_ms": 0.094,
-            "median_ms": 0.092,
-            "p95_ms": 0.102,
-            "min_ms": 0.09,
-            "max_ms": 0.225
+            "mean_ms": 0.082,
+            "median_ms": 0.076,
+            "p95_ms": 0.11,
+            "min_ms": 0.075,
+            "max_ms": 0.201
           },
           "verify": {
             "iterations": 200,
-            "mean_ms": 0.145,
-            "median_ms": 0.142,
-            "p95_ms": 0.154,
-            "min_ms": 0.141,
-            "max_ms": 0.242
+            "mean_ms": 0.123,
+            "median_ms": 0.122,
+            "p95_ms": 0.131,
+            "min_ms": 0.12,
+            "max_ms": 0.155
           }
         }
       },
       "certificate_ec": {
         "iterations": 10,
-        "mean_ms": 0.242,
-        "median_ms": 0.239,
-        "p95_ms": 0.279,
-        "min_ms": 0.23,
-        "max_ms": 0.279
+        "mean_ms": 0.231,
+        "median_ms": 0.219,
+        "p95_ms": 0.313,
+        "min_ms": 0.205,
+        "max_ms": 0.313
       },
       "totp": {
         "generate": {
           "iterations": 2000,
-          "mean_ms": 0.007,
-          "median_ms": 0.007,
-          "p95_ms": 0.007,
+          "mean_ms": 0.006,
+          "median_ms": 0.006,
+          "p95_ms": 0.008,
           "min_ms": 0.006,
-          "max_ms": 0.067
+          "max_ms": 0.021
         },
         "verify": {
           "iterations": 1000,
-          "mean_ms": 0.015,
-          "median_ms": 0.014,
-          "p95_ms": 0.015,
-          "min_ms": 0.014,
-          "max_ms": 0.078
+          "mean_ms": 0.014,
+          "median_ms": 0.013,
+          "p95_ms": 0.022,
+          "min_ms": 0.013,
+          "max_ms": 0.03
         }
       }
     },
@@ -390,28 +388,28 @@
       ],
       "runs": {
         "iterations": 3,
-        "mean_ms": 6787.262,
-        "median_ms": 6644.983,
-        "p95_ms": 7098.078,
-        "min_ms": 6618.725,
-        "max_ms": 7098.078
+        "mean_ms": 8071.629,
+        "median_ms": 7803.175,
+        "p95_ms": 8621.979,
+        "min_ms": 7789.733,
+        "max_ms": 8621.979
       },
       "conversion": {
         "github": {
           "iterations": 20,
-          "mean_ms": 0.341,
-          "median_ms": 0.319,
-          "p95_ms": 0.434,
-          "min_ms": 0.278,
-          "max_ms": 0.475
+          "mean_ms": 0.358,
+          "median_ms": 0.341,
+          "p95_ms": 0.427,
+          "min_ms": 0.324,
+          "max_ms": 0.459
         },
         "gitlab": {
           "iterations": 20,
-          "mean_ms": 0.171,
-          "median_ms": 0.156,
-          "p95_ms": 0.216,
-          "min_ms": 0.151,
-          "max_ms": 0.223
+          "mean_ms": 0.194,
+          "median_ms": 0.193,
+          "p95_ms": 0.201,
+          "min_ms": 0.187,
+          "max_ms": 0.226
         }
       }
     },
@@ -421,47 +419,47 @@
         "/api/health": {
           "status": 200,
           "iterations": 30,
-          "mean_ms": 0.235,
-          "median_ms": 0.185,
-          "p95_ms": 0.382,
-          "min_ms": 0.175,
-          "max_ms": 1.168
+          "mean_ms": 0.243,
+          "median_ms": 0.209,
+          "p95_ms": 0.326,
+          "min_ms": 0.191,
+          "max_ms": 1.13
         },
         "/api/commands": {
           "status": 200,
           "iterations": 30,
-          "mean_ms": 0.796,
-          "median_ms": 0.691,
-          "p95_ms": 0.988,
-          "min_ms": 0.624,
-          "max_ms": 3.684
+          "mean_ms": 0.859,
+          "median_ms": 0.729,
+          "p95_ms": 1.047,
+          "min_ms": 0.626,
+          "max_ms": 3.942
         },
         "/api/overview": {
           "status": 200,
           "iterations": 30,
-          "mean_ms": 0.3,
-          "median_ms": 0.294,
-          "p95_ms": 0.332,
-          "min_ms": 0.281,
-          "max_ms": 0.446
+          "mean_ms": 0.333,
+          "median_ms": 0.317,
+          "p95_ms": 0.374,
+          "min_ms": 0.297,
+          "max_ms": 0.588
         },
         "/api/settings": {
           "status": 200,
           "iterations": 30,
-          "mean_ms": 0.231,
-          "median_ms": 0.223,
-          "p95_ms": 0.291,
-          "min_ms": 0.211,
-          "max_ms": 0.365
+          "mean_ms": 0.249,
+          "median_ms": 0.241,
+          "p95_ms": 0.332,
+          "min_ms": 0.22,
+          "max_ms": 0.389
         },
         "/api/crypto/status": {
           "status": 200,
           "iterations": 30,
-          "mean_ms": 0.199,
-          "median_ms": 0.194,
-          "p95_ms": 0.225,
-          "min_ms": 0.187,
-          "max_ms": 0.261
+          "mean_ms": 0.207,
+          "median_ms": 0.204,
+          "p95_ms": 0.236,
+          "min_ms": 0.186,
+          "max_ms": 0.267
         }
       }
     },
@@ -470,126 +468,183 @@
       "password_strength": {
         "fallback": {
           "iterations": 15,
-          "mean_ms": 0.946,
-          "median_ms": 0.945,
-          "p95_ms": 0.956,
-          "min_ms": 0.941,
-          "max_ms": 0.956
+          "mean_ms": 1.075,
+          "median_ms": 1.024,
+          "p95_ms": 1.474,
+          "min_ms": 1.005,
+          "max_ms": 1.474
         },
         "native": {
           "iterations": 15,
-          "mean_ms": 0.138,
-          "median_ms": 0.138,
-          "p95_ms": 0.147,
-          "min_ms": 0.128,
-          "max_ms": 0.147
+          "mean_ms": 0.141,
+          "median_ms": 0.141,
+          "p95_ms": 0.146,
+          "min_ms": 0.132,
+          "max_ms": 0.146
         },
-        "speedup": 6.85
+        "speedup": 7.26
       },
       "template_render": {
         "fallback": {
           "iterations": 200,
-          "mean_ms": 0.082,
-          "median_ms": 0.081,
-          "p95_ms": 0.086,
-          "min_ms": 0.078,
-          "max_ms": 0.098
+          "mean_ms": 0.084,
+          "median_ms": 0.084,
+          "p95_ms": 0.09,
+          "min_ms": 0.082,
+          "max_ms": 0.113
         },
         "native": {
           "iterations": 200,
-          "mean_ms": 0.045,
-          "median_ms": 0.045,
-          "p95_ms": 0.046,
-          "min_ms": 0.044,
-          "max_ms": 0.051
+          "mean_ms": 0.047,
+          "median_ms": 0.047,
+          "p95_ms": 0.053,
+          "min_ms": 0.046,
+          "max_ms": 0.068
         },
-        "speedup": 1.8
+        "speedup": 1.79
       },
       "validator_batch": {
         "fallback": {
           "iterations": 10,
-          "mean_ms": 0.381,
-          "median_ms": 0.381,
-          "p95_ms": 0.388,
-          "min_ms": 0.374,
-          "max_ms": 0.388
+          "mean_ms": 0.505,
+          "median_ms": 0.5,
+          "p95_ms": 0.556,
+          "min_ms": 0.489,
+          "max_ms": 0.556
         },
         "native": {
           "iterations": 10,
-          "mean_ms": 0.074,
-          "median_ms": 0.074,
-          "p95_ms": 0.081,
-          "min_ms": 0.073,
-          "max_ms": 0.081
+          "mean_ms": 0.104,
+          "median_ms": 0.102,
+          "p95_ms": 0.114,
+          "min_ms": 0.1,
+          "max_ms": 0.114
         },
-        "speedup": 5.15
+        "speedup": 4.9
       },
       "export_sanitize": {
         "fallback": {
           "iterations": 10,
-          "mean_ms": 0.525,
-          "median_ms": 0.524,
-          "p95_ms": 0.543,
-          "min_ms": 0.519,
-          "max_ms": 0.543
+          "mean_ms": 0.587,
+          "median_ms": 0.586,
+          "p95_ms": 0.609,
+          "min_ms": 0.578,
+          "max_ms": 0.609
         },
         "native": {
           "iterations": 10,
-          "mean_ms": 0.208,
-          "median_ms": 0.207,
-          "p95_ms": 0.215,
-          "min_ms": 0.204,
-          "max_ms": 0.215
+          "mean_ms": 0.263,
+          "median_ms": 0.257,
+          "p95_ms": 0.292,
+          "min_ms": 0.253,
+          "max_ms": 0.292
         },
-        "speedup": 2.53
+        "speedup": 2.28
+      },
+      "converter_helpers": {
+        "fallback": {
+          "iterations": 1000,
+          "mean_ms": 0.002,
+          "median_ms": 0.002,
+          "p95_ms": 0.002,
+          "min_ms": 0.002,
+          "max_ms": 0.007
+        },
+        "native": {
+          "iterations": 1000,
+          "mean_ms": 0.002,
+          "median_ms": 0.001,
+          "p95_ms": 0.002,
+          "min_ms": 0.001,
+          "max_ms": 0.007
+        },
+        "speedup": 2.0
+      },
+      "mac_parse": {
+        "fallback": {
+          "iterations": 50,
+          "mean_ms": 0.186,
+          "median_ms": 0.184,
+          "p95_ms": 0.193,
+          "min_ms": 0.18,
+          "max_ms": 0.216
+        },
+        "native": {
+          "iterations": 50,
+          "mean_ms": 0.096,
+          "median_ms": 0.095,
+          "p95_ms": 0.103,
+          "min_ms": 0.094,
+          "max_ms": 0.117
+        },
+        "speedup": 1.94
+      },
+      "strip_ansi": {
+        "fallback": {
+          "iterations": 50,
+          "mean_ms": 0.032,
+          "median_ms": 0.03,
+          "p95_ms": 0.047,
+          "min_ms": 0.03,
+          "max_ms": 0.065
+        },
+        "native": {
+          "iterations": 50,
+          "mean_ms": 0.028,
+          "median_ms": 0.028,
+          "p95_ms": 0.029,
+          "min_ms": 0.028,
+          "max_ms": 0.036
+        },
+        "speedup": 1.07
       },
       "yaml_dump": {
         "python_safe_dumper": {
           "iterations": 10,
-          "mean_ms": 5.792,
-          "median_ms": 5.778,
-          "p95_ms": 5.916,
-          "min_ms": 5.719,
-          "max_ms": 5.916
+          "mean_ms": 5.895,
+          "median_ms": 5.875,
+          "p95_ms": 6.11,
+          "min_ms": 5.745,
+          "max_ms": 6.11
         },
         "selected_dumper": "CSafeDumper",
         "fast_dump": {
           "iterations": 10,
-          "mean_ms": 1.301,
-          "median_ms": 1.302,
-          "p95_ms": 1.319,
-          "min_ms": 1.29,
-          "max_ms": 1.319
+          "mean_ms": 1.352,
+          "median_ms": 1.346,
+          "p95_ms": 1.396,
+          "min_ms": 1.33,
+          "max_ms": 1.396
         },
-        "speedup": 4.44
+        "speedup": 4.36
       },
       "condition_cached": {
         "iterations": 2000,
-        "mean_ms": 0.002,
+        "mean_ms": 0.003,
         "median_ms": 0.002,
-        "p95_ms": 0.002,
+        "p95_ms": 0.003,
         "min_ms": 0.002,
-        "max_ms": 0.01
+        "max_ms": 0.036
       },
       "catalog": {
         "entries": 148,
         "uncached": {
           "iterations": 4,
-          "mean_ms": 23.686,
-          "median_ms": 6.992,
-          "p95_ms": 75.799,
-          "min_ms": 4.962,
-          "max_ms": 75.799
+          "mean_ms": 27.596,
+          "median_ms": 6.354,
+          "p95_ms": 93.05,
+          "min_ms": 4.627,
+          "max_ms": 93.05
         },
         "cached": {
           "iterations": 10,
           "mean_ms": 0.000365,
-          "median_ms": 0.000365,
-          "p95_ms": 0.00044,
-          "min_ms": 0.000225,
-          "max_ms": 0.00044
+          "median_ms": 0.000375,
+          "p95_ms": 0.000445,
+          "min_ms": 0.00023,
+          "max_ms": 0.000445
         },
-        "speedup": 19156.16
+        "speedup": 16944.0
       }
     },
     "export": {
@@ -601,66 +656,66 @@
           "content_type": "application/json; charset=utf-8",
           "content_bytes": 1151,
           "iterations": 30,
-          "mean_ms": 0.008,
-          "median_ms": 0.008,
-          "p95_ms": 0.011,
-          "min_ms": 0.006,
-          "max_ms": 0.013
+          "mean_ms": 0.01,
+          "median_ms": 0.009,
+          "p95_ms": 0.014,
+          "min_ms": 0.008,
+          "max_ms": 0.015
         },
         "csv": {
           "filename": "nadzoring-networking-ip-info.csv",
           "content_type": "text/csv; charset=utf-8",
           "content_bytes": 287,
           "iterations": 30,
-          "mean_ms": 0.01,
-          "median_ms": 0.01,
-          "p95_ms": 0.012,
-          "min_ms": 0.01,
-          "max_ms": 0.019
+          "mean_ms": 0.013,
+          "median_ms": 0.012,
+          "p95_ms": 0.015,
+          "min_ms": 0.012,
+          "max_ms": 0.027
         },
         "markdown": {
           "filename": "nadzoring-networking-ip-info.md",
           "content_type": "text/markdown; charset=utf-8",
           "content_bytes": 433,
           "iterations": 30,
-          "mean_ms": 0.01,
-          "median_ms": 0.01,
-          "p95_ms": 0.011,
-          "min_ms": 0.009,
-          "max_ms": 0.012
+          "mean_ms": 0.012,
+          "median_ms": 0.012,
+          "p95_ms": 0.014,
+          "min_ms": 0.012,
+          "max_ms": 0.015
         },
         "yaml": {
           "filename": "nadzoring-networking-ip-info.yaml",
           "content_type": "text/yaml; charset=utf-8",
           "content_bytes": 329,
           "iterations": 30,
-          "mean_ms": 0.061,
-          "median_ms": 0.06,
-          "p95_ms": 0.068,
-          "min_ms": 0.058,
-          "max_ms": 0.072
+          "mean_ms": 0.079,
+          "median_ms": 0.075,
+          "p95_ms": 0.104,
+          "min_ms": 0.072,
+          "max_ms": 0.114
         },
         "prometheus": {
           "filename": "nadzoring-networking-ip-info.prom",
           "content_type": "text/plain; version=0.0.4; charset=utf-8",
           "content_bytes": 3306,
           "iterations": 30,
-          "mean_ms": 0.056,
-          "median_ms": 0.054,
-          "p95_ms": 0.067,
-          "min_ms": 0.051,
-          "max_ms": 0.071
+          "mean_ms": 0.072,
+          "median_ms": 0.069,
+          "p95_ms": 0.085,
+          "min_ms": 0.067,
+          "max_ms": 0.095
         },
         "grafana": {
           "filename": "nadzoring-networking-ip-info.grafana.json",
           "content_type": "application/json; charset=utf-8",
           "content_bytes": 4638,
           "iterations": 30,
-          "mean_ms": 0.041,
-          "median_ms": 0.04,
-          "p95_ms": 0.05,
-          "min_ms": 0.037,
-          "max_ms": 0.051
+          "mean_ms": 0.058,
+          "median_ms": 0.052,
+          "p95_ms": 0.094,
+          "min_ms": 0.048,
+          "max_ms": 0.12
         }
       }
     }

@@ -44,7 +44,7 @@ _COMMON_PASSWORDS: frozenset[str] = frozenset({
 })
 
 _HASH_PATTERNS: tuple[tuple[str, Pattern[str]], ...] = (
-    ("bcrypt", re.compile(r"^\$2[aby]?\$\d{2}\$[./A-Za-z0-9]{53}$")),
+    ("bcrypt", re.compile(r"^\$2[aby]?\$[0-9]{2}\$[./A-Za-z0-9]{53}$")),
     ("sha512-crypt", re.compile(r"^\$6\$[./A-Za-z0-9]{0,16}\$[./A-Za-z0-9]{86,}$")),
     ("sha256-crypt", re.compile(r"^\$5\$[./A-Za-z0-9]{0,16}\$[./A-Za-z0-9]{43,}$")),
     ("md5-crypt", re.compile(r"^\$1\$[./A-Za-z0-9]{0,8}\$[./A-Za-z0-9]{22}$")),

@@ -29,7 +29,6 @@ dependencies = [
 
 [project.optional-dependencies]
 interactive = ["prompt-toolkit>=3.0.52,<4"]
-native = ["nadzoring-native==1.0.0"]
 
 [project.scripts]
 nadzoring = "nadzoring.__main__:main"

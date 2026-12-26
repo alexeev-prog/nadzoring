@@ -8,14 +8,20 @@ core package remains a pure-Python wheel that works without a compiler.
 Installation and usage
 ----------------------
 
-Install the extra (when a wheel is available for your platform)::
+Install the native package separately (same version as ``nadzoring``)::
 
-   pip install 'nadzoring[native]'
+   pip install nadzoring-native==1.0.0
 
 Or build the local crate from a source checkout::
 
    pip install maturin
    maturin develop --release --manifest-path native/Cargo.toml
+
+The native wheel is not declared as an extra on the core package: keeping it
+a separate distribution lets ``uv sync`` and pure-Python installs resolve
+before the native wheel is published. The release workflow builds native
+wheels for Linux, macOS and Windows and publishes them next to the core
+package.
 
 Verify which backend is active::
 
@@ -26,8 +32,8 @@ Set ``NADZORING_DISABLE_NATIVE=1`` to force the pure-Python fallback for
 troubleshooting or benchmark comparisons. ``NADZORING_RUNTIME=python`` has the
 same effect for accelerated helpers; ``NADZORING_RUNTIME=native`` makes the
 dispatch layer strict (see below). ``native`` and ``nadzoring`` versions are
-kept in lockstep by ``scripts/bump_version.py``; the extra pins the exact
-version and ``tests/test_native_version_sync.py`` verifies the match.
+kept in lockstep by ``scripts/bump_version.py`` and
+``tests/test_native_version_sync.py``.
 
 Which runtime does ``uv run nadzoring <command>`` use?
 ------------------------------------------------------
@@ -145,7 +151,8 @@ Compatibility and release notes
 
 - Python requirement: 3.12+ (the native extension builds against ``abi3-py312``).
 - Supported wheel targets in CI: Linux, macOS and Windows.
-- Core installs never require Rust; the extra is optional.
+- Core installs never require Rust; the separate ``nadzoring-native`` package
+  is optional.
 - In ``auto`` mode, if native import fails for any reason,
   ``_native.dispatch`` silently uses the pure-Python implementation,
   preserving output and error messages. In ``native`` mode it fails loudly

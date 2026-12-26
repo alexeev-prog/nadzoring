@@ -4,7 +4,7 @@ import socket
 
 from requests.exceptions import RequestException
 
-from nadzoring.network_base.http_ping import HttpPingResult, _measure_dns, http_ping
+from nadzoring.network_base.http_ping import HttpPingResult, _measure_dns, _validate_url, http_ping
 from nadzoring.utils.timeout import OperationTimeoutError, TimeoutConfig
 
 
@@ -282,6 +282,15 @@ def test_result_error_default_none():
         content_length=None,
     )
     assert r.error is None
+
+
+def test_validate_url_allows_percent_encoded_userinfo_but_rejects_percent_host():
+    """Percent escapes are valid in userinfo; hostname percent escapes remain invalid."""
+    target, error = _validate_url("http://user%20name@example.com/path")
+    assert error is None
+    assert target == "http://user%20name@example.com/path"
+    assert _validate_url("http://exa%20mple.com")[1] == "Invalid URL: malformed hostname"
+    assert _validate_url("http://[fe80::1%25eth0]/")[1] == "Invalid URL: malformed hostname"
 
 
 def test_http_ping_invalid_urls_return_errors_without_request(mocker):

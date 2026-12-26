@@ -23,12 +23,21 @@ from nadzoring.security.at_rest import (
 logger = get_logger(__name__)
 
 MAX_VERSIONS: int = 50
-_TOP_FIELDS: tuple[str, ...] = ("name", "description", "stop_on_error", "timeout", "inputs", "variables")
+_TOP_FIELDS: tuple[str, ...] = (
+    "name",
+    "description",
+    "stop_on_error",
+    "timeout",
+    "runtime",
+    "inputs",
+    "variables",
+)
 _STEP_FIELDS: tuple[str, ...] = (
     "label",
     "command",
     "values",
     "condition",
+    "runtime",
     "retries",
     "timeout",
     "continue_on_error",

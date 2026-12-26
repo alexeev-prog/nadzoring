@@ -301,6 +301,11 @@ def _hash_algorithms(section: dict[str, Any]) -> tuple[str, ...]:
         )
         if selected:
             return tuple(dict.fromkeys(selected))
+        if value:
+            logger.warning(
+                "Ignoring invalid security.allowed_hashes; using defaults: %s",
+                ", ".join(SUPPORTED_HASHES),
+            )
     return SUPPORTED_HASHES
 
 

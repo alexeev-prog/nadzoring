@@ -160,8 +160,8 @@ def dispatch[T](name: str, fallback: Callable[..., T], *args: Any, **kwargs: Any
     if mode == "native":
         if module is None:
             raise NativeRuntimeError(
-                "Rust native acceleration is not installed; install nadzoring[native] "
-                "or select the Python runtime",
+                "Rust native acceleration is not installed; install the nadzoring-native "
+                "package (or build native/ with maturin), or select the Python runtime",
             )
         raise NativeRuntimeError(f"Rust native function is unavailable: {name}")
     return fallback(*args, **kwargs)

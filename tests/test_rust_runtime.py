@@ -537,3 +537,15 @@ def test_cli_runtime_option(monkeypatch: pytest.MonkeyPatch) -> None:
     plain = runner_cli.invoke(cli_module.cli, ["core", "version"])
     assert plain.exit_code == 0
     assert calls == ["native", "auto"]
+
+
+def test_cli_runtime_option_restores_real_runtime_state() -> None:
+    """A real CLI invocation restores the process runtime after the command."""
+    previous = _native.get_runtime()
+    _native.set_runtime("auto")
+    try:
+        result = CliRunner().invoke(cli_module.cli, ["--runtime", "python", "core", "version"])
+        assert result.exit_code == 0
+        assert _native.get_runtime() == "auto"
+    finally:
+        _native.set_runtime(previous)

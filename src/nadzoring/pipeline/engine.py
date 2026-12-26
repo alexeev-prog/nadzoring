@@ -124,6 +124,14 @@ def _serialize_artifact(content: Any) -> tuple[str, str, int, bool]:
     return text, content_type, len(text.encode("utf-8")), truncated
 
 
+def _artifact_name(name: str, suffix: str) -> str:
+    """Apply an optional suffix before a filename extension."""
+    if not suffix:
+        return name
+    stem, separator, extension = name.rpartition(".")
+    return f"{stem}{suffix}.{extension}" if separator else f"{name}{suffix}"
+
+
 def _collect_artifacts(
     raw_artifacts: Any,
     context: dict[str, Any],
@@ -131,6 +139,7 @@ def _collect_artifacts(
     step_id: str,
     stage: str,
     collected: list[dict[str, Any]],
+    name_suffix: str = "",
 ) -> list[dict[str, Any]]:
     """Resolve and collect artifacts declared by one step."""
     step_artifacts: list[dict[str, Any]] = []
@@ -142,7 +151,7 @@ def _collect_artifacts(
         content = resolve_templates(item.get("content", ""), context)
         text, content_type, size, truncated = _serialize_artifact(content)
         artifact = {
-            "name": item["name"],
+            "name": _artifact_name(item["name"], name_suffix),
             "step_id": step_id,
             "stage": stage,
             "content": text,
@@ -453,7 +462,7 @@ async def execute_pipeline(  # ruff: ignore[complex-structure] - orchestration k
         retries = int(step.get("retries") or 0)
         step_timeout = step.get("timeout") or pipeline.get("timeout") or timeout
         step_runtime = _step_runtime(pipeline, step, runtime)
-        for combo in matrix_combinations(step):
+        for combo_index, combo in enumerate(matrix_combinations(step)):
             if cancel_event is not None and cancel_event.is_set():
                 cancelled = True
                 ok = False
@@ -477,8 +486,8 @@ async def execute_pipeline(  # ruff: ignore[complex-structure] - orchestration k
             before_logs = len(logs)
             if step_runtime == "native" and not native_available():
                 error = (
-                    "Rust native acceleration is not installed; install nadzoring[native] "
-                    "or select the Python runtime"
+                    "Rust native acceleration is not installed; install the nadzoring-native "
+                    "package (or build native/ with maturin) or select the Python runtime"
                 )
                 await _record_failed_step(
                     results,
@@ -591,6 +600,7 @@ async def execute_pipeline(  # ruff: ignore[complex-structure] - orchestration k
                     step_id=variant_id,
                     stage=stage,
                     collected=artifacts,
+                    name_suffix="" if combo is None else f"-{combo_index + 1}",
                 )
             status = "passed" if result.ok else "failed"
             entry = _base_entry(

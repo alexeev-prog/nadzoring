@@ -528,8 +528,8 @@ async def run_command(
             exit_code=None,
             duration_ms=0.0,
             error=(
-                "Rust native acceleration is not installed; install nadzoring[native] "
-                "or select the Python runtime"
+                "Rust native acceleration is not installed; install the nadzoring-native "
+                "package (or build native/ with maturin) or select the Python runtime"
             ),
             values=normalised,
             runtime=selected_runtime,
