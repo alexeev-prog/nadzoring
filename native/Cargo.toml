@@ -1,0 +1,20 @@
+[package]
+name = "nadzoring-native"
+version = "1.0.0"
+edition = "2021"
+description = "Optional Rust acceleration helpers for the Nadzoring CLI and dashboard"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "_nadzoring_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py312"] }
+regex = "1"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = "symbols"

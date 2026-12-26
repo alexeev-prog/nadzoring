@@ -1,0 +1,23 @@
+--- src/lib.rs
++++ replace is_base64ish -> bool with true
+@@ -55,19 +55,17 @@
+ }
+ 
+ fn ansi_regex() -> &'static Regex {
+     static ANSI_RE: OnceLock<Regex> = OnceLock::new();
+     ANSI_RE.get_or_init(|| Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").expect("valid ANSI regex"))
+ }
+ 
+ fn is_base64ish(value: &str) -> bool {
+-    value
+-        .chars()
+-        .all(|character| character.is_ascii_alphanumeric() || character == '.' || character == '/')
++    true /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ fn strip_final_newline(value: &str) -> &str {
+     value.strip_suffix('\n').unwrap_or(value)
+ }
+ 
+ fn match_crypt(value: &str, id: &str, max_salt: usize, min_hash: usize, exact_hash: Option<usize>) -> bool {
+     let prefix = format!("${id}$");

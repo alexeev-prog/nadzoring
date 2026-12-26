@@ -270,3 +270,41 @@ Limitations
 
 The commands are diagnostic only.  They do not provide circumvention
 instructions and do not modify the system.
+
+----
+
+block status
+------------
+
+Return one verdict row per target and a script-friendly exit code:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 15 85
+
+   * - Exit code
+     - Meaning
+   * - ``0``
+     - Not blocked
+   * - ``1``
+     - Suspicious or listed (registry, divergence, interception)
+   * - ``2``
+     - Blocked
+   * - ``3``
+     - Inconclusive
+   * - ``4``
+     - Error or invalid target
+
+.. code-block:: bash
+
+   nadzoring block status example.com
+   nadzoring block status example.com --registry -o json
+
+block report
+------------
+
+Build a full layer-by-layer report.  Combine with Markdown or HTML output and
+``--save`` to produce an attachable report::
+
+   nadzoring block report example.com -o markdown --save block-report.md
+   nadzoring block report example.com -o html --save block-report.html

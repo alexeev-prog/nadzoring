@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace || with && in shlex_quote
+@@ -464,17 +464,17 @@
+ 
+ #[pyfunction]
+ fn shlex_quote(value: &str) -> String {
+     if value.is_empty() {
+         return "''".to_string();
+     }
+     let safe = value.chars().all(|character| {
+         character.is_ascii_alphanumeric()
+-            || matches!(character, '_' | '@' | '%' | '+' | '=' | ':' | ',' | '.' | '/' | '-')
++            && /* ~ changed by cargo-mutants ~ */ matches!(character, '_' | '@' | '%' | '+' | '=' | ':' | ',' | '.' | '/' | '-')
+     });
+     if safe {
+         return value.to_string();
+     }
+     let mut quoted = String::with_capacity(value.len() + 2);
+     quoted.push('\'');
+     for character in value.chars() {
+         if character == '\'' {

@@ -4,17 +4,26 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from logging import Logger
+from time import sleep
 from typing import Any, Literal, Never
 
 import click
 from tqdm import tqdm
 
+from nadzoring.config import active_config, default_history_path
+from nadzoring.history import record_probe, trend_direction
 from nadzoring.logger import get_logger
+from nadzoring.network_base.address_tools import analyse_mac, subnet_info
+from nadzoring.network_base.bandwidth import measure_download
 from nadzoring.network_base.connections import ConnectionEntry, get_connections
+from nadzoring.network_base.dns_leak import dns_leak_test
 from nadzoring.network_base.domain_info import get_domain_info
 from nadzoring.network_base.geolocation_ip import geo_ip
 from nadzoring.network_base.http_ping import http_ping
+from nadzoring.network_base.interfaces import list_interfaces
 from nadzoring.network_base.ipv4_local_cli import get_local_ipv4
+from nadzoring.network_base.latency import measure_tcp_latency
+from nadzoring.network_base.mtr import mtr
 from nadzoring.network_base.network_params import network_param
 from nadzoring.network_base.parse_url import parse_url
 from nadzoring.network_base.ping_address import ping_addr
@@ -41,9 +50,32 @@ from nadzoring.network_base.traceroute import traceroute
 from nadzoring.network_base.whois_lookup import whois_lookup
 from nadzoring.utils.decorators import common_cli_options
 from nadzoring.utils.formatters import format_scan_results
-from nadzoring.utils.timeout import TimeoutConfig
+from nadzoring.utils.timeout import OperationTimeoutError, TimeoutConfig
 
 logger: Logger = get_logger(__name__)
+
+
+def _run_mtr(
+    target: str,
+    *,
+    cycles: int,
+    max_hops: int,
+    per_hop_timeout: float,
+    use_sudo: bool,
+    timeout_config: TimeoutConfig,
+) -> list[dict[str, Any]]:
+    """Run MTR-style tracing and convert lifetime timeouts to CLI errors."""
+    try:
+        return mtr(
+            target,
+            cycles=cycles,
+            max_hops=max_hops,
+            per_hop_timeout=max(0.1, min(per_hop_timeout, timeout_config.read)),
+            use_sudo=use_sudo,
+            timeout_config=timeout_config,
+        )
+    except OperationTimeoutError as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 @click.group(name="network-base")
@@ -290,7 +322,7 @@ def _parse_port_specification(
 
 
 @network_group.command(name="ping")
-@common_cli_options(include_quiet=True)
+@common_cli_options(include_quiet=True, include_watch=True)
 @click.argument("addresses", type=str, nargs=-1, required=True)
 def ping_command(
     addresses: tuple[str, ...],
@@ -455,7 +487,7 @@ def port_service_command(
 
 
 @network_group.command(name="http-ping")
-@common_cli_options(include_quiet=True, include_timeout=True)
+@common_cli_options(include_quiet=True, include_timeout=True, include_watch=True)
 @click.argument("urls", nargs=-1, required=True)
 @click.option(
     "--no-ssl-verify",
@@ -483,11 +515,14 @@ def http_ping_command(
 ) -> list[dict[str, Any]]:
     """Check HTTP/HTTPS response timing and status for one or more URLs."""
     results: list[dict[str, Any]] = []
-    total: int = len(urls)
+    targets: list[str] = [part for raw in urls for part in str(raw).split()]
+    if not targets:
+        return results
+    total: int = len(targets)
 
     pbar: tqdm[Never] | None = None if quiet else tqdm(total=total, desc="Probing URLs", unit="url")
 
-    for url in urls:
+    for url in targets:
         result = http_ping(
             url,
             timeout_config=timeout_config,
@@ -658,15 +693,40 @@ def connections_command(
     is_flag=True,
     help="Run traceroute with sudo (required on some Linux systems)",
 )
+@click.option(
+    "--continuous",
+    is_flag=True,
+    help="Repeat the trace and aggregate loss and latency per hop (MTR-style).",
+)
+@click.option("--cycles", type=int, default=5, show_default=True, help="Rounds for --continuous mode.")
+@click.option("--per-hop-timeout", type=float, default=2.0, show_default=True)
 def traceroute_command(
     targets: tuple[str, ...],
     max_hops: int,
     timeout_config: TimeoutConfig,
     *,
     use_sudo: bool,
+    continuous: bool = False,
+    cycles: int = 5,
+    per_hop_timeout: float = 2.0,
     quiet: bool,
 ) -> list[dict[str, Any]]:
     """Trace the network path to one or more hosts."""
+    if continuous:
+        rows: list[dict[str, Any]] = []
+        for target in targets:
+            rows.extend(
+                _run_mtr(
+                    target,
+                    cycles=cycles,
+                    max_hops=max_hops,
+                    per_hop_timeout=per_hop_timeout,
+                    use_sudo=use_sudo,
+                    timeout_config=timeout_config,
+                )
+            )
+        return rows
+
     results: list[dict[str, Any]] = []
     total: int = len(targets)
 
@@ -729,3 +789,221 @@ def route_command(*, quiet: bool = False) -> list[dict[str, Any]]:
         }
         for entry in entries
     ]
+
+
+@network_group.command(name="bandwidth-test")
+@common_cli_options(include_quiet=True, include_timeout=True)
+@click.argument("target", required=True)
+@click.option("--max-bytes", type=int, default=5_000_000, show_default=True, help="Maximum bytes to download.")
+@click.option("--max-seconds", type=float, default=10.0, show_default=True, help="Maximum transfer duration.")
+@click.option("--no-verify", is_flag=True, help="Disable TLS verification.")
+def bandwidth_test_command(
+    target: str,
+    max_bytes: int,
+    max_seconds: float,
+    timeout_config: TimeoutConfig,
+    *,
+    no_verify: bool,
+) -> list[dict[str, Any]]:
+    """Estimate download throughput from a URL or host."""
+    return [
+        measure_download(
+            target,
+            max_bytes=max(1024, max_bytes),
+            max_seconds=max(0.1, max_seconds),
+            timeout_config=timeout_config,
+            verify_ssl=not no_verify,
+        )
+    ]
+
+
+@network_group.command(name="latency-trend")
+@common_cli_options(include_quiet=True, include_timeout=True)
+@click.argument("hosts", nargs=-1, required=True)
+@click.option("--port", "-p", type=int, default=443, show_default=True)
+@click.option("--samples", "-s", type=int, default=10, show_default=True, help="Connections per round.")
+@click.option("--cycles", "-c", type=int, default=5, show_default=True, help="Number of rounds.")
+@click.option("--interval", "-i", type=float, default=60.0, show_default=True, help="Seconds between rounds.")
+@click.option("--history", "history_file", type=click.Path(), default=None, help="History JSONL path.")
+@click.option("--no-history", is_flag=True, help="Do not write observations to history.")
+def latency_trend_command(
+    hosts: tuple[str, ...],
+    port: int,
+    samples: int,
+    cycles: int,
+    interval: float,
+    history_file: str | None,
+    timeout_config: TimeoutConfig,
+    *,
+    no_history: bool,
+) -> list[dict[str, Any]]:
+    """Sample TCP latency repeatedly and report p50/p95 and the trend."""
+    config = active_config()
+    destination = None if no_history else (history_file or config.history_file or str(default_history_path()))
+    rows: list[dict[str, Any]] = []
+    for host in hosts:
+        previous_avg: float | None = None
+        for cycle in range(1, max(1, cycles) + 1):
+            report = measure_tcp_latency(host, port=port, samples=samples, timeout_config=timeout_config)
+            summary = report["summary"] or {}
+            average = summary.get("avg_ms")
+            direction = "new"
+            if previous_avg is not None and average is not None:
+                delta = 0.0 if previous_avg == 0 else round((average - previous_avg) / previous_avg * 100, 2)
+                direction = trend_direction(delta, lower_is_better=True)
+            if average is not None:
+                previous_avg = average
+            if destination:
+                record_probe(
+                    kind="latency",
+                    target=f"{host}:{port}",
+                    status=report["status"],
+                    latency_ms=average if isinstance(average, int | float) else None,
+                    details=summary,
+                    path=destination,
+                )
+            rows.append({
+                "host": host,
+                "port": port,
+                "cycle": cycle,
+                "sent": report["sent"],
+                "received": report["received"],
+                "loss_pct": report["loss_pct"],
+                "min_ms": summary.get("min_ms", "—"),
+                "avg_ms": summary.get("avg_ms", "—"),
+                "median_ms": summary.get("median_ms", "—"),
+                "p95_ms": summary.get("p95_ms", "—"),
+                "max_ms": summary.get("max_ms", "—"),
+                "jitter_ms": summary.get("jitter_ms", "—"),
+                "direction": direction,
+            })
+            if cycle < cycles:
+                sleep(max(0.0, interval))
+    return rows
+
+
+@network_group.command(name="interface")
+@common_cli_options(include_quiet=True)
+def interface_command() -> list[dict[str, Any]]:
+    """Show detailed local network interfaces (addresses, MAC, MTU, speed)."""
+    rows = list_interfaces()
+    return rows or [{"interface": "—", "mac": "—", "ipv4": "no interfaces found"}]
+
+
+@network_group.command(name="dns-leak-test")
+@common_cli_options(include_quiet=True, include_timeout=True)
+def dns_leak_command(timeout_config: TimeoutConfig) -> list[dict[str, Any]]:
+    """Compare system DNS resolvers with the public egress ASN."""
+    report = dns_leak_test(timeout_config=timeout_config)
+    rows: list[dict[str, Any]] = [
+        {
+            "public_ip": report["public_ip"] or "unknown",
+            "egress_asn": report["egress_asn"] or "—",
+            "country": report["country"] or "—",
+            "resolver": resolver["resolver"],
+            "scope": resolver["scope"],
+            "resolver_asn": resolver["asn"] or "—",
+            "relation": resolver["relation"],
+            "verdict": report["verdict"],
+            "status": report["status"],
+        }
+        for resolver in report["resolvers"]
+    ]
+    if not rows:
+        rows.append({
+            "public_ip": report["public_ip"] or "unknown",
+            "egress_asn": report["egress_asn"] or "—",
+            "country": report["country"] or "—",
+            "resolver": "—",
+            "scope": "—",
+            "resolver_asn": "—",
+            "relation": "—",
+            "verdict": report["verdict"],
+            "status": report["status"],
+        })
+    return rows
+
+
+@network_group.command(name="subnet")
+@common_cli_options()
+@click.argument("cidr")
+def subnet_command(cidr: str) -> list[dict[str, Any]]:
+    """Calculate network parameters for an IPv4/IPv6 CIDR block."""
+    try:
+        return [subnet_info(cidr)]
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@network_group.command(name="mac")
+@common_cli_options()
+@click.argument("address")
+def mac_command(address: str) -> list[dict[str, Any]]:
+    """Validate and classify a MAC address."""
+    try:
+        return [analyse_mac(address)]
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@network_group.command(name="tcp-ping")
+@common_cli_options(include_quiet=True, include_timeout=True)
+@click.argument("hosts", nargs=-1, required=True)
+@click.option("--port", "-p", type=click.IntRange(1, 65535), default=443, show_default=True, help="TCP port.")
+@click.option("--samples", "-s", type=click.IntRange(1, 100), default=4, show_default=True, help="Connection samples.")
+def tcp_ping_command(
+    hosts: tuple[str, ...],
+    port: int,
+    samples: int,
+    timeout_config: TimeoutConfig,
+    *,
+    quiet: bool,
+) -> list[dict[str, Any]]:
+    """Measure TCP connect latency and loss for one or more hosts."""
+    rows: list[dict[str, Any]] = []
+    for host in hosts:
+        report = measure_tcp_latency(host, port=port, samples=samples, timeout_config=timeout_config)
+        summary = report["summary"] or {}
+        rows.append({
+            "host": host,
+            "port": port,
+            "status": report["status"],
+            "sent": report["sent"],
+            "received": report["received"],
+            "loss_pct": report["loss_pct"],
+            "min_ms": summary.get("min_ms", "—"),
+            "avg_ms": summary.get("avg_ms", "—"),
+            "p95_ms": summary.get("p95_ms", "—"),
+            "max_ms": summary.get("max_ms", "—"),
+            "jitter_ms": summary.get("jitter_ms", "—"),
+            "error": report["error"] or "",
+        })
+    return rows
+
+
+@network_group.command(name="mtr")
+@common_cli_options(include_quiet=True, include_timeout=True)
+@click.argument("target", required=True)
+@click.option("--cycles", "-c", type=click.IntRange(1, 50), default=5, show_default=True, help="Traceroute rounds.")
+@click.option("--max-hops", type=click.IntRange(1, 64), default=30, show_default=True, help="Maximum hops.")
+@click.option("--per-hop-timeout", type=click.FloatRange(0.1, 30.0), default=1.0, show_default=True)
+@click.option("--sudo", "use_sudo", is_flag=True, help="Run traceroute with sudo where supported.")
+def mtr_command(
+    target: str,
+    cycles: int,
+    max_hops: int,
+    per_hop_timeout: float,
+    timeout_config: TimeoutConfig,
+    *,
+    use_sudo: bool,
+    quiet: bool,
+) -> list[dict[str, Any]]:
+    """Run MTR-style repeated traceroutes with per-hop statistics."""
+    return _run_mtr(
+        target,
+        cycles=max(1, cycles),
+        max_hops=max(1, max_hops),
+        per_hop_timeout=per_hop_timeout,
+        use_sudo=use_sudo,
+        timeout_config=timeout_config,
+    )

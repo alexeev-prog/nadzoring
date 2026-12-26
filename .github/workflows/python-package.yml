@@ -64,3 +64,41 @@ jobs:
       run: |
         pip install coveralls
         coveralls --service=github
+
+  native:
+    name: Native backend (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-python@v7
+      with:
+        python-version: "3.12"
+    - uses: dtolnay/rust-toolchain@stable
+    - name: Install uv
+      run: python -m pip install uv
+    - name: Install dependencies
+      run: uv sync --all-groups
+    - name: Build native extension
+      run: |
+        uv pip install maturin
+        uv run maturin develop --release --manifest-path native/Cargo.toml
+    - name: Verify native extension imports
+      run: uv run python -c "import _nadzoring_native; print(_nadzoring_native.__file__)"
+    - name: Run native and fallback tests
+      run: uv run pytest tests/test_native_acceleration.py tests/test_rust_runtime.py tests/test_native_version_sync.py tests/test_utils/test_validators.py -q
+
+  cargo-mutants:
+    name: Rust mutation tests
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: dtolnay/rust-toolchain@stable
+    - name: Install cargo-mutants
+      run: cargo install cargo-mutants --locked
+    - name: Run cargo mutants
+      working-directory: native
+      run: cargo mutants --no-times --timeout 120

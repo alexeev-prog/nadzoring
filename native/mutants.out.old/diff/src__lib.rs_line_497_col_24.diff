@@ -1,0 +1,21 @@
+--- src/lib.rs
++++ replace += with -= in strip_ansi
+@@ -489,17 +489,17 @@
+     let mut index = 0usize;
+     while index < bytes.len() {
+         if bytes[index] == 0x1b && index + 1 < bytes.len() && bytes[index + 1] == b'[' {
+             let mut cursor = index + 2;
+             while cursor < bytes.len() && (0x30..=0x3f).contains(&bytes[cursor]) {
+                 cursor += 1;
+             }
+             while cursor < bytes.len() && (0x20..=0x2f).contains(&bytes[cursor]) {
+-                cursor += 1;
++                cursor -= /* ~ changed by cargo-mutants ~ */ 1;
+             }
+             if cursor < bytes.len() && (0x40..=0x7e).contains(&bytes[cursor]) {
+                 index = cursor + 1;
+                 continue;
+             }
+         }
+         output.push(bytes[index]);
+         index += 1;

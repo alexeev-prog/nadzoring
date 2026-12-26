@@ -43,3 +43,9 @@ def docs(session):
     """Build documentation with warnings treated as errors."""
     session.run_always("uv", "sync", "--all-groups", external=True)
     session.run("uv", "run", "sphinx-build", "-W", "--keep-going", "-b", "html", "docs", "docs/_build/html")
+
+
+@nox.session(venv_backend="uv")
+def bump(session):
+    """Bump the package version in the single source of truth."""
+    session.run("uv", "run", "python", "scripts/bump_version.py", *session.posargs)

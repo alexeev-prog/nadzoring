@@ -110,3 +110,14 @@ pipx install -e .
 | Windows  | Native (pipx)            | Best networking compatibility |
 
 **Note**: Docker on Windows is possible but often has limitations with raw sockets and local network access.
+
+---
+
+## Web dashboard, Prometheus and Grafana deployment
+
+For the production web image, Docker Compose stack (dashboard + Nginx TLS +
+Prometheus + Grafana), Kubernetes and systemd manifests, see the repository's
+[`deploy/`](deploy/) directory and the Sphinx deployment guide at
+`docs/source/deployment.rst`. Configure `NADZORING_METRICS_TOKEN` or
+`NADZORING_METRICS_TOKEN_FILE` to secure `/metrics`, and create dashboard
+credentials with `nadzoring web auth setup` before exposing a remote bind.
