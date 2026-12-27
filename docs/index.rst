@@ -23,24 +23,27 @@ Versions
    * - `main </nadzoring/main/>`_
      - Latest development version from the main branch
      - **Latest**
+   * - `v1.0.0 </nadzoring/v1.0.0/>`_
+     - Stable release — dashboard, commands, pipelines
+     - Stable
    * - `v0.5.0 </nadzoring/v0.5.0/>`_
-     - Latest stable release — add new features and improvements
-     - Stable
+     - Unstable release — add new features and improvements
+     - Unstable
    * - `v0.4.0 </nadzoring/v0.4.0/>`_
-     - Latest stable release — add new features and improvements
-     - Stable
+     - Unstable release — add new features and improvements
+     - Unstable
    * - `v0.3.0 </nadzoring/v0.3.0/>`_
-     - Latest stable release — add new features and improvements
-     - Stable
+     - Unstable release — add new features and improvements
+     - Unstable
    * - `v0.2.2 </nadzoring/v0.2.2/>`_
-     - Stable release — add proxy support, update project design, enhance type safety
-     - Stable
+     - Unstable release — add proxy support, update project design, enhance type safety
+     - Unstable
    * - `v0.2.1 </nadzoring/v0.2.1/>`_
-     - Stable release — add dockerfile
-     - Stable
+     - Unstable release — add dockerfile
+     - Unstable
    * - `v0.2.0 </nadzoring/v0.2.0/>`_
-     - Stable 0.2 release — add unified timeout configuration, improve python api and abstractions, fix bugs
-     - Stable
+     - Unstable 0.2 release — add unified timeout configuration, improve python api and abstractions, fix bugs
+     - Unstable
    * - `v0.1.9 </nadzoring/v0.1.9/>`_
      - Legacy release — add more commands, add asyncio support, improve codestyle and python API
      - Legacy
@@ -48,10 +51,10 @@ Versions
      - Legacy release — fix issues and bugs and improve project API
      - Legacy
    * - `v0.1.7 </nadzoring/v0.1.7/>`_
-     - Stable release — add security command group and improve library API
-     - Stable
+     - Unstable release — add security command group and improve library API
+     - Unstable
    * - `v0.1.6 </nadzoring/v0.1.6/>`_
-     - Stable release — refactor core modules, improve library-mode
+     - Unstable release — refactor core modules, improve library-mode
      - Legacy
    * - `v0.1.5 </nadzoring/v0.1.5/>`_
      - Legacy release — small code API redesigning, typing improvements, UX improved
