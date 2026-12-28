@@ -12,6 +12,8 @@ from nadzoring.security.hash_tools import hash_file, hash_text
 from nadzoring.utils.decorators import common_cli_options
 from nadzoring.utils.timeout import TimeoutConfig
 
+_DEFAULT_TLS_PORT: int = 443
+
 
 @click.group(name="infosec")
 def infosec_group() -> None:
@@ -55,7 +57,7 @@ def hash_command(value: str | None, file_path: str | None, algorithm: str) -> li
 
 @infosec_group.command(name="crypto-audit")
 @common_cli_options(include_timeout=True)
-@click.option("--port", type=int, default=443, show_default=True, help="TLS port.")
+@click.option("--port", type=int, default=_DEFAULT_TLS_PORT, show_default=True, help="TLS port.")
 @click.argument("host")
 def crypto_audit_command(host: str, port: int, timeout_config: TimeoutConfig) -> list[dict[str, Any]]:
     """Audit a TLS endpoint against the configured cryptographic policy."""

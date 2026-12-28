@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import json
 import time
-import urllib.error
-import urllib.request
+import urllib
 from dataclasses import dataclass, field
+from urllib.error import HTTPError, URLError
+from urllib.request import Request
 
 from nadzoring.plugins.base import ConnectorBase, ConnectorCategory, ConnectorMeta
 from nadzoring.plugins.result import ProbeResult
 from nadzoring.utils.timeout import TimeoutConfig
+
+_HTTP_UNAUTHORIZED: int = 401
+_BODY_SNIPPET_LEN: int = 120
+_GITHUB_API_BASE: str = "https://api.github.com"
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -33,9 +38,18 @@ def _http_get_json(
         json.JSONDecodeError: If the body is not valid JSON.
         OSError: On socket-level failures.
     """
-    req = urllib.request.Request(url, headers=headers or {})
+    req = Request(url, headers=headers or {})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.status, json.loads(resp.read())
+
+
+def _registry_network_error(exc: OSError) -> ProbeResult:
+    """Map a registry network error to a probe result."""
+    if isinstance(exc, TimeoutError):
+        return ProbeResult(status="unreachable", error="Registry probe timed out")
+    if isinstance(exc, URLError):
+        return ProbeResult(status="unreachable", error=str(exc.reason))
+    return ProbeResult(status="error", error=str(exc))
 
 
 # ---------------------------------------------------------------------------
@@ -73,7 +87,8 @@ class DockerRegistryConnector(ConnectorBase):
         Returns:
             :class:`ProbeResult` with ``details["registry_url"]``.
         """
-        url = self.registry_url.rstrip("/") + "/v2/"
+        base_url = self.registry_url.rstrip("/")
+        url = f"{base_url}/v2/"
         headers: dict[str, str] = {}
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
@@ -87,14 +102,14 @@ class DockerRegistryConnector(ConnectorBase):
                 latency_ms=latency_ms,
                 details={"registry_url": self.registry_url, "http_status": status},
             )
-        except urllib.error.HTTPError as exc:
+        except HTTPError as exc:
             latency_ms = (time.perf_counter() - start) * 1000
             # 401 = registry is alive, auth required
-            if exc.code == 401:
+            if exc.code == _HTTP_UNAUTHORIZED:
                 return ProbeResult(
                     status="ok",
                     latency_ms=latency_ms,
-                    details={"registry_url": self.registry_url, "http_status": 401},
+                    details={"registry_url": self.registry_url, "http_status": _HTTP_UNAUTHORIZED},
                 )
             return ProbeResult(
                 status="error",
@@ -102,12 +117,8 @@ class DockerRegistryConnector(ConnectorBase):
                 error=f"Registry returned HTTP {exc.code}",
                 details={"http_status": exc.code},
             )
-        except TimeoutError:
-            return ProbeResult(status="unreachable", error="Registry probe timed out")
-        except urllib.error.URLError as exc:
-            return ProbeResult(status="unreachable", error=str(exc.reason))
         except OSError as exc:
-            return ProbeResult(status="error", error=str(exc))
+            return _registry_network_error(exc)
 
 
 # ---------------------------------------------------------------------------
@@ -143,8 +154,9 @@ class KubernetesConnector(ConnectorBase):
         Returns:
             :class:`ProbeResult` with ``details["api_url"]``.
         """
-        url = self.api_url.rstrip("/") + "/readyz"
-        req = urllib.request.Request(
+        base_url = self.api_url.rstrip("/")
+        url = f"{base_url}/readyz"
+        req = Request(
             url,
             headers={"Authorization": f"Bearer {self.token}"},
         )
@@ -159,15 +171,16 @@ class KubernetesConnector(ConnectorBase):
                         latency_ms=latency_ms,
                         details={"api_url": self.api_url},
                     )
+                snippet = body[:_BODY_SNIPPET_LEN]
                 return ProbeResult(
                     status="degraded",
                     latency_ms=latency_ms,
-                    error=f"Unexpected readyz body: {body[:120]}",
+                    error=f"Unexpected readyz body: {snippet}",
                     details={"api_url": self.api_url},
                 )
         except TimeoutError:
             return ProbeResult(status="unreachable", error="Kubernetes API probe timed out")
-        except urllib.error.URLError as exc:
+        except URLError as exc:
             return ProbeResult(status="unreachable", error=str(exc.reason))
         except OSError as exc:
             return ProbeResult(status="error", error=str(exc))
@@ -203,8 +216,6 @@ class GithubActionsConnector(ConnectorBase):
     token: str
     timeout_config: TimeoutConfig = field(default_factory=TimeoutConfig)
 
-    _API_BASE = "https://api.github.com"
-
     def probe(self) -> ProbeResult:
         """Fetch the latest workflow run and map its conclusion to a status.
 
@@ -212,7 +223,10 @@ class GithubActionsConnector(ConnectorBase):
             :class:`ProbeResult` with ``details["conclusion"]`` and
             ``details["run_url"]``.
         """
-        url = f"{self._API_BASE}/repos/{self.owner}/{self.repo}/actions/workflows/{self.workflow_id}/runs?per_page=1"
+        url = (
+            f"{_GITHUB_API_BASE}/repos/{self.owner}/{self.repo}"
+            f"/actions/workflows/{self.workflow_id}/runs?per_page=1"
+        )
         headers = {
             "Authorization": f"Bearer {self.token}",
             "Accept": "application/vnd.github+json",
@@ -222,7 +236,7 @@ class GithubActionsConnector(ConnectorBase):
             _, body = _http_get_json(url, headers=headers, timeout=self.timeout_config.read)
         except TimeoutError:
             return ProbeResult(status="unreachable", error="GitHub API probe timed out")
-        except urllib.error.URLError as exc:
+        except URLError as exc:
             return ProbeResult(status="unreachable", error=str(exc.reason))
         except OSError as exc:
             return ProbeResult(status="error", error=str(exc))
@@ -301,7 +315,7 @@ class GitlabCIConnector(ConnectorBase):
             _, pipelines = _http_get_json(url, headers=headers, timeout=self.timeout_config.read)
         except TimeoutError:
             return ProbeResult(status="unreachable", error="GitLab API probe timed out")
-        except urllib.error.URLError as exc:
+        except URLError as exc:
             return ProbeResult(status="unreachable", error=str(exc.reason))
         except OSError as exc:
             return ProbeResult(status="error", error=str(exc))
@@ -374,7 +388,8 @@ class JenkinsConnector(ConnectorBase):
         import base64
 
         job_path = "/job/".join(self.job_name.split("/"))
-        url = self.jenkins_url.rstrip("/") + f"/job/{job_path}/lastBuild/api/json"
+        base_url = self.jenkins_url.rstrip("/")
+        url = f"{base_url}/job/{job_path}/lastBuild/api/json"
         credentials = base64.b64encode(f"{self.username}:{self.api_token}".encode()).decode()
         headers = {"Authorization": f"Basic {credentials}"}
 
@@ -383,7 +398,7 @@ class JenkinsConnector(ConnectorBase):
             _, body = _http_get_json(url, headers=headers, timeout=self.timeout_config.read)
         except TimeoutError:
             return ProbeResult(status="unreachable", error="Jenkins probe timed out")
-        except urllib.error.URLError as exc:
+        except URLError as exc:
             return ProbeResult(status="unreachable", error=str(exc.reason))
         except OSError as exc:
             return ProbeResult(status="error", error=str(exc))

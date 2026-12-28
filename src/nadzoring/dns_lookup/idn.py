@@ -17,7 +17,7 @@ def _to_unicode(value: str) -> tuple[str | None, str | None]:
     """Decode a Punycode name to Unicode, returning an error token on failure."""
     try:
         return value.encode("ascii").decode("idna"), None
-    except (UnicodeError, UnicodeDecodeError) as exc:
+    except UnicodeError as exc:
         return None, str(exc)
 
 
@@ -42,15 +42,15 @@ def convert_idn(value: str) -> dict[str, Any]:
         }
 
     ascii_value, ascii_error = _to_ascii(normalized)
-    if ascii_value is not None:
-        unicode_value, unicode_error = _to_unicode(ascii_value)
-    else:
+    if ascii_value is None:
         unicode_value, unicode_error = None, ascii_error
+    else:
+        unicode_value, unicode_error = _to_unicode(ascii_value)
 
     error = ascii_error or unicode_error
     return {
         "input": normalized,
-        "unicode": unicode_value if unicode_value is not None else normalized,
+        "unicode": normalized if unicode_value is None else unicode_value,
         "ascii": ascii_value,
         "changed": bool(ascii_value is not None and unicode_value is not None and ascii_value != unicode_value),
         "error": error,

@@ -39,10 +39,13 @@ def _path_rows(target: str, hops: list[TraceHop]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for hop in hops:
         rtts = [round(value, 2) for value in hop.rtt_ms if value is not None]
+        node = hop.ip or "*"
+        if hop.host and hop.ip and hop.host != hop.ip:
+            node = f"{hop.host} ({hop.ip})"
         rows.append({
             "stage": "path",
             "step": hop.hop,
-            "node": f"{hop.host} ({hop.ip})" if hop.host and hop.ip and hop.host != hop.ip else (hop.ip or "*"),
+            "node": node,
             "status": "ok" if hop.ip else "timeout",
             "detail": ", ".join(f"{value} ms" for value in rtts) or "*",
         })

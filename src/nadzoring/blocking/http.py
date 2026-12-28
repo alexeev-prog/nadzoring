@@ -30,7 +30,30 @@ from nadzoring.utils.timeout import (
 
 logger: Logger = get_logger(__name__)
 
-_BLOCK_STATUSES: frozenset[int] = frozenset({403, 451})
+_CHUNK_SIZE: int = 8192
+_LEGAL_BLOCK_CODE: int = 451
+_BODY_PREVIEW_LIMIT: int = 512
+_HTTPS_PORT: int = 443
+_HTTP_PORT: int = 80
+_BLOCK_STATUSES: frozenset[int] = frozenset((403, 451))
+
+
+def _elapsed_ms(start: float) -> float:
+    """Return rounded elapsed milliseconds since *start*."""
+    return round((perf_counter() - start) * 1000, 2)
+
+
+def _request_error_prefix(exc: Exception) -> str:
+    """Return the error prefix used for a request exception."""
+    if isinstance(exc, requests.exceptions.SSLError):
+        return "TLS error"
+    if isinstance(exc, requests.exceptions.Timeout):
+        return "Timeout"
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        return "Connection error"
+    if isinstance(exc, requests.exceptions.RequestException):
+        return "Request error"
+    return "Response error"
 
 
 def _empty_attempt(url: str, error: str, duration_ms: float | None = None) -> HttpAttempt:
@@ -101,7 +124,7 @@ def _process_response(response: requests.Response, url: str, start: float) -> Ht
     """Read a bounded body and classify the response."""
     chunks: list[bytes] = []
     size = 0
-    for chunk in response.iter_content(chunk_size=8192):
+    for chunk in response.iter_content(chunk_size=_CHUNK_SIZE):
         if not chunk:
             continue
         chunks.append(chunk)
@@ -114,9 +137,14 @@ def _process_response(response: requests.Response, url: str, start: float) -> Ht
     content_type = response.headers.get("Content-Type", "")
     final_url = str(response.url)
     block_host = _is_block_host(final_url)
-    legal = response.status_code == 451
+    legal = response.status_code == _LEGAL_BLOCK_CODE
     block_page = legal or block_host or (bool(markers) and response.status_code in _BLOCK_STATUSES)
-    status = "legal_block" if legal else ("blocked" if block_page else "ok")
+    if legal:
+        status = "legal_block"
+    elif block_page:
+        status = "blocked"
+    else:
+        status = "ok"
     return {
         "url": url,
         "status": status,
@@ -126,8 +154,8 @@ def _process_response(response: requests.Response, url: str, start: float) -> Ht
         "markers": markers,
         "server": response.headers.get("Server"),
         "content_type": content_type or None,
-        "body_preview": body[:512],
-        "duration_ms": round((perf_counter() - start) * 1000, 2),
+        "body_preview": body[:_BODY_PREVIEW_LIMIT],
+        "duration_ms": _elapsed_ms(start),
         "error": None,
     }
 
@@ -148,16 +176,8 @@ def _fetch(url: str, timeout_config: TimeoutConfig) -> HttpAttempt:
     try:
         response = _request(url, timeout_config)
         return _process_response(response, url, start)
-    except requests.exceptions.SSLError as exc:
-        return _empty_attempt(url, f"TLS error: {exc}", round((perf_counter() - start) * 1000, 2))
-    except requests.exceptions.Timeout as exc:
-        return _empty_attempt(url, f"Timeout: {exc}", round((perf_counter() - start) * 1000, 2))
-    except requests.exceptions.ConnectionError as exc:
-        return _empty_attempt(url, f"Connection error: {exc}", round((perf_counter() - start) * 1000, 2))
-    except requests.exceptions.RequestException as exc:
-        return _empty_attempt(url, f"Request error: {exc}", round((perf_counter() - start) * 1000, 2))
-    except (OSError, ValueError) as exc:
-        return _empty_attempt(url, f"Response error: {exc}", round((perf_counter() - start) * 1000, 2))
+    except (requests.exceptions.RequestException, OSError, ValueError) as exc:
+        return _empty_attempt(url, f"{_request_error_prefix(exc)}: {exc}", _elapsed_ms(start))
     finally:
         if response is not None:
             response.close()
@@ -187,7 +207,8 @@ def _classify(https: HttpAttempt, http: HttpAttempt) -> LayerReport:
         )
     if https["status"] == "blocked" or http["status"] == "blocked":
         markers = sorted(set(https["markers"] + http["markers"]))
-        evidence = f"Block-page markers: {', '.join(markers)}" if markers else "Response points to a block-page host."
+        markers_text = ", ".join(markers)
+        evidence = f"Block-page markers: {markers_text}" if markers else "Response points to a block-page host."
         return _layer(
             "blocked",
             "http_blockpage",
@@ -243,8 +264,9 @@ def check_http(
         layer = _layer("error", "http_invalid_target", str(exc), "high")
         return {"layer": layer, "target": target, "https": https, "http": http}
 
-    https_url = build_url(normalized, scheme="https", port=normalized.port if normalized.scheme == "https" else 443)
-    http_url = build_url(normalized, scheme="http", port=80)
+    https_port = normalized.port if normalized.scheme == "https" else _HTTPS_PORT
+    https_url = build_url(normalized, scheme="https", port=https_port)
+    http_url = build_url(normalized, scheme="http", port=_HTTP_PORT)
 
     try:
         with timeout_context(config):
@@ -253,7 +275,7 @@ def check_http(
                 _fetch(http_url, config) if check_plain_http else _empty_attempt(http_url, "plain HTTP probe disabled")
             )
     except OperationTimeoutError:
-        duration = round((perf_counter() - start) * 1000, 2)
+        duration = _elapsed_ms(start)
         layer = _layer("error", "http_timeout", "HTTP probe exceeded its lifetime timeout.", "high", duration)
         return {
             "layer": layer,
@@ -263,5 +285,5 @@ def check_http(
         }
 
     layer = _classify(https, http)
-    layer["duration_ms"] = round((perf_counter() - start) * 1000, 2)
+    layer["duration_ms"] = _elapsed_ms(start)
     return {"layer": layer, "target": target, "https": https, "http": http}

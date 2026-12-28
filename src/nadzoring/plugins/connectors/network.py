@@ -48,11 +48,12 @@ class PingConnector(ConnectorBase):
         from nadzoring.network_base.ping_address import ping_addr
 
         results = [{"address": addr, "is_pinged": ping_addr(addr)} for addr in self.addresses]
-        failed = [r["address"] for r in results if not r["is_pinged"]]
+        failed = [row["address"] for row in results if not row["is_pinged"]]
         if failed:
+            failed_text = ", ".join(str(address) for address in failed)
             return ProbeResult(
                 status="degraded" if len(failed) < len(results) else "unreachable",
-                error=f"Unreachable: {', '.join(str(a) for a in failed)}",
+                error=f"Unreachable: {failed_text}",
                 details={"data": results},
             )
         return _ok(results)
@@ -101,7 +102,7 @@ class TracerouteConnector(ConnectorBase):
             )
             results.append({
                 "target": target,
-                "hops": [asdict(h) for h in hops],
+                "hops": [asdict(hop) for hop in hops],
             })
 
         return ProbeResult(status="ok", details={"data": results})
@@ -158,9 +159,17 @@ class PortScanConnector(ConnectorBase):
                 if start_s.isdigit() and end_s.isdigit():
                     port_range = (int(start_s), int(end_s))
                 else:
-                    custom_ports = [int(p) for p in spec.replace(" ", "").split(",") if p.isdigit()]
+                    custom_ports = [
+                        int(port_text)
+                        for port_text in spec.replace(" ", "").split(",")
+                        if port_text.isdigit()
+                    ]
             else:
-                custom_ports = [int(p) for p in spec.replace(" ", "").split(",") if p.isdigit()]
+                custom_ports = [
+                    int(port_text)
+                    for port_text in spec.replace(" ", "").split(",")
+                    if port_text.isdigit()
+                ]
 
         config = ScanConfig(
             targets=self.targets,
@@ -172,7 +181,7 @@ class PortScanConnector(ConnectorBase):
             max_workers=self.workers,
         )
         results = scan_ports(config)
-        return _ok([asdict(r) for r in results])
+        return _ok([asdict(row) for row in results])
 
 
 # ---------------------------------------------------------------------------
@@ -230,12 +239,12 @@ class HttpPingConnector(ConnectorBase):
             return _err("; ".join(errors))
 
         avg_ms: float | None = None
-        total_values: list[float] = [float(r["total_ms"]) for r in results if r.get("total_ms") is not None]
+        total_values: list[float] = [float(row["total_ms"]) for row in results if row.get("total_ms") is not None]
         if total_values:
             avg_ms = sum(total_values) / len(total_values)
 
         return ProbeResult(
-            status="ok" if not errors else "degraded",
+            status="degraded" if errors else "ok",
             latency_ms=avg_ms,
             error="; ".join(errors) if errors else None,
             details={"data": results},
@@ -281,7 +290,7 @@ class WhoisConnector(ConnectorBase):
         if errors and not results:
             return _err("; ".join(errors))
         return ProbeResult(
-            status="ok" if not errors else "degraded",
+            status="degraded" if errors else "ok",
             error="; ".join(errors) if errors else None,
             details={"data": results},
         )
@@ -320,15 +329,15 @@ class GeolocationConnector(ConnectorBase):
         errors = []
         for ip in self.ip_addresses:
             res = geo_ip(ip)
-            if not res:
-                errors.append(f"{ip}: geolocation lookup failed or empty result")
-            else:
+            if res:
                 results.append(res)
+            else:
+                errors.append(f"{ip}: geolocation lookup failed or empty result")
 
         if errors and not results:
             return _err("; ".join(errors))
         return ProbeResult(
-            status="ok" if not errors else "degraded",
+            status="degraded" if errors else "ok",
             error="; ".join(errors) if errors else None,
             details={"data": results},
         )
@@ -459,63 +468,65 @@ class TlsCertConnector(ConnectorBase):
     timeout_config: TimeoutConfig = field(default_factory=TimeoutConfig)
 
     def probe(self) -> ProbeResult:
-        import socket
         import ssl
         import time
-        from datetime import UTC, datetime
 
         context = ssl.create_default_context()
         start = time.perf_counter()
 
-        def handshake() -> ProbeResult:
-            """Read the peer certificate and assess its expiry."""
-            with (
-                socket.create_connection(
-                    (self.host, self.port),
-                    timeout=self.timeout_config.connect,
-                ) as raw_sock,
-                context.wrap_socket(raw_sock, server_hostname=self.host) as tls_sock,
-            ):
-                latency_ms = (time.perf_counter() - start) * 1000
-                cert_raw = tls_sock.getpeercert()
-                if not cert_raw:
-                    return _err("No TLS peer certificate received")
-                cert: dict[str, Any] = dict(cert_raw)
-
-            not_after = str(cert.get("notAfter", ""))
-            expiry = datetime.strptime(not_after, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=UTC)
-            days_left = (expiry - datetime.now(UTC)).days
-            subject_pairs: list[tuple[str, str]] = [
-                (str(attr[0]), str(attr[1])) for rdn in (cert.get("subject") or ()) for attr in rdn
-            ]
-            subject = dict(subject_pairs)
-
-            details: dict[str, Any] = {"expiry_days": days_left, "subject": subject}
-
-            if days_left <= 0:
-                return ProbeResult(
-                    status="error",
-                    latency_ms=latency_ms,
-                    error="TLS certificate has expired",
-                    details=details,
-                )
-            if days_left <= self.warn_days:
-                return ProbeResult(
-                    status="degraded",
-                    latency_ms=latency_ms,
-                    error=f"Certificate expires in {days_left} days",
-                    details=details,
-                )
-            return ProbeResult(status="ok", latency_ms=latency_ms, details=details)
-
         try:
-            return handshake()
+            return self._handshake(context, start)
         except ssl.SSLCertVerificationError as exc:
             return _err(f"Certificate verification failed: {exc}")
         except TimeoutError:
             return ProbeResult(status="unreachable", error="TLS handshake timed out")
         except OSError as exc:
             return _err(str(exc))
+
+    def _handshake(self, context: Any, start: float) -> ProbeResult:
+        """Read the peer certificate and assess its expiry."""
+        import socket
+        import time
+        from datetime import UTC, datetime
+
+        with (
+            socket.create_connection(
+                (self.host, self.port),
+                timeout=self.timeout_config.connect,
+            ) as raw_sock,
+            context.wrap_socket(raw_sock, server_hostname=self.host) as tls_sock,
+        ):
+            latency_ms = (time.perf_counter() - start) * 1000
+            cert_raw = tls_sock.getpeercert()
+            if not cert_raw:
+                return _err("No TLS peer certificate received")
+            cert: dict[str, Any] = dict(cert_raw)
+
+        not_after = str(cert.get("notAfter", ""))
+        expiry = datetime.strptime(not_after, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=UTC)
+        days_left = (expiry - datetime.now(UTC)).days
+        subject_pairs: list[tuple[str, str]] = [
+            (str(attr[0]), str(attr[1])) for rdn in (cert.get("subject") or ()) for attr in rdn
+        ]
+        subject = dict(subject_pairs)
+
+        details: dict[str, Any] = {"expiry_days": days_left, "subject": subject}
+
+        if days_left <= 0:
+            return ProbeResult(
+                status="error",
+                latency_ms=latency_ms,
+                error="TLS certificate has expired",
+                details=details,
+            )
+        if days_left <= self.warn_days:
+            return ProbeResult(
+                status="degraded",
+                latency_ms=latency_ms,
+                error=f"Certificate expires in {days_left} days",
+                details=details,
+            )
+        return ProbeResult(status="ok", latency_ms=latency_ms, details=details)
 
 
 # ---------------------------------------------------------------------------

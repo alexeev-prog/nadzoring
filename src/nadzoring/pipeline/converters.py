@@ -6,14 +6,15 @@ import json
 import math
 import re
 import shlex
+from functools import partial
 from typing import Any
 
 from nadzoring._native import RUNTIMES, dispatch
 from nadzoring.pipeline.schema import matrix_combinations as _matrix_combinations
-from nadzoring.utils.yaml_compat import safe_dump
+from nadzoring.utils import yaml_compat
 
 SUPPORTED_CI_TARGETS: tuple[str, ...] = ("github", "gitlab")
-_IGNORED_PARAMS: frozenset[str] = frozenset({
+_IGNORED_PARAMS: frozenset[str] = frozenset((
     "watch",
     "output",
     "save",
@@ -21,7 +22,9 @@ _IGNORED_PARAMS: frozenset[str] = frozenset({
     "proxy",
     "quiet",
     "verbose",
-})
+))
+_SLUG_MAX_LENGTH: int = 48
+_NAME_KEY = "name"
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9_-]+")
 _ENV_RE = re.compile(r"[^A-Za-z0-9_]+")
 _MATRIX_RE = re.compile(r"\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}")
@@ -29,28 +32,224 @@ _TEMPLATE_RE = re.compile(r"\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}")
 _SHELL_VAR_RE = re.compile(r"\$\{NADZORING_[A-Z0-9_]+\}")
 
 
-def _slug_python(value: str, fallback: str = "stage") -> str:
-    """Return a safe identifier with the pure-Python fallback."""
-    cleaned = _SLUG_RE.sub("-", value.strip().lower()).strip("-_")
-    if cleaned and cleaned[0].isdigit():
-        cleaned = f"stage-{cleaned}"
-    return cleaned[:48] or fallback
+class _PipelineSupport:
+    """Internal helpers for CI pipeline conversion."""
+
+    def slug_python(self, value: str, fallback: str = "stage") -> str:
+        """Return a safe identifier with the pure-Python fallback."""
+        cleaned = _SLUG_RE.sub("-", value.strip().lower()).strip("-_")
+        if cleaned and cleaned[0].isdigit():
+            cleaned = f"stage-{cleaned}"
+        return cleaned[:_SLUG_MAX_LENGTH] or fallback
+
+    def env_key_python(self, prefix: str, key: str) -> str:
+        """Return an environment variable name with the pure-Python fallback."""
+        cleaned = _ENV_RE.sub("_", key.strip()).strip("_").upper()
+        suffix = cleaned or "VALUE"
+        return f"{prefix}_{suffix}"
+
+    def replace_template_match(self, match: re.Match[str], *, warnings: set[str]) -> str:
+        """Convert one input or variable template placeholder."""
+        expression = match.group(1)
+        namespace, _, name = expression.partition(".")
+        if name and namespace == "inputs":
+            template_variable = _env_key("NADZORING_INPUT", name)
+            return f"${{{template_variable}}}"
+        if name and namespace == "variables":
+            template_variable = _env_key("NADZORING_VAR", name)
+            return f"${{{template_variable}}}"
+        warnings.add(expression)
+        return ""
+
+    def append_param(self, argv: list[str], param: dict[str, Any], value: Any) -> None:
+        """Append one Click parameter's converted tokens to an argv list."""
+        name = str(param.get(_NAME_KEY) or "")
+        option = str(param.get("long_opt") or f"--{name}")
+        if param.get("kind") == "argument":
+            self.append_values(argv, option, value, include_option=False)
+        elif param.get("is_flag"):
+            if _flag_enabled(value):
+                argv.append(option)
+        else:
+            self.append_values(argv, option, value, include_option=True)
+
+    def append_values(
+        self,
+        argv: list[str],
+        option: str,
+        value: Any,
+        *,
+        include_option: bool,
+    ) -> None:
+        """Append filtered values, optionally preceded by an option token."""
+        for item in _param_items(value):
+            if item is None or (isinstance(item, str) and not item):
+                continue
+            if include_option:
+                argv.append(option)
+            argv.append(_cli_text(item))
+
+    def collect_stage_metadata(self, raw_stages: Any) -> list[dict[str, str]]:
+        """Collect unique named stages from stored pipeline metadata."""
+        metadata: list[dict[str, str]] = []
+        seen: set[str] = set()
+        if not isinstance(raw_stages, list):
+            return metadata
+        for item in raw_stages:
+            if not (isinstance(item, dict) and isinstance(item.get(_NAME_KEY), str) and item[_NAME_KEY].strip()):
+                continue
+            name = item[_NAME_KEY].strip()
+            if name in seen:
+                continue
+            seen.add(name)
+            metadata.append({_NAME_KEY: name, "description": str(item.get("description") or "")})
+        return metadata
+
+    def pipeline_mappings(self, pipeline: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Extract typed input and variable mappings from a pipeline document."""
+        raw_inputs = pipeline.get("inputs")
+        raw_variables = pipeline.get("variables")
+        inputs: dict[str, Any] = raw_inputs if isinstance(raw_inputs, dict) else {}
+        variables: dict[str, Any] = raw_variables if isinstance(raw_variables, dict) else {}
+        return inputs, variables
+
+    def timeout_minutes(self, value: Any) -> int | None:
+        """Convert a positive timeout in seconds to whole minutes."""
+        if isinstance(value, int | float) and not isinstance(value, bool) and value > 0:
+            return max(1, math.ceil(float(value) / 60))
+        return None
+
+    def github_env(
+        self,
+        inputs: dict[str, Any],
+        variables: dict[str, Any],
+    ) -> tuple[dict[str, str], dict[str, Any]]:
+        """Build workflow environment variables and workflow_dispatch metadata."""
+        env: dict[str, str] = {}
+        for env_input in inputs:
+            input_text = str(env_input)
+            input_variable = _env_key("NADZORING_INPUT", input_text)
+            env[input_variable] = f"${{{{ inputs.{input_text} }}}}"
+        for variable_name, variable_value in variables.items():
+            env[_env_key("NADZORING_VAR", str(variable_name))] = _cli_text(variable_value)
+        dispatch: dict[str, Any] = {}
+        if inputs:
+            dispatch["inputs"] = {
+                str(input_name): {
+                    "description": f"Pipeline input {input_name}",
+                    "required": False,
+                    "default": _cli_text(input_value),
+                    "type": "string",
+                }
+                for input_name, input_value in inputs.items()
+            }
+        return env, dispatch
+
+    def github_stage_job(
+        self,
+        stage: dict[str, Any],
+        position: int,
+        used_jobs: set[str],
+        index: dict[str, dict[str, Any]],
+        warnings: set[str],
+        *,
+        previous_job: str | None,
+        timeout_minutes: int | None,
+        default_runtime: str = "auto",
+    ) -> tuple[str, dict[str, Any]]:
+        """Build one GitHub Actions job for a pipeline stage."""
+        job_id = _unique_id(_slug(stage[_NAME_KEY]), used_jobs, f"stage-{position}")
+        steps: list[dict[str, Any]] = [
+            {"uses": "actions/checkout@v4"},
+            {"uses": "actions/setup-python@v5", "with": {"python-version": "3.12"}},
+            {"name": "Install Nadzoring", "run": "python -m pip install --upgrade pip nadzoring"},
+        ]
+        for record in _job_steps(
+            stage,
+            index,
+            warnings,
+            target="github",
+            default_runtime=default_runtime,
+        ):
+            step: dict[str, Any] = {"name": record["name"], "run": record["script"]}
+            if record["continue_on_error"]:
+                step["continue-on-error"] = True
+            if record["timeout_minutes"]:
+                step["timeout-minutes"] = record["timeout_minutes"]
+            steps.append(step)
+        job: dict[str, Any] = {
+            "name": stage["name"],
+            "runs-on": "ubuntu-latest",
+            "steps": steps,
+        }
+        if previous_job is not None:
+            job["needs"] = [previous_job]
+        if timeout_minutes is not None:
+            job["timeout-minutes"] = timeout_minutes
+        return job_id, job
+
+    def gitlab_env(self, inputs: dict[str, Any], variables: dict[str, Any]) -> dict[str, str]:
+        """Build GitLab CI/CD environment variables."""
+        env: dict[str, str] = {}
+        for input_name, input_value in inputs.items():
+            env[_env_key("NADZORING_INPUT", str(input_name))] = _cli_text(input_value)
+        for variable_name, variable_value in variables.items():
+            env[_env_key("NADZORING_VAR", str(variable_name))] = _cli_text(variable_value)
+        return env
+
+    def gitlab_jobs(
+        self,
+        plan: list[dict[str, Any]],
+        index: dict[str, dict[str, Any]],
+        warnings: set[str],
+        *,
+        default_runtime: str,
+        timeout_minutes: int | None,
+    ) -> tuple[list[str], dict[str, Any]]:
+        """Build GitLab stage ids and jobs for a pipeline plan."""
+        used_stages: set[str] = set()
+        used_jobs: set[str] = set()
+        stage_ids: list[str] = []
+        jobs: dict[str, Any] = {}
+        previous_job: str | None = None
+        for position, stage in enumerate(plan, start=1):
+            stage_id = _unique_id(_slug(stage[_NAME_KEY]), used_stages, f"stage-{position}")
+            stage_ids.append(stage_id)
+            job_id = _unique_id(f"nadzoring-{stage_id}", used_jobs, f"job-{position}")
+            records = _job_steps(
+                stage,
+                index,
+                warnings,
+                target="gitlab",
+                default_runtime=default_runtime,
+            )
+            scripts = [record["script"] for record in records] or ["echo 'No steps in this stage'"]
+            job: dict[str, Any] = {
+                "stage": stage_id,
+                "image": "python:3.12-slim",
+                "before_script": ["python -m pip install --upgrade pip nadzoring"],
+                "script": scripts,
+            }
+            if previous_job is not None:
+                job["needs"] = [previous_job]
+            if timeout_minutes is not None:
+                job["timeout"] = f"{timeout_minutes}m"
+            jobs[job_id] = job
+            previous_job = job_id
+        return stage_ids, jobs
+
+
+_SUPPORT = _PipelineSupport()
 
 
 def _slug(value: str, fallback: str = "stage") -> str:
     """Return a lowercase identifier safe for YAML job keys and filenames."""
-    return dispatch("slugify", _slug_python, value, fallback)
-
-
-def _env_key_python(prefix: str, key: str) -> str:
-    """Return an environment variable name with the pure-Python fallback."""
-    cleaned = _ENV_RE.sub("_", key.strip()).strip("_").upper()
-    return f"{prefix}_{cleaned or 'VALUE'}"
+    return dispatch("slugify", _SUPPORT.slug_python, value, fallback)
 
 
 def _env_key(prefix: str, key: str) -> str:
     """Return a stable environment variable name for an input or variable."""
-    return dispatch("env_key", _env_key_python, prefix, key)
+    return dispatch("env_key", _SUPPORT.env_key_python, prefix, key)
 
 
 def _cli_text(value: Any) -> str:
@@ -82,16 +281,8 @@ def _apply_matrix(value: Any, combo: dict[str, Any] | None) -> Any:
 def _replace_templates(value: Any, warnings: set[str]) -> Any:
     """Convert input/variable templates to shell variables and record others."""
     if isinstance(value, str):
-        def replace(match: re.Match[str]) -> str:
-            expression = match.group(1)
-            namespace, _, name = expression.partition(".")
-            if name and namespace == "inputs":
-                return "${" + _env_key("NADZORING_INPUT", name) + "}"
-            if name and namespace == "variables":
-                return "${" + _env_key("NADZORING_VAR", name) + "}"
-            warnings.add(expression)
-            return ""
-        return _TEMPLATE_RE.sub(replace, value)
+        replacement = partial(_SUPPORT.replace_template_match, warnings=warnings)
+        return _TEMPLATE_RE.sub(replacement, value)
     if isinstance(value, list):
         return [_replace_templates(item, warnings) for item in value]
     if isinstance(value, dict):
@@ -99,14 +290,9 @@ def _replace_templates(value: Any, warnings: set[str]) -> Any:
     return value
 
 
-def _shlex_quote_python(value: str) -> str:
-    """Quote a shell token with the pure-Python fallback."""
-    return shlex.quote(value)
-
-
 def _quote(value: str) -> str:
     """Quote a shell token using the native helper when available."""
-    return dispatch("shlex_quote", _shlex_quote_python, value)
+    return dispatch("shlex_quote", shlex.quote, value)
 
 
 def _shell_value(value: Any) -> str:
@@ -154,24 +340,6 @@ def _param_items(value: Any) -> list[Any]:
     return value if isinstance(value, list) else [value]
 
 
-def _append_param(argv: list[str], param: dict[str, Any], value: Any) -> None:
-    """Append one Click parameter's converted tokens to an argv list."""
-    name = str(param.get("name") or "")
-    if param.get("kind") == "argument":
-        for item in _param_items(value):
-            if item is None or (isinstance(item, str) and not item):
-                continue
-            argv.append(_cli_text(item))
-    elif param.get("is_flag"):
-        if _flag_enabled(value):
-            argv.append(str(param.get("long_opt") or f"--{name}"))
-    else:
-        for item in _param_items(value):
-            if item is None or (isinstance(item, str) and not item):
-                continue
-            argv.extend([str(param.get("long_opt") or f"--{name}"), _cli_text(item)])
-
-
 def _command_argv(
     step: dict[str, Any],
     values: dict[str, Any],
@@ -181,16 +349,18 @@ def _command_argv(
     command_id = str(step.get("command") or "").strip()
     entry = index.get(command_id)
     if entry is None:
-        raise ValueError(f"Unknown pipeline command: {command_id or '<empty>'}")
+        display_command = command_id or "<empty>"
+        raise ValueError(f"Unknown pipeline command: {display_command}")
     argv = ["python", "-m", "nadzoring", *(str(part) for part in entry.get("path") or command_id.split())]
-    for param in entry.get("params") or []:
-        name = str(param.get("name") or "")
+    params = entry.get("params") or []
+    for param in params:
+        name = str(param.get(_NAME_KEY) or "")
         if not name or param.get("hidden") or name in _IGNORED_PARAMS:
             continue
-        _append_param(argv, param, values.get(name))
+        _SUPPORT.append_param(argv, param, values.get(name))
     if entry.get("supports_output"):
         argv.extend(["--output", "json"])
-    if any(str(param.get("name")) == "no_color" for param in entry.get("params") or []):
+    if any(str(option.get(_NAME_KEY)) == "no_color" for option in params):
         argv.append("--no-color")
     return argv
 
@@ -230,25 +400,9 @@ def _step_script(
     if step.get("continue_on_error") and target == "gitlab":
         command = f"(\n{command}\n) || true"
     if step.get("condition"):
-        warnings.add(f"condition on step {step.get('id') or '?'} was not translated")
+        step_id = step.get("id") or "?"
+        warnings.add(f"condition on step {step_id} was not translated")
     return command
-
-
-def _collect_stage_metadata(raw_stages: Any) -> list[dict[str, str]]:
-    """Collect unique named stages from stored pipeline metadata."""
-    metadata: list[dict[str, str]] = []
-    seen: set[str] = set()
-    if not isinstance(raw_stages, list):
-        return metadata
-    for item in raw_stages:
-        if not (isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip()):
-            continue
-        name = item["name"].strip()
-        if name in seen:
-            continue
-        seen.add(name)
-        metadata.append({"name": name, "description": str(item.get("description") or "")})
-    return metadata
 
 
 def _stage_plan(pipeline: dict[str, Any]) -> list[dict[str, Any]]:
@@ -270,25 +424,33 @@ def _stage_plan(pipeline: dict[str, Any]) -> list[dict[str, Any]]:
                 "steps": steps,
             })
         return plan
-    metadata = _collect_stage_metadata(raw_stages)
+    metadata = _SUPPORT.collect_stage_metadata(raw_stages)
     flat = [item for item in raw_steps or [] if isinstance(item, dict)] if isinstance(raw_steps, list) else []
-    default_stage = metadata[0]["name"] if metadata else "main"
-    known = {item["name"] for item in metadata}
-    for step in flat:
-        stage_name = str(step.get("stage") or default_stage)
+    default_stage = metadata[0][_NAME_KEY] if metadata else "main"
+    known = {item[_NAME_KEY] for item in metadata}
+    for flat_step in flat:
+        stage_name = str(flat_step.get("stage") or default_stage)
         if stage_name not in known:
-            metadata.append({"name": stage_name, "description": ""})
+            metadata.append({_NAME_KEY: stage_name, "description": ""})
             known.add(stage_name)
     if not metadata:
-        metadata.append({"name": "main", "description": ""})
-    valid_steps = [step for step in flat if step.get("values") is None or isinstance(step.get("values"), dict)]
+        metadata.append({_NAME_KEY: "main", "description": ""})
+    valid_steps = [
+        candidate
+        for candidate in flat
+        if candidate.get("values") is None or isinstance(candidate.get("values"), dict)
+    ]
     return [
         {
-            "name": item["name"],
-            "description": item["description"],
-            "steps": [step for step in valid_steps if str(step.get("stage") or default_stage) == item["name"]],
+            _NAME_KEY: metadata_item[_NAME_KEY],
+            "description": metadata_item["description"],
+            "steps": [
+                stage_step
+                for stage_step in valid_steps
+                if str(stage_step.get("stage") or default_stage) == metadata_item[_NAME_KEY]
+            ],
         }
-        for item in metadata
+        for metadata_item in metadata
     ]
 
 
@@ -319,7 +481,8 @@ def _job_steps(
         for combo in _matrix_combinations(step):
             suffix = ""
             if combo:
-                suffix = " [" + ", ".join(f"{key}={value}" for key, value in combo.items()) + "]"
+                assignments = ", ".join(f"{key}={value}" for key, value in combo.items())
+                suffix = f" [{assignments}]"
             script = _step_script(
                 step,
                 combo,
@@ -330,83 +493,12 @@ def _job_steps(
             )
             timeout = step.get("timeout")
             records.append({
-                "name": f"{label}{suffix}",
+                _NAME_KEY: f"{label}{suffix}",
                 "script": script,
                 "continue_on_error": bool(step.get("continue_on_error")),
-                "timeout_minutes": (
-                    max(1, math.ceil(float(timeout) / 60))
-                    if isinstance(timeout, int | float) and not isinstance(timeout, bool) and timeout > 0
-                    else None
-                ),
+                "timeout_minutes": _SUPPORT.timeout_minutes(timeout),
             })
     return records
-
-
-def _github_env(
-    inputs: dict[str, Any],
-    variables: dict[str, Any],
-) -> tuple[dict[str, str], dict[str, Any]]:
-    """Build workflow environment variables and workflow_dispatch metadata."""
-    env: dict[str, str] = {}
-    for key in inputs:
-        env[_env_key("NADZORING_INPUT", str(key))] = "${{ inputs." + str(key) + " }}"
-    for key, value in variables.items():
-        env[_env_key("NADZORING_VAR", str(key))] = _cli_text(value)
-    dispatch: dict[str, Any] = {}
-    if inputs:
-        dispatch["inputs"] = {
-            str(key): {
-                "description": f"Pipeline input {key}",
-                "required": False,
-                "default": _cli_text(value),
-                "type": "string",
-            }
-            for key, value in inputs.items()
-        }
-    return env, dispatch
-
-
-def _github_stage_job(
-    stage: dict[str, Any],
-    position: int,
-    used_jobs: set[str],
-    index: dict[str, dict[str, Any]],
-    warnings: set[str],
-    *,
-    previous_job: str | None,
-    timeout_minutes: int | None,
-    default_runtime: str = "auto",
-) -> tuple[str, dict[str, Any]]:
-    """Build one GitHub Actions job for a pipeline stage."""
-    job_id = _unique_id(_slug(stage["name"]), used_jobs, f"stage-{position}")
-    steps: list[dict[str, Any]] = [
-        {"uses": "actions/checkout@v4"},
-        {"uses": "actions/setup-python@v5", "with": {"python-version": "3.12"}},
-        {"name": "Install Nadzoring", "run": "python -m pip install --upgrade pip nadzoring"},
-    ]
-    for record in _job_steps(
-        stage,
-        index,
-        warnings,
-        target="github",
-        default_runtime=default_runtime,
-    ):
-        step: dict[str, Any] = {"name": record["name"], "run": record["script"]}
-        if record["continue_on_error"]:
-            step["continue-on-error"] = True
-        if record["timeout_minutes"]:
-            step["timeout-minutes"] = record["timeout_minutes"]
-        steps.append(step)
-    job: dict[str, Any] = {
-        "name": stage["name"],
-        "runs-on": "ubuntu-latest",
-        "steps": steps,
-    }
-    if previous_job is not None:
-        job["needs"] = [previous_job]
-    if timeout_minutes is not None:
-        job["timeout-minutes"] = timeout_minutes
-    return job_id, job
 
 
 def _github_content(
@@ -416,14 +508,11 @@ def _github_content(
     warnings: set[str],
 ) -> str:
     """Render a GitHub Actions workflow document."""
-    name = str(pipeline.get("name") or "pipeline").strip() or "pipeline"
-    raw_inputs = pipeline.get("inputs")
-    raw_variables = pipeline.get("variables")
-    inputs: dict[str, Any] = raw_inputs if isinstance(raw_inputs, dict) else {}
-    variables: dict[str, Any] = raw_variables if isinstance(raw_variables, dict) else {}
-    env, dispatch = _github_env(inputs, variables)
+    name = str(pipeline.get(_NAME_KEY) or "pipeline").strip() or "pipeline"
+    inputs, variables = _SUPPORT.pipeline_mappings(pipeline)
+    env, dispatch = _SUPPORT.github_env(inputs, variables)
     workflow: dict[str, Any] = {
-        "name": name,
+        _NAME_KEY: name,
         "on": {"workflow_dispatch": dispatch},
         "permissions": {"contents": "read"},
     }
@@ -433,16 +522,9 @@ def _github_content(
     used_jobs: set[str] = set()
     previous_job: str | None = None
     default_runtime = _pipeline_runtime(pipeline)
-    pipeline_timeout = pipeline.get("timeout")
-    timeout_minutes = (
-        max(1, math.ceil(float(pipeline_timeout) / 60))
-        if isinstance(pipeline_timeout, int | float)
-        and not isinstance(pipeline_timeout, bool)
-        and pipeline_timeout > 0
-        else None
-    )
+    timeout_minutes = _SUPPORT.timeout_minutes(pipeline.get("timeout"))
     for position, stage in enumerate(plan, start=1):
-        job_id, job = _github_stage_job(
+        job_id, job = _SUPPORT.github_stage_job(
             stage,
             position,
             used_jobs,
@@ -455,8 +537,7 @@ def _github_content(
         jobs[job_id] = job
         previous_job = job_id
     workflow["jobs"] = jobs
-    text = safe_dump(workflow)
-    return "# Generated by Nadzoring pipeline converter\n" + text
+    return f"# Generated by Nadzoring pipeline converter\n{yaml_compat.safe_dump(workflow)}"
 
 
 def _gitlab_content(
@@ -466,52 +547,21 @@ def _gitlab_content(
     warnings: set[str],
 ) -> str:
     """Render a GitLab CI/CD pipeline document."""
-    raw_inputs = pipeline.get("inputs")
-    raw_variables = pipeline.get("variables")
-    inputs: dict[str, Any] = raw_inputs if isinstance(raw_inputs, dict) else {}
-    variables: dict[str, Any] = raw_variables if isinstance(raw_variables, dict) else {}
-    env: dict[str, str] = {}
-    for key, value in inputs.items():
-        env[_env_key("NADZORING_INPUT", str(key))] = _cli_text(value)
-    for key, value in variables.items():
-        env[_env_key("NADZORING_VAR", str(key))] = _cli_text(value)
-    used_stages: set[str] = set()
-    used_jobs: set[str] = set()
-    stage_ids: list[str] = []
-    jobs: dict[str, Any] = {}
-    previous_job: str | None = None
+    inputs, variables = _SUPPORT.pipeline_mappings(pipeline)
+    env = _SUPPORT.gitlab_env(inputs, variables)
     default_runtime = _pipeline_runtime(pipeline)
-    for position, stage in enumerate(plan, start=1):
-        stage_id = _unique_id(_slug(stage["name"]), used_stages, f"stage-{position}")
-        stage_ids.append(stage_id)
-        job_id = _unique_id(f"nadzoring-{stage_id}", used_jobs, f"job-{position}")
-        records = _job_steps(
-            stage,
-            index,
-            warnings,
-            target="gitlab",
-            default_runtime=default_runtime,
-        )
-        scripts = [record["script"] for record in records] or ["echo 'No steps in this stage'"]
-        job: dict[str, Any] = {
-            "stage": stage_id,
-            "image": "python:3.12-slim",
-            "before_script": ["python -m pip install --upgrade pip nadzoring"],
-            "script": scripts,
-        }
-        if previous_job is not None:
-            job["needs"] = [previous_job]
-        timeout = pipeline.get("timeout")
-        if isinstance(timeout, int | float) and not isinstance(timeout, bool) and timeout > 0:
-            job["timeout"] = f"{max(1, math.ceil(float(timeout) / 60))}m"
-        jobs[job_id] = job
-        previous_job = job_id
+    stage_ids, jobs = _SUPPORT.gitlab_jobs(
+        plan,
+        index,
+        warnings,
+        default_runtime=default_runtime,
+        timeout_minutes=_SUPPORT.timeout_minutes(pipeline.get("timeout")),
+    )
     document: dict[str, Any] = {"stages": stage_ids}
     if env:
         document["variables"] = env
     document.update(jobs)
-    text = safe_dump(document)
-    return "# Generated by Nadzoring pipeline converter\n" + text
+    return f"# Generated by Nadzoring pipeline converter\n{yaml_compat.safe_dump(document)}"
 
 
 def convert_pipeline(

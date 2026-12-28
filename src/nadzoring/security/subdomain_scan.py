@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 import requests
-from requests import RequestException
 
 from nadzoring.logger import get_logger
 from nadzoring.utils.timeout import TimeoutConfig
@@ -124,7 +123,7 @@ def _fetch_ct_subdomains(domain: str, timeout_config: TimeoutConfig) -> set[str]
         response = requests.get(url, timeout=(timeout_config.connect, timeout_config.read))
         response.raise_for_status()
         entries: list[dict[str, Any]] = response.json()
-    except (RequestException, ValueError):
+    except (requests.RequestException, ValueError):
         logger.warning("crt.sh query failed for %s", domain)
     else:
         for entry in entries:
@@ -135,6 +134,14 @@ def _fetch_ct_subdomains(domain: str, timeout_config: TimeoutConfig) -> set[str]
                     subdomains.add(cleaned)
 
     return subdomains
+
+
+def _connect_socket(subdomain: str, timeout_config: TimeoutConfig) -> None:
+    """Open and close a short-lived TCP connection to a subdomain."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(timeout_config.connect)
+    sock.connect((subdomain, 80))
+    sock.close()
 
 
 def _probe_subdomain(
@@ -154,10 +161,7 @@ def _probe_subdomain(
 
     """
     try:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(timeout_config.connect)
-        sock.connect((subdomain, 80))
-        sock.close()
+        _connect_socket(subdomain, timeout_config)
         ip: str = socket.gethostbyname(subdomain)
     except (TimeoutError, socket.gaierror):
         return None
@@ -226,39 +230,40 @@ def scan_subdomains(
     ct_subdomains: set[str] = _fetch_ct_subdomains(domain, timeout_config)
 
     if wordlist_path is None:
-        brute_candidates: set[str] = {f"{p}.{domain}" for p in _DEFAULT_WORDLIST}
+        brute_candidates: set[str] = {f"{prefix}.{domain}" for prefix in _DEFAULT_WORDLIST}
     elif wordlist_path:
         prefixes: list[str] = _load_wordlist(Path(wordlist_path))
-        brute_candidates = {f"{p}.{domain}" for p in prefixes}
+        brute_candidates = {f"{prefix}.{domain}" for prefix in prefixes}
     else:
         brute_candidates = set()
 
     source_map: dict[str, str] = {}
     all_candidates: set[str] = set()
 
-    for sub in ct_subdomains:
-        source_map[sub] = "ct_log"
-        all_candidates.add(sub)
+    for ct_subdomain in ct_subdomains:
+        source_map[ct_subdomain] = "ct_log"
+        all_candidates.add(ct_subdomain)
 
-    for sub in brute_candidates:
-        if sub not in source_map:
-            source_map[sub] = "brute_force"
-        all_candidates.add(sub)
+    for brute_subdomain in brute_candidates:
+        if brute_subdomain not in source_map:
+            source_map[brute_subdomain] = "brute_force"
+        all_candidates.add(brute_subdomain)
 
     results: list[dict[str, Any]] = []
 
     with ThreadPoolExecutor(max_workers=max_threads) as executor:
         future_to_sub: dict[Future[dict[str, Any] | None], str] = {
-            executor.submit(_probe_subdomain, sub, timeout_config): sub for sub in all_candidates
+            executor.submit(_probe_subdomain, candidate_subdomain, timeout_config): candidate_subdomain
+            for candidate_subdomain in all_candidates
         }
         for future in as_completed(future_to_sub):
-            sub = future_to_sub[future]
+            resolved_subdomain = future_to_sub[future]
             try:
                 result: dict[str, Any] | None = future.result()
             except Exception:
                 result = None
             if result is not None:
-                result["source"] = source_map.get(sub, "unknown")
+                result["source"] = source_map.get(resolved_subdomain, "unknown")
                 results.append(result)
 
     results.sort(key=operator.itemgetter("subdomain"))

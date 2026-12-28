@@ -5,12 +5,13 @@ import inspect
 import json
 import os
 import socket
-import urllib.request
-from collections.abc import Callable
+import urllib
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from time import sleep, time
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any, TypeVar, cast
+from urllib import request as _urllib_request
 
 import click
 import socks
@@ -27,10 +28,14 @@ from nadzoring.utils.formatters import (
 )
 from nadzoring.utils.timeout import TimeoutConfig
 
-F = TypeVar("F", bound=Callable[..., Any])
+CallableT = TypeVar("CallableT", bound=Callable[..., Any])
 
 _DEFAULT_CONNECT_TIMEOUT: float = 5.0
 _DEFAULT_READ_TIMEOUT: float = 10.0
+_DEFAULT_SOCKS_PORT: int = 1080
+_DEFAULT_HTTP_PROXY_PORT: int = 8080
+_MAX_PORT: int = 65535
+_YAML_WIDTH: int = 120
 _ORIGINAL_SOCKET_ATTR: str = "_original_socket"
 _SOCKET_ATTR: str = "socket"
 
@@ -74,11 +79,11 @@ def _make_timeout_config(kwargs: dict[str, Any]) -> TimeoutConfig:
     read: float | None = kwargs.pop("read_timeout", None)
     config = active_config()
 
-    lifetime = lifetime_arg if lifetime_arg is not None else config.timeout
+    lifetime = config.timeout if lifetime_arg is None else lifetime_arg
     if connect is None:
-        connect = lifetime_arg if lifetime_arg is not None else config.connect_timeout
+        connect = config.connect_timeout if lifetime_arg is None else lifetime_arg
     if read is None:
-        read = lifetime_arg if lifetime_arg is not None else config.read_timeout
+        read = config.read_timeout if lifetime_arg is None else lifetime_arg
 
     return TimeoutConfig(connect=connect, read=read, lifetime=lifetime)
 
@@ -89,8 +94,8 @@ def _make_watch_options(kwargs: dict[str, Any]) -> WatchOptions:
     interval: float | None = kwargs.pop("interval", None)
     cycles: int = kwargs.pop("cycles", 0)
     config = active_config()
-    resolved_interval = interval if interval is not None else config.monitor_interval
-    return WatchOptions(enabled=enabled, interval=max(0.0, resolved_interval), cycles=max(0, cycles))
+    resolved_interval = config.monitor_interval if interval is None else interval
+    return WatchOptions(enabled=enabled, interval=max(0, resolved_interval), cycles=max(0, cycles))
 
 
 def _parse_proxy_url(proxy_url: str) -> tuple[str, str, int]:
@@ -121,20 +126,20 @@ def _parse_proxy_url(proxy_url: str) -> tuple[str, str, int]:
     if protocol not in {"socks5", "socks4", "http", "https"}:
         raise ValueError(f"Unsupported proxy protocol: {protocol}. Supported: socks5, socks4, http, https")
 
-    default_port = 1080 if protocol.startswith("socks") else 8080
+    default_port = _DEFAULT_SOCKS_PORT if protocol.startswith("socks") else _DEFAULT_HTTP_PROXY_PORT
     if ":" in rest:
         host, port_str = rest.split(":", 1)
         port_str = port_str.strip()
-        if not port_str:
-            port = default_port
-        else:
+        if port_str:
             try:
                 port = int(port_str)
             except ValueError:
                 port = default_port
             else:
-                if not 1 <= port <= 65535:
+                if not 1 <= port <= _MAX_PORT:
                     port = default_port
+        else:
+            port = default_port
     else:
         host = rest
         port = default_port
@@ -160,43 +165,45 @@ def _setup_global_proxy(proxy: str | None) -> None:
         if hasattr(socket, _ORIGINAL_SOCKET_ATTR):
             setattr(socket, _SOCKET_ATTR, getattr(socket, _ORIGINAL_SOCKET_ATTR))
 
-        for env_var in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]:
+        for env_var in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
             os.environ.pop(env_var, None)
         return
 
-    def configure() -> None:
-        """Install the selected socket or HTTP proxy."""
-        protocol, host, port = _parse_proxy_url(proxy)
-
-        if protocol == "socks5":
-            setattr(socket, _ORIGINAL_SOCKET_ATTR, socket.socket)
-            socks.set_default_proxy(socks.SOCKS5, host, port)
-            setattr(socket, _SOCKET_ATTR, socks.socksocket)
-        elif protocol == "socks4":
-            setattr(socket, _ORIGINAL_SOCKET_ATTR, socket.socket)
-            socks.set_default_proxy(socks.SOCKS4, host, port)
-            setattr(socket, _SOCKET_ATTR, socks.socksocket)
-
-        elif protocol in {"http", "https"}:
-            proxy_url_http = f"http://{host}:{port}"
-            proxy_url_https = f"https://{host}:{port}"
-
-            os.environ["HTTP_PROXY"] = proxy_url_http
-            os.environ["HTTPS_PROXY"] = proxy_url_https
-            os.environ["http_proxy"] = proxy_url_http
-            os.environ["https_proxy"] = proxy_url_https
-
-            proxy_handler = urllib.request.ProxyHandler({
-                "http": proxy_url_http,
-                "https": proxy_url_https,
-            })
-            opener = urllib.request.build_opener(proxy_handler)
-            urllib.request.install_opener(opener)
-
     try:
-        configure()
-    except Exception as e:
-        raise click.ClickException(f"Failed to setup proxy '{proxy}': {e}") from e
+        _configure_proxy(proxy)
+    except Exception as exc:
+        raise click.ClickException(f"Failed to setup proxy '{proxy}': {exc}") from exc
+
+
+def _configure_proxy(proxy: str) -> None:
+    """Install the selected socket or HTTP proxy."""
+    protocol, host, port = _parse_proxy_url(proxy)
+
+    if protocol == "socks5":
+        setattr(socket, _ORIGINAL_SOCKET_ATTR, socket.socket)
+        socks.set_default_proxy(socks.SOCKS5, host, port)
+        setattr(socket, _SOCKET_ATTR, socks.socksocket)
+    elif protocol == "socks4":
+        setattr(socket, _ORIGINAL_SOCKET_ATTR, socket.socket)
+        socks.set_default_proxy(socks.SOCKS4, host, port)
+        setattr(socket, _SOCKET_ATTR, socks.socksocket)
+
+    elif protocol in {"http", "https"}:
+        proxy_url_http = f"http://{host}:{port}"
+        proxy_url_https = f"https://{host}:{port}"
+
+        os.environ["HTTP_PROXY"] = proxy_url_http
+        os.environ["HTTPS_PROXY"] = proxy_url_https
+        os.environ["http_proxy"] = proxy_url_http
+        os.environ["https_proxy"] = proxy_url_https
+
+        request_module = getattr(urllib, "request", _urllib_request)
+        proxy_handler = request_module.ProxyHandler({
+            "http": proxy_url_http,
+            "https": proxy_url_https,
+        })
+        opener = request_module.build_opener(proxy_handler)
+        request_module.install_opener(opener)
 
 
 _OPTION_REGISTRY: tuple[_CliOptionSpec, ...] = (
@@ -295,13 +302,105 @@ _OPTION_REGISTRY: tuple[_CliOptionSpec, ...] = (
     ),
 )
 
-_REGISTRY_BY_FLAG: dict[str, _CliOptionSpec] = {spec.flag: spec for spec in _OPTION_REGISTRY}
+_REGISTRY_BY_FLAG: Mapping[str, _CliOptionSpec] = MappingProxyType({
+    spec.flag: spec for spec in _OPTION_REGISTRY
+})
 
-_ALWAYS_EXTRACTED: frozenset[str] = frozenset({"verbose", "quiet", "no_color", "output", "save", "proxy"})
+_ALWAYS_EXTRACTED: frozenset[str] = frozenset(("verbose", "quiet", "no_color", "output", "save", "proxy"))
 _DEFAULT_OUTPUT: str = "table"
 
 
-def common_cli_options(*, format_alias: bool = False, **enabled_flags: bool) -> Callable[[F], F]:
+def _apply_cli_options(
+    func: Callable[..., Any],
+    enabled_flags: dict[str, bool],
+    *,
+    format_alias: bool,
+) -> Callable[..., Any]:
+    """Attach Click options for all enabled common flags."""
+    decorated_func = func
+    for spec in _OPTION_REGISTRY:
+        if enabled_flags.get(spec.flag) or spec.kwarg in _ALWAYS_EXTRACTED:
+            if spec.kwarg == "output" and format_alias:
+                decorated_func = click.option(
+                    "--output",
+                    "-o",
+                    "--format",
+                    type=click.Choice(["table", "json", "yaml"]),
+                    default=_DEFAULT_OUTPUT,
+                )(decorated_func)
+                continue
+            for click_opt in reversed(spec.click_options):
+                decorated_func = click_opt(decorated_func)
+    return decorated_func
+
+
+def _run_decorated(
+    func: Callable[..., Any],
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    *,
+    enabled_flags: dict[str, bool],
+    format_alias: bool,
+    active_specs: tuple[_CliOptionSpec, ...],
+) -> Any:
+    """Execute a command with extracted common CLI options applied."""
+    extracted: dict[str, Any] = {
+        spec.kwarg: spec.extractor(kwargs)
+        for spec in _OPTION_REGISTRY
+        if enabled_flags.get(spec.flag) or spec.kwarg in _ALWAYS_EXTRACTED
+    }
+
+    config = active_config()
+    resolved_output = _resolve_output(
+        extracted["output"],
+        config_default=config.output,
+        allowed={"table", "json", "yaml"} if format_alias else None,
+    )
+    resolved_no_color = bool(extracted["no_color"] or (not _flag_explicit("no_color") and config.no_color))
+    cli_opts = SimpleNamespace(
+        verbose=extracted["verbose"],
+        quiet=extracted["quiet"],
+        no_color=resolved_no_color,
+        output=resolved_output,
+        save=extracted["save"],
+        proxy=extracted["proxy"],
+    )
+
+    parameters = inspect.signature(func).parameters
+    func_kwargs: dict[str, Any] = {
+        **kwargs,
+        **{
+            spec.kwarg: extracted[spec.kwarg]
+            for spec in active_specs
+            if spec.kwarg != "watch_options" and spec.kwarg in parameters
+        },
+    }
+
+    _setup_logging(cli_opts)
+
+    proxy = extracted.get("proxy") or os.environ.get(PROXY_ENV_VAR) or config.proxy
+    if proxy:
+        _setup_global_proxy(proxy)
+
+    watch_options: WatchOptions | None = extracted.get("watch_options")
+    start: float = time()
+    if watch_options is not None and watch_options.enabled:
+        result = _run_watch(func, args, func_kwargs, watch_options, quiet=cli_opts.quiet)
+    else:
+        result = func(*args, **func_kwargs)
+    elapsed: float = time() - start
+
+    _handle_output(result, cli_opts.output, no_color=cli_opts.no_color)
+    _handle_save(result, cli_opts.save, cli_opts.output)
+    _show_completion_time(
+        elapsed,
+        verbose=cli_opts.verbose and not (format_alias and cli_opts.output in {"json", "yaml"}),
+    )
+
+    return result
+
+
+def common_cli_options(*, format_alias: bool = False, **enabled_flags: bool) -> Callable[[CallableT], CallableT]:
     """Decorator factory that adds common CLI options to click commands."""
     unknown = set(enabled_flags) - _REGISTRY_BY_FLAG.keys()
     if unknown:
@@ -309,81 +408,21 @@ def common_cli_options(*, format_alias: bool = False, **enabled_flags: bool) -> 
 
     active_specs: tuple[_CliOptionSpec, ...] = tuple(spec for spec in _OPTION_REGISTRY if enabled_flags.get(spec.flag))
 
-    def decorator(func: F) -> F:
-        decorated_func: F = func
-
-        for spec in _OPTION_REGISTRY:
-            if enabled_flags.get(spec.flag) or spec.kwarg in _ALWAYS_EXTRACTED:
-                if spec.kwarg == "output" and format_alias:
-                    decorated_func = click.option(
-                        "--output",
-                        "-o",
-                        "--format",
-                        type=click.Choice(["table", "json", "yaml"]),
-                        default=_DEFAULT_OUTPUT,
-                    )(decorated_func)
-                    continue
-                for click_opt in reversed(spec.click_options):
-                    decorated_func = click_opt(decorated_func)
+    def decorator(func: CallableT) -> CallableT:
+        _apply_cli_options(func, enabled_flags, format_alias=format_alias)
 
         @functools.wraps(func)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
-            extracted: dict[str, Any] = {
-                spec.kwarg: spec.extractor(kwargs)
-                for spec in _OPTION_REGISTRY
-                if enabled_flags.get(spec.flag) or spec.kwarg in _ALWAYS_EXTRACTED
-            }
-
-            config = active_config()
-            resolved_output = _resolve_output(
-                extracted["output"],
-                config_default=config.output,
-                allowed={"table", "json", "yaml"} if format_alias else None,
-            )
-            resolved_no_color = bool(extracted["no_color"] or (not _flag_explicit("no_color") and config.no_color))
-            cli_opts = SimpleNamespace(
-                verbose=extracted["verbose"],
-                quiet=extracted["quiet"],
-                no_color=resolved_no_color,
-                output=resolved_output,
-                save=extracted["save"],
-                proxy=extracted["proxy"],
+            return _run_decorated(
+                func,
+                args,
+                kwargs,
+                enabled_flags=enabled_flags,
+                format_alias=format_alias,
+                active_specs=active_specs,
             )
 
-            parameters = inspect.signature(func).parameters
-            func_kwargs: dict[str, Any] = {
-                **kwargs,
-                **{
-                    spec.kwarg: extracted[spec.kwarg]
-                    for spec in active_specs
-                    if spec.kwarg != "watch_options" and spec.kwarg in parameters
-                },
-            }
-
-            _setup_logging(cli_opts)
-
-            proxy = extracted.get("proxy") or os.environ.get(PROXY_ENV_VAR) or config.proxy
-            if proxy:
-                _setup_global_proxy(proxy)
-
-            watch_options: WatchOptions | None = extracted.get("watch_options")
-            start: float = time()
-            if watch_options is not None and watch_options.enabled:
-                result = _run_watch(func, args, func_kwargs, watch_options, quiet=cli_opts.quiet)
-            else:
-                result = func(*args, **func_kwargs)
-            elapsed: float = time() - start
-
-            _handle_output(result, cli_opts.output, no_color=cli_opts.no_color)
-            _handle_save(result, cli_opts.save, cli_opts.output)
-            _show_completion_time(
-                elapsed,
-                verbose=cli_opts.verbose and not (format_alias and cli_opts.output in {"json", "yaml"}),
-            )
-
-            return result
-
-        return cast(F, wrapper)
+        return cast(CallableT, wrapper)
 
     return decorator
 
@@ -439,9 +478,18 @@ def _annotate_cycle(
             annotated.append(row)
             continue
         key = _row_identity(row, index)
-        current = {k: v for k, v in row.items() if k not in {"cycle", "change"}}
+        current = {
+            field_name: field_value
+            for field_name, field_value in row.items()
+            if field_name not in {"cycle", "change"}
+        }
         prior = previous.get(key)
-        change = "new" if prior is None else ("changed" if prior != current else "same")
+        if prior is None:
+            change = "new"
+        elif prior == current:
+            change = "same"
+        else:
+            change = "changed"
         previous[key] = current
         annotated.append({**row, "cycle": cycle, "change": change})
     return annotated
@@ -506,7 +554,7 @@ def _handle_output(result: Any, output_format: str, *, no_color: bool) -> None:
                 default_flow_style=False,
                 sort_keys=False,
                 indent=2,
-                width=120,
+                width=_YAML_WIDTH,
             )
         ),
         "table": lambda: print_results_table(result, no_color=no_color),
@@ -520,8 +568,8 @@ def _handle_output(result: Any, output_format: str, *, no_color: bool) -> None:
         handler = output_handlers.get(output_format)
         if handler is not None:
             handler()
-    except Exception as e:
-        raise click.ClickException(f"Error displaying output: {e}") from e
+    except Exception as exc:
+        raise click.ClickException(f"Error displaying output: {exc}") from exc
 
 
 def _handle_save(result: Any, save_path: str | None, output_format: str) -> None:
@@ -531,8 +579,8 @@ def _handle_save(result: Any, save_path: str | None, output_format: str) -> None
 
     try:
         save_results(result, save_path, output_format)
-    except Exception as e:
-        raise click.ClickException(f"Error saving results to {save_path}: {e}") from e
+    except Exception as exc:
+        raise click.ClickException(f"Error saving results to {save_path}: {exc}") from exc
 
 
 def _show_completion_time(elapsed: float, *, verbose: bool) -> None:

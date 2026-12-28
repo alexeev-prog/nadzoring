@@ -18,6 +18,7 @@ from nadzoring.security.subdomain_scan import scan_subdomains
 from nadzoring.utils.timeout import TimeoutConfig
 
 _TAGS = ("security",)
+_LOW_SECURITY_SCORE: int = 50
 
 
 def _ok(data: Any, latency_ms: float | None = None) -> ProbeResult:
@@ -79,15 +80,17 @@ class SslCertConnector(ConnectorBase):
 
         # Determine overall status from expiry warnings
         expiring = [
-            r for r in results if r.get("days_remaining") is not None and r["days_remaining"] <= self.days_before
+            result_item
+            for result_item in results
+            if result_item.get("days_remaining") is not None
+            and result_item["days_remaining"] <= self.days_before
         ]
+        expiring_domains = ", ".join(result_item.get("domain", "") for result_item in expiring)
+        fallback_error = "; ".join(errors) if errors else None
+        error = f"Expiring soon: {expiring_domains}" if expiring else fallback_error
         return ProbeResult(
             status="degraded" if expiring or errors else "ok",
-            error=(
-                f"Expiring soon: {', '.join(r.get('domain', '') for r in expiring)}"
-                if expiring
-                else ("; ".join(errors) if errors else None)
-            ),
+            error=error,
             details={"data": results},
         )
 
@@ -133,14 +136,17 @@ class HttpHeadersConnector(ConnectorBase):
             return _err("; ".join(errors))
 
         # Flag any URL with a security score below 50 as degraded
-        low_score = [r for r in results if (r.get("score") or 100) < 50]
+        low_score = [
+            result_item
+            for result_item in results
+            if (result_item.get("score") or 100) < _LOW_SECURITY_SCORE
+        ]
+        low_score_urls = ", ".join(result_item.get("url", "") for result_item in low_score)
+        fallback_error = "; ".join(errors) if errors else None
+        error = f"Low security score on: {low_score_urls}" if low_score else fallback_error
         return ProbeResult(
             status="degraded" if low_score or errors else "ok",
-            error=(
-                f"Low security score on: {', '.join(r.get('url', '') for r in low_score)}"
-                if low_score
-                else ("; ".join(errors) if errors else None)
-            ),
+            error=error,
             details={"data": results},
         )
 
@@ -169,13 +175,15 @@ class EmailSecurityConnector(ConnectorBase):
 
         # Flag domains missing SPF or DMARC as degraded
         missing = [
-            r.get("domain", "")
-            for r in results
-            if not r.get("spf", {}).get("found") or not r.get("dmarc", {}).get("found")
+            result_item.get("domain", "")
+            for result_item in results
+            if not result_item.get("spf", {}).get("found") or not result_item.get("dmarc", {}).get("found")
         ]
+        missing_domains = ", ".join(missing)
+        error = f"Missing/invalid SPF or DMARC on: {missing_domains}" if missing else None
         return ProbeResult(
             status="degraded" if missing else "ok",
-            error=(f"Missing/invalid SPF or DMARC on: {', '.join(missing)}" if missing else None),
+            error=error,
             details={"data": results},
         )
 

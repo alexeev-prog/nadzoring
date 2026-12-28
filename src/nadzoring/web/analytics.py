@@ -73,7 +73,7 @@ def run_series(
     return [
         {
             "timestamp": str(run.get("timestamp") or ""),
-            "duration_ms": run.get("duration_ms") or 0.0,
+            "duration_ms": run.get("duration_ms") or 0,
             "ok": bool(run.get("ok")),
             "command": str(run.get("command") or ""),
         }

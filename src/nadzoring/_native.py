@@ -28,10 +28,11 @@ import os
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from importlib import import_module
 from typing import Any, cast
 
-_TRUTHY = frozenset({"1", "true", "yes", "on"})
+_TRUTHY = frozenset(("1", "true", "yes", "on"))
 
 RUNTIMES: tuple[str, ...] = ("auto", "native", "python")
 
@@ -82,32 +83,41 @@ def _normalise_runtime(mode: str | None) -> str:
     if mode is None:
         return "auto"
     if not isinstance(mode, str) or mode not in RUNTIMES:
-        raise ValueError(f"runtime must be one of: {', '.join(RUNTIMES)}")
+        allowed = ", ".join(RUNTIMES)
+        raise ValueError(f"runtime must be one of: {allowed}")
     return mode
 
 
-_STATE: dict[str, Any] = {"module": _load_native(), "runtime": _env_runtime()}
+@dataclass
+class _RuntimeState:
+    """Mutable process-wide runtime state."""
+
+    module: Any | None
+    runtime: str
+
+
+_STATE = _RuntimeState(module=_load_native(), runtime=_env_runtime())
 _RUNTIME_VAR: ContextVar[str | None] = ContextVar("nadzoring_runtime", default=None)
 
 
 def _set_native_module(module: Any | None) -> None:
     """Replace the active native module (tests and benchmark comparisons)."""
-    _STATE["module"] = module
+    _STATE.module = module
 
 
 def native_available() -> bool:
     """Return whether the compiled native backend is active."""
-    return _STATE["module"] is not None
+    return _STATE.module is not None
 
 
 def native_module() -> Any | None:
     """Return the active native module, if any."""
-    return _STATE["module"]
+    return _STATE.module
 
 
 def native_functions() -> list[str]:
     """Return the names of native helpers exposed by the active module."""
-    module = _STATE["module"]
+    module = _STATE.module
     if module is None:
         return []
     return [name for name in NATIVE_FUNCTIONS if callable(getattr(module, name, None))]
@@ -115,12 +125,12 @@ def native_functions() -> list[str]:
 
 def get_runtime() -> str:
     """Return the active runtime mode (``auto``, ``native`` or ``python``)."""
-    return cast(str, _RUNTIME_VAR.get() or _STATE["runtime"])
+    return _RUNTIME_VAR.get() or _STATE.runtime
 
 
 def set_runtime(mode: str | None) -> None:
     """Set the process-default runtime mode."""
-    _STATE["runtime"] = _normalise_runtime(mode)
+    _STATE.runtime = _normalise_runtime(mode)
 
 
 @contextmanager
@@ -133,7 +143,7 @@ def runtime_context(mode: str | None) -> Generator[None, None, None]:
         _RUNTIME_VAR.reset(token)
 
 
-def dispatch[T](name: str, fallback: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+def dispatch[ResultT](name: str, fallback: Callable[..., ResultT], *args: Any, **kwargs: Any) -> ResultT:
     """Call the native implementation by name, or *fallback* when unavailable.
 
     Args:
@@ -152,11 +162,11 @@ def dispatch[T](name: str, fallback: Callable[..., T], *args: Any, **kwargs: Any
     mode = get_runtime()
     if mode == "python":
         return fallback(*args, **kwargs)
-    module = _STATE["module"]
+    module = _STATE.module
     if module is not None:
         function = getattr(module, name, None)
         if callable(function):
-            return cast(T, function(*args, **kwargs))
+            return cast(ResultT, function(*args, **kwargs))
     if mode == "native":
         if module is None:
             raise NativeRuntimeError(
@@ -167,7 +177,7 @@ def dispatch[T](name: str, fallback: Callable[..., T], *args: Any, **kwargs: Any
     return fallback(*args, **kwargs)
 
 
-def dispatch_batch[T](name: str, fallback: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+def dispatch_batch[ResultT](name: str, fallback: Callable[..., ResultT], *args: Any, **kwargs: Any) -> ResultT:
     """Alias for :func:`dispatch` used by batch-validated helpers.
 
     Keeping a named entry point documents the batch boundary and keeps the

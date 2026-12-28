@@ -14,13 +14,17 @@ from nadzoring.web.storage import atomic_write_json
 
 ALERT_KINDS: tuple[str, ...] = ("pipeline_failure", "monitoring_failure", "latency_threshold")
 ALERT_SEVERITIES: tuple[str, ...] = ("info", "warning", "critical")
+_ALERT_KINDS_TEXT: str = ", ".join(ALERT_KINDS)
 LATENCY_OPERATORS: tuple[str, ...] = (">=", ">", "<=", "<")
 MAX_ALERTS: int = 100
 _NAME_LIMIT: int = 80
 _TARGET_LIMIT: int = 128
 _DESCRIPTION_LIMIT: int = 240
 _MAX_COOLDOWN: int = 86_400
-_FIELDS = frozenset({
+_DEFAULT_COOLDOWN_SECONDS: int = 300
+_PRINTABLE_CHAR_MIN: int = 32
+_PRIVATE_FILE_MODE: int = 0o600
+_FIELDS = frozenset((
     "name",
     "kind",
     "target",
@@ -31,7 +35,7 @@ _FIELDS = frozenset({
     "severity",
     "operator",
     "description",
-})
+))
 
 
 def alerts_path(log_file: str | Path) -> Path:
@@ -139,14 +143,14 @@ def load_alerts(path: str | Path) -> list[dict[str, Any]]:
 
 def save_alerts(alerts: list[dict[str, Any]], path: str | Path) -> Path:
     """Persist alert rules atomically with owner-only permissions."""
-    return atomic_write_json(Path(path).expanduser(), {"version": 1, "alerts": alerts}, mode=0o600)
+    return atomic_write_json(Path(path).expanduser(), {"version": 1, "alerts": alerts}, mode=_PRIVATE_FILE_MODE)
 
 
 def _name_value(value: Any) -> str:
     if not isinstance(value, str):
         raise TypeError("name must be a string")
     name = value.strip()
-    if not name or len(name) > _NAME_LIMIT or any(ord(ch) < 32 for ch in name):
+    if not name or len(name) > _NAME_LIMIT or any(ord(char) < _PRINTABLE_CHAR_MIN for char in name):
         raise ValueError(f"name must be 1-{_NAME_LIMIT} printable characters")
     return name
 
@@ -157,7 +161,7 @@ def _target_value(value: Any) -> str:
     if not isinstance(value, str):
         raise TypeError("target must be a string")
     target = value.strip()
-    if len(target) > _TARGET_LIMIT or any(ord(ch) < 32 for ch in target):
+    if len(target) > _TARGET_LIMIT or any(ord(char) < _PRINTABLE_CHAR_MIN for char in target):
         raise ValueError(f"target must be at most {_TARGET_LIMIT} printable characters")
     return target
 
@@ -169,7 +173,11 @@ def _description_value(value: Any) -> str:
     if not isinstance(value, str):
         raise TypeError("description must be a string")
     description = value.strip()
-    if len(description) > _DESCRIPTION_LIMIT or any(ord(ch) < 32 and ch not in {"\n", "\t"} for ch in description):
+    has_control = any(
+        ord(char) < _PRINTABLE_CHAR_MIN and char not in {"\n", "\t"}
+        for char in description
+    )
+    if len(description) > _DESCRIPTION_LIMIT or has_control:
         raise ValueError(f"description must be at most {_DESCRIPTION_LIMIT} printable characters")
     return description
 
@@ -211,7 +219,8 @@ def _source_choice(source: dict[str, Any], key: str, allowed: tuple[str, ...], c
         return current
     value = source[key]
     if value not in allowed:
-        raise ValueError(f"{key} must be one of: {' '.join(allowed)}")
+        allowed_text = " ".join(allowed)
+        raise ValueError(f"{key} must be one of: {allowed_text}")
     return str(value)
 
 
@@ -220,36 +229,40 @@ def _parse_fields(payload: dict[str, Any], *, current: dict[str, Any] | None = N
     if not isinstance(payload, dict):
         raise TypeError("'alert' must be an object")
     metadata = {"created_at", "updated_at", "last_triggered_at", "id"}
-    allowed = _FIELDS | (metadata if current is None and "kind" in payload else set())
-    if current is not None:
-        unknown = set(payload) - _FIELDS
-        source: dict[str, Any] = payload
-    else:
-        unknown = set(payload) - allowed
-        source = payload
+    allowed = _FIELDS | metadata if current is None and "kind" in payload else _FIELDS
+    unknown = (set(payload) - allowed) if current is None else (set(payload) - _FIELDS)
     if unknown:
         raise ValueError(f"Unknown alert field: {min(unknown)}")
-    kind_raw = source.get("kind", current["kind"] if current is not None else None)
+    if current is None:
+        current_values: dict[str, Any] = {
+            "kind": None,
+            "name": None,
+            "target": "",
+            "description": "",
+            "threshold": None,
+            "enabled": True,
+            "notify_telegram": True,
+            "cooldown_seconds": _DEFAULT_COOLDOWN_SECONDS,
+            "severity": "warning",
+            "operator": ">=",
+        }
+    else:
+        current_values = current
+    kind_raw = payload.get("kind", current_values["kind"])
     if kind_raw not in ALERT_KINDS:
-        raise ValueError(f"kind must be one of: {', '.join(ALERT_KINDS)}")
+        raise ValueError(f"kind must be one of: {_ALERT_KINDS_TEXT}")
     kind = str(kind_raw)
-    name_raw = source.get("name", current["name"] if current is not None else None)
-    target_raw = source.get("target", current["target"] if current is not None else "")
-    description_raw = source.get("description", current.get("description", "") if current is not None else "")
-    threshold_raw = source.get("threshold", current["threshold"] if current is not None else None)
-    enabled = _source_bool(source, "enabled", current=current["enabled"] if current is not None else True)
-    notify = _source_bool(
-        source, "notify_telegram", current=current["notify_telegram"] if current is not None else True
-    )
-    cooldown = current["cooldown_seconds"] if current is not None else 300
-    if "cooldown_seconds" in source:
-        cooldown = _int_value(source["cooldown_seconds"], "cooldown_seconds", minimum=0, maximum=_MAX_COOLDOWN)
-    severity = _source_choice(
-        source, "severity", ALERT_SEVERITIES, current["severity"] if current is not None else "warning"
-    )
-    operator = _source_choice(
-        source, "operator", LATENCY_OPERATORS, current["operator"] if current is not None else ">="
-    )
+    name_raw = payload.get("name", current_values["name"])
+    target_raw = payload.get("target", current_values["target"])
+    description_raw = payload.get("description", current_values.get("description", ""))
+    threshold_raw = payload.get("threshold", current_values["threshold"])
+    enabled = _source_bool(payload, "enabled", current=current_values["enabled"])
+    notify = _source_bool(payload, "notify_telegram", current=current_values["notify_telegram"])
+    cooldown = current_values["cooldown_seconds"]
+    if "cooldown_seconds" in payload:
+        cooldown = _int_value(payload.get("cooldown_seconds"), "cooldown_seconds", minimum=0, maximum=_MAX_COOLDOWN)
+    severity = _source_choice(payload, "severity", ALERT_SEVERITIES, current_values["severity"])
+    operator = _source_choice(payload, "operator", LATENCY_OPERATORS, current_values["operator"])
     return {
         "name": _name_value(name_raw),
         "kind": kind,
@@ -334,7 +347,8 @@ def evaluate_pipeline_alerts(
         if not _target_matches(str(alert.get("target") or ""), pipeline_id, pipeline_name):
             continue
         if _cooldown_ready(alert, current):
-            triggered.append(_trigger(alert, f"Pipeline {pipeline_name or pipeline_id} failed", current))
+            pipeline_label = pipeline_name or pipeline_id
+            triggered.append(_trigger(alert, f"Pipeline {pipeline_label} failed", current))
     return triggered
 
 
@@ -358,7 +372,8 @@ def evaluate_monitoring_alerts(
         if not _target_matches(str(alert.get("target") or ""), widget_id, title):
             continue
         if _cooldown_ready(alert, current):
-            triggered.append(_trigger(alert, f"Monitoring {title or widget_id} status: {status}", current))
+            title_label = title or widget_id
+            triggered.append(_trigger(alert, f"Monitoring {title_label} status: {status}", current))
     return triggered
 
 

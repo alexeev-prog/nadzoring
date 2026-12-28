@@ -8,12 +8,15 @@ from typing import Any
 
 from nadzoring.config import SUPPORTED_HASHES
 
+_READ_CHUNK_SIZE: int = 65536
+
 
 def _algorithm(name: str) -> str:
     """Validate a supported hash algorithm name."""
     algorithm = name.strip().lower()
     if algorithm not in SUPPORTED_HASHES:
-        raise ValueError(f"Unsupported hash algorithm: {name}. Use one of: {', '.join(SUPPORTED_HASHES)}")
+        supported = ", ".join(SUPPORTED_HASHES)
+        raise ValueError(f"Unsupported hash algorithm: {name}. Use one of: {supported}")
     return algorithm
 
 
@@ -33,7 +36,7 @@ def hash_file(path: str | Path, *, algorithm: str = "sha256") -> dict[str, Any]:
     source = Path(path).expanduser()
     try:
         with source.open("rb") as handle:
-            while chunk := handle.read(65536):
+            while chunk := handle.read(_READ_CHUNK_SIZE):
                 digest.update(chunk)
                 total += len(chunk)
     except OSError as exc:

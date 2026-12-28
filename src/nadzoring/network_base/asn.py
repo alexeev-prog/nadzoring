@@ -8,10 +8,11 @@ prefix; a second query returns the ASN description.
 from __future__ import annotations
 
 import ipaddress
+from itertools import repeat
 from typing import Any
 
-import dns.exception
-import dns.resolver
+from dns import exception as dns_exception
+from dns import resolver as dns_resolver
 
 from nadzoring.dns_lookup.utils import create_resolver
 from nadzoring.utils.timeout import TimeoutConfig
@@ -27,14 +28,15 @@ def _origin_name(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str:
         reversed_octets = ".".join(reversed(str(address).split(".")))
         return f"{reversed_octets}.{_ORIGIN_SUFFIX}"
     nibbles = address.exploded.replace(":", "")
-    return f"{'.'.join(reversed(nibbles))}.{_ORIGIN6_SUFFIX}"
+    reversed_nibbles = ".".join(reversed(nibbles))
+    return f"{reversed_nibbles}.{_ORIGIN6_SUFFIX}"
 
 
-def _query_txt(name: str, resolver: dns.resolver.Resolver) -> str | None:
+def _query_txt(name: str, resolver: dns_resolver.Resolver) -> str | None:
     """Return the first TXT value for a name, or ``None`` on failure."""
     try:
         answer = resolver.resolve(name, "TXT")
-    except (dns.resolver.NoAnswer, dns.resolver.NXDOMAIN, dns.exception.Timeout, dns.exception.DNSException):
+    except (dns_resolver.NoAnswer, dns_resolver.NXDOMAIN, dns_exception.Timeout, dns_exception.DNSException):
         return None
     for item in answer:
         value = b"".join(item.strings).decode("utf-8", errors="replace").strip()
@@ -43,10 +45,15 @@ def _query_txt(name: str, resolver: dns.resolver.Resolver) -> str | None:
     return None
 
 
+def _split_fields(value: str) -> list[str]:
+    """Split pipe-delimited TXT fields and pad missing values."""
+    parts = [part.strip() for part in value.split("|")]
+    return [*parts, *repeat("", 5 - len(parts))]
+
+
 def _parse_origin(value: str) -> dict[str, str]:
     """Parse an origin TXT record into named fields."""
-    parts = [part.strip() for part in value.split("|")]
-    padded = [*parts, *([""] * (5 - len(parts)))]
+    padded = _split_fields(value)
     return {
         "asn": padded[0],
         "prefix": padded[1],
@@ -58,8 +65,7 @@ def _parse_origin(value: str) -> dict[str, str]:
 
 def _parse_org(value: str) -> dict[str, str]:
     """Parse an ASN description TXT record into named fields."""
-    parts = [part.strip() for part in value.split("|")]
-    padded = [*parts, *([""] * (5 - len(parts)))]
+    padded = _split_fields(value)
     return {
         "asn": padded[0],
         "country": padded[1],

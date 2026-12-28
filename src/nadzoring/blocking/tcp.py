@@ -21,6 +21,17 @@ from nadzoring.utils.timeout import (
 
 logger: Logger = get_logger(__name__)
 
+_ERRNO_NETWORK_UNREACHABLE: int = 101
+_ERRNO_HOST_UNREACHABLE: int = 113
+_ERRNO_CONNECTION_REFUSED: int = 111
+_ERRNO_CONNECTION_RESET: int = 104
+_UNREACHABLE_ERRNOS: frozenset[int] = frozenset(
+    (
+        _ERRNO_NETWORK_UNREACHABLE,
+        _ERRNO_HOST_UNREACHABLE,
+    ),
+)
+
 
 def resolve_addresses(
     host: str,
@@ -77,27 +88,33 @@ def _attempt(address: str, port: int, timeout_config: TimeoutConfig) -> TcpAttem
         sock = socket.socket(family, socket.SOCK_STREAM)
         configure_socket_with_timeouts(sock, timeout_config, connect_mode=True)
         sock.connect((address, port))
-    except TimeoutError:
-        return _attempt_result(address, port, "timeout", start, "Connection timed out")
-    except ConnectionResetError:
-        return _attempt_result(address, port, "reset", start, "Connection reset by peer")
-    except ConnectionRefusedError:
-        return _attempt_result(address, port, "refused", start, "Connection refused")
     except OSError as exc:
-        return _attempt_result(address, port, _os_error_status(exc), start, str(exc))
+        status, message = _tcp_error_outcome(exc)
+        return _attempt_result(address, port, status, start, message)
     finally:
         if sock is not None:
             sock.close()
     return _attempt_result(address, port, "connected", start, None)
 
 
+def _tcp_error_outcome(exc: OSError) -> tuple[str, str]:
+    """Map a TCP connection exception to a status token and message."""
+    if isinstance(exc, TimeoutError):
+        return "timeout", "Connection timed out"
+    if isinstance(exc, ConnectionResetError):
+        return "reset", "Connection reset by peer"
+    if isinstance(exc, ConnectionRefusedError):
+        return "refused", "Connection refused"
+    return _os_error_status(exc), str(exc)
+
+
 def _os_error_status(exc: OSError) -> str:
     """Map a socket ``OSError`` to a stable status token."""
-    if exc.errno in {101, 113}:
+    if exc.errno in _UNREACHABLE_ERRNOS:
         return "unreachable"
-    if exc.errno == 111:
+    if exc.errno == _ERRNO_CONNECTION_REFUSED:
         return "refused"
-    if exc.errno == 104:
+    if exc.errno == _ERRNO_CONNECTION_RESET:
         return "reset"
     return "error"
 
@@ -119,6 +136,12 @@ def _attempt_result(
     }
 
 
+def _format_attempt(attempt: TcpAttempt) -> str:
+    """Format one TCP attempt for a layer detail."""
+    suffix = f" ({attempt['error']})" if attempt["error"] else ""
+    return f"{attempt['address']}:{attempt['port']} {attempt['status']}{suffix}"
+
+
 def _classify(attempts: list[TcpAttempt]) -> LayerReport:
     """Infer a TCP layer status from connection attempts.
 
@@ -129,11 +152,7 @@ def _classify(attempts: list[TcpAttempt]) -> LayerReport:
         Layer report describing the inferred reachability.
     """
     statuses = {attempt["status"] for attempt in attempts}
-    details = "; ".join(
-        f"{attempt['address']}:{attempt['port']} {attempt['status']}"
-        + (f" ({attempt['error']})" if attempt["error"] else "")
-        for attempt in attempts
-    )
+    details = "; ".join(_format_attempt(attempt) for attempt in attempts)
 
     if "connected" in statuses:
         return _layer("ok", "tcp_connected", f"TCP connection succeeded. {details}", "high")
@@ -201,7 +220,7 @@ def check_tcp(
     """
     config = timeout_config or TimeoutConfig()
     start = perf_counter()
-    resolved = addresses if addresses is not None else resolve_addresses(target, port, config, max_addresses)
+    resolved = resolve_addresses(target, port, config, max_addresses) if addresses is None else addresses
     attempts: list[TcpAttempt] = []
 
     try:
@@ -212,9 +231,9 @@ def check_tcp(
         layer = _layer("error", "tcp_timeout", "TCP probe exceeded its lifetime timeout.", "high", duration)
         return {"layer": layer, "target": target, "port": port, "addresses": resolved, "attempts": attempts}
 
-    if not resolved:
-        layer = _layer("error", "tcp_no_addresses", f"Could not resolve {target}.", "high")
-    else:
+    if resolved:
         layer = _classify(attempts)
+    else:
+        layer = _layer("error", "tcp_no_addresses", f"Could not resolve {target}.", "high")
     layer["duration_ms"] = round((perf_counter() - start) * 1000, 2)
     return {"layer": layer, "target": target, "port": port, "addresses": resolved, "attempts": attempts}

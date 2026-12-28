@@ -68,7 +68,7 @@ def tool_status(
         "binary": tool.binary,
         "path": path or "",
         "available": path is not None,
-        "timeout": tool.timeout if tool.timeout is not None else default_timeout,
+        "timeout": default_timeout if tool.timeout is None else tool.timeout,
         "default_args": _joined(tool.default_args),
         "allowed_args": ", ".join(tool.allowed_args),
         "blocked_args": ", ".join(tool.blocked_args),
@@ -207,7 +207,7 @@ def run_tool(
     Raises:
         ValueError: When timeout, preset or arguments violate the policy.
     """
-    resolved_timeout = float(timeout) if timeout is not None else (tool.timeout or default_timeout)
+    resolved_timeout = (tool.timeout or default_timeout) if timeout is None else float(timeout)
     if not 0 < resolved_timeout <= MAX_THIRD_PARTY_TIMEOUT:
         raise ValueError(f"timeout must be between 0 and {MAX_THIRD_PARTY_TIMEOUT:g} seconds")
     command = build_command(tool, arguments, preset=preset)

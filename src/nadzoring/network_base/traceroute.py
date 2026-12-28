@@ -5,7 +5,6 @@ import shlex
 from dataclasses import dataclass, field
 from logging import Logger
 from platform import system
-from re import Match
 from subprocess import PIPE, Popen, TimeoutExpired
 from typing import Any, Literal
 
@@ -44,7 +43,7 @@ def _parse_linux_traceroute(raw: str) -> list[TraceHop]:
         if not line_stripped:
             continue
 
-        match: Match[str] | None = re.match(r"^\s*(\d+)\s+(.+)$", line_stripped)
+        match: re.Match[str] | None = re.match(r"^\s*(\d+)\s+(.+)$", line_stripped)
         if not match:
             continue
 
@@ -59,7 +58,7 @@ def _parse_linux_traceroute(raw: str) -> list[TraceHop]:
         ip: str | None = None
         rtts: list[float | None] = []
 
-        host_match: Match[str] | None = re.match(r"^([^\s(]+)\s*\(([^)]+)\)\s*(.*)", rest)
+        host_match: re.Match[str] | None = re.match(r"^([^\s(]+)\s*\(([^)]+)\)\s*(.*)", rest)
         if host_match:
             host = host_match.group(1)
             ip = host_match.group(2)
@@ -106,7 +105,7 @@ def _parse_windows_tracert(raw: str) -> list[TraceHop]:
 
     for line in raw.strip().splitlines():
         line_stripped: str = line.strip()
-        match: Match[str] | None = re.match(r"^\s*(\d+)\s+(.+)$", line_stripped)
+        match: re.Match[str] | None = re.match(r"^\s*(\d+)\s+(.+)$", line_stripped)
         if not match:
             continue
 
@@ -124,10 +123,10 @@ def _parse_windows_tracert(raw: str) -> list[TraceHop]:
             except ValueError:
                 rtts.append(None)
 
-        ip_match: Match[str] | None = re.search(r"([\d.]+)\s*$", rest)
+        ip_match: re.Match[str] | None = re.search(r"([\d.]+)\s*$", rest)
         ip: str | None = ip_match.group(1) if ip_match else None
 
-        host_match: Match[str] | None = re.search(r"([a-zA-Z][^\s]+)\s+[\d.]+\s*$", rest)
+        host_match: re.Match[str] | None = re.search(r"([a-zA-Z][^\s]+)\s+[\d.]+\s*$", rest)
         host: str | None = host_match.group(1) if host_match else ip
 
         hops.append(
@@ -288,6 +287,21 @@ def _run_tracepath(
     return []
 
 
+def _run_tracert(cmd: list[str], *, wall_timeout: float) -> bytes:
+    """Collect tracert output, stopping it at the wall timeout."""
+    with Popen(
+        cmd,
+        stdout=PIPE,
+        stderr=PIPE,
+    ) as proc:
+        try:
+            stdout_b, _ = proc.communicate(timeout=wall_timeout)
+        except TimeoutExpired:
+            proc.kill()
+            stdout_b, _ = proc.communicate()
+    return stdout_b
+
+
 def _run_windows_tracert(
     target: str,
     *,
@@ -309,22 +323,8 @@ def _run_windows_tracert(
     wall_timeout: float = max_hops * per_hop_timeout * 3 + 5
     cmd: list[str] = ["tracert", "-h", str(max_hops), target]
 
-    def run_tracert() -> bytes:
-        """Collect tracert output, stopping it at the wall timeout."""
-        with Popen(
-            cmd,
-            stdout=PIPE,
-            stderr=PIPE,
-        ) as proc:
-            try:
-                stdout_b, _ = proc.communicate(timeout=wall_timeout)
-            except TimeoutExpired:
-                proc.kill()
-                stdout_b, _ = proc.communicate()
-        return stdout_b
-
     try:
-        stdout_b = run_tracert()
+        stdout_b = _run_tracert(cmd, wall_timeout=wall_timeout)
     except Exception:
         logger.exception(
             "Failed to run tracert for %s.\n\n"

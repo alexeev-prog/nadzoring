@@ -4,31 +4,8 @@ import os
 
 import click
 
+from nadzoring import commands
 from nadzoring._native import RUNTIMES, get_runtime, native_available, set_runtime
-from nadzoring.commands import (
-    arp_group,
-    asn_group,
-    block_group,
-    completion_group,
-    config_group,
-    core_group,
-    crypto_group,
-    dns_group,
-    history_group,
-    http_group,
-    infosec_group,
-    is_down_command,
-    isitup_group,
-    monitor_group,
-    network_group,
-    networking_group,
-    pentest_group,
-    pipeline_group,
-    security_group,
-    thirdparty_group,
-    trace_group,
-    web_group,
-)
 from nadzoring.config import PROXY_ENV_VAR, load_config
 from nadzoring.shell import start_interactive
 from nadzoring.utils.decorators import _setup_global_proxy
@@ -79,29 +56,29 @@ def cli(ctx: click.Context, config_path: str | None, proxy: str | None, runtime:
         _setup_global_proxy(effective_proxy)
 
 
-cli.add_command(network_group)
-cli.add_command(dns_group)
-cli.add_command(arp_group)
-cli.add_command(security_group)
-cli.add_command(infosec_group)
-cli.add_command(crypto_group)
-cli.add_command(pentest_group)
-cli.add_command(networking_group)
-cli.add_command(thirdparty_group)
-cli.add_command(block_group)
-cli.add_command(block_group, name="rkn")
-cli.add_command(http_group)
-cli.add_command(trace_group)
-cli.add_command(web_group)
-cli.add_command(asn_group)
-cli.add_command(monitor_group)
-cli.add_command(pipeline_group)
-cli.add_command(isitup_group)
-cli.add_command(is_down_command)
-cli.add_command(history_group)
-cli.add_command(config_group)
-cli.add_command(completion_group)
-cli.add_command(core_group)
+cli.add_command(commands.network_group)
+cli.add_command(commands.dns_group)
+cli.add_command(commands.arp_group)
+cli.add_command(commands.security_group)
+cli.add_command(commands.infosec_group)
+cli.add_command(commands.crypto_group)
+cli.add_command(commands.pentest_group)
+cli.add_command(commands.networking_group)
+cli.add_command(commands.thirdparty_group)
+cli.add_command(commands.block_group)
+cli.add_command(commands.block_group, name="rkn")
+cli.add_command(commands.http_group)
+cli.add_command(commands.trace_group)
+cli.add_command(commands.web_group)
+cli.add_command(commands.asn_group)
+cli.add_command(commands.monitor_group)
+cli.add_command(commands.pipeline_group)
+cli.add_command(commands.isitup_group)
+cli.add_command(commands.is_down_command)
+cli.add_command(commands.history_group)
+cli.add_command(commands.config_group)
+cli.add_command(commands.completion_group)
+cli.add_command(commands.core_group)
 
 
 def main() -> None:

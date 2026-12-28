@@ -8,16 +8,17 @@ with the package; the report states this limitation explicitly.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Any
 
-import dns.exception
-import dns.resolver
-from dns.resolver import Answer
+from dns import exception as dns_exception
+from dns import resolver as dns_resolver
 
 from nadzoring.dns_lookup.utils import create_resolver
 from nadzoring.utils.timeout import TimeoutConfig
 
-_ALGORITHMS: dict[int, str] = {
+_ALGORITHMS: Mapping[int, str] = MappingProxyType({
     1: "RSAMD5",
     3: "DSA",
     5: "RSASHA1",
@@ -28,16 +29,27 @@ _ALGORITHMS: dict[int, str] = {
     14: "ECDSAP384SHA384",
     15: "ED25519",
     16: "ED448",
-}
+})
 
-_DIGEST_TYPES: dict[int, str] = {
+_DIGEST_TYPES: Mapping[int, str] = MappingProxyType({
     1: "SHA-1",
     2: "SHA-256",
     4: "SHA-384",
-}
+})
 
 
-def _query(domain: str, record_type: str, resolver: dns.resolver.Resolver) -> tuple[list[str], str | None]:
+def _query_error(error: dns_exception.DNSException) -> str:
+    """Map a resolver exception to a stable error token."""
+    if isinstance(error, dns_resolver.NoAnswer):
+        return "No records of requested type"
+    if isinstance(error, dns_resolver.NXDOMAIN):
+        return "Domain does not exist"
+    if isinstance(error, dns_exception.Timeout):
+        return "Query timeout"
+    return "Resolver error"
+
+
+def _query(domain: str, record_type: str, resolver: dns_resolver.Resolver) -> tuple[list[str], str | None]:
     """Query one DNSSEC record type and format its records.
 
     Args:
@@ -49,15 +61,9 @@ def _query(domain: str, record_type: str, resolver: dns.resolver.Resolver) -> tu
         Tuple of formatted record strings and an error token.
     """
     try:
-        answer: Answer = resolver.resolve(domain, record_type)
-    except dns.resolver.NoAnswer:
-        return [], "No records of requested type"
-    except dns.resolver.NXDOMAIN:
-        return [], "Domain does not exist"
-    except dns.exception.Timeout:
-        return [], "Query timeout"
-    except dns.exception.DNSException:
-        return [], "Resolver error"
+        answer: dns_resolver.Answer = resolver.resolve(domain, record_type)
+    except dns_exception.DNSException as error:
+        return [], _query_error(error)
 
     records: list[str] = []
     for item in answer:

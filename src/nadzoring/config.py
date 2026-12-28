@@ -46,6 +46,11 @@ DEFAULT_READ_TIMEOUT: float = 10.0
 DEFAULT_LIFETIME_TIMEOUT: float = 30.0
 DEFAULT_MONITOR_INTERVAL: float = 60.0
 
+_MAX_PORT: int = 65535
+_DEFAULT_MIN_KEY_BITS: int = 2048
+_MAX_KEY_BITS: int = 16384
+_DEFAULT_WEB_PORT: int = 8765
+
 DEFAULT_RESOLVERS: tuple[str, ...] = ()
 SUPPORTED_HASHES: tuple[str, ...] = ("sha256", "sha384", "sha512")
 TLS_VERSION_CHOICES: tuple[str, ...] = ("1.2", "1.3")
@@ -277,7 +282,7 @@ def _number(section: dict[str, Any], key: str, default: float) -> float:
 def _port(section: dict[str, Any], key: str, default: int) -> int:
     """Read an optional TCP port in the 1..65535 range."""
     value = section.get(key)
-    if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 65535:
+    if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= _MAX_PORT:
         return value
     return default
 
@@ -355,10 +360,16 @@ def config_from_mapping(data: dict[str, Any], *, source: Path | None = None) -> 
         security_crypto_mode=_flag(security, "crypto_mode"),
         security_min_tls_version=min_tls,
         security_require_forward_secrecy=_flag(security, "require_forward_secrecy", default=True),
-        security_min_key_bits=_bounded_int(security, "min_key_bits", 2048, minimum=1024, maximum=16384),
+        security_min_key_bits=_bounded_int(
+            security,
+            "min_key_bits",
+            _DEFAULT_MIN_KEY_BITS,
+            minimum=1024,
+            maximum=_MAX_KEY_BITS,
+        ),
         security_allowed_hashes=_hash_algorithms(security),
         web_host=_text(web, "host", "127.0.0.1") or "127.0.0.1",
-        web_port=_port(web, "port", 8765),
+        web_port=_port(web, "port", _DEFAULT_WEB_PORT),
         web_auth_file=_text(web, "auth_file"),
         web_reports_dir=_text(web, "reports_dir"),
         web_log_file=_text(web, "log_file"),

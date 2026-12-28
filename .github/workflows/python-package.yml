@@ -50,6 +50,9 @@ jobs:
     - name: Lint
       run: nox --session lint
 
+    - name: WPS lint
+      run: nox --session wps
+
     - name: Type checking
       run: nox --session mypy_typing
 

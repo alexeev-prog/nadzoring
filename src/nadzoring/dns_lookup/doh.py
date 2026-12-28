@@ -61,8 +61,7 @@ def query_doh(
         "error": None,
     }
     if not normalized:
-        result["error"] = "Domain name is empty"
-        return result
+        return _with_error(result, "Domain name is empty")
 
     start = perf_counter()
     try:
@@ -77,20 +76,22 @@ def query_doh(
         response.raise_for_status()
         payload = response.json()
     except OperationTimeoutError:
-        result["error"] = "Operation exceeded lifetime timeout"
-        return result
+        return _with_error(result, "Operation exceeded lifetime timeout")
     except requests.RequestException as exc:
         logger.debug("DoH request failed for %s: %s", normalized, exc)
-        result["error"] = "Request failed"
-        return result
+        return _with_error(result, "Request failed")
     except ValueError:
-        result["error"] = "Invalid JSON response"
-        return result
+        return _with_error(result, "Invalid JSON response")
 
     if not isinstance(payload, dict):
-        result["error"] = "Unexpected response format"
-        return result
+        return _with_error(result, "Unexpected response format")
     return _apply_doh_payload(result, payload)
+
+
+def _with_error(result: dict[str, Any], message: str) -> dict[str, Any]:
+    """Record an error message on a DoH result and return it."""
+    result["error"] = message
+    return result
 
 
 def _apply_doh_payload(result: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
@@ -98,11 +99,9 @@ def _apply_doh_payload(result: dict[str, Any], payload: dict[str, Any]) -> dict[
     status = payload.get("Status")
     if status == 3:
         result["status"] = "nxdomain"
-        result["error"] = "Domain does not exist"
-        return result
+        return _with_error(result, "Domain does not exist")
     if status not in {0, None}:
-        result["error"] = f"DNS status {status}"
-        return result
+        return _with_error(result, f"DNS status {status}")
 
     records: list[str] = [
         data.rstrip(".")
@@ -114,7 +113,7 @@ def _apply_doh_payload(result: dict[str, Any], payload: dict[str, Any]) -> dict[
         result["status"] = "ok"
     else:
         result["status"] = "no_records"
-        result["error"] = "No records of requested type"
+        return _with_error(result, "No records of requested type")
     return result
 
 

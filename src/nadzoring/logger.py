@@ -2,10 +2,9 @@
 
 import logging
 import sys
-from logging import Logger, StreamHandler
 from typing import Any, ClassVar, Literal, TextIO
 
-logger: Logger = logging.getLogger("nadzoring")
+logger: logging.Logger = logging.getLogger("nadzoring")
 
 logger.handlers.clear()
 logger.propagate = False
@@ -35,8 +34,8 @@ class ColoredFormatter(logging.Formatter):
         format_str: Default detailed log format string
         simple_format_str: Simple log format string for basic output
         quiet_format_str: Minimal log format string with just the message
-        FORMATS: Mapping of log levels to their colored detailed format strings
-        SIMPLE_FORMATS: Mapping of log levels to their colored simple format strings
+        formats: Mapping of log levels to their colored detailed format strings
+        simple_formats: Mapping of log levels to their colored simple format strings
 
     """
 
@@ -52,7 +51,7 @@ class ColoredFormatter(logging.Formatter):
     simple_format_str: ClassVar[str] = "%(levelname)s: %(message)s"
     quiet_format_str: ClassVar[str] = "%(message)s"
 
-    FORMATS: ClassVar[dict[int, str]] = {
+    formats: ClassVar[dict[int, str]] = {
         logging.DEBUG: blue + format_str + reset,
         logging.INFO: green + format_str + reset,
         logging.WARNING: yellow + format_str + reset,
@@ -60,7 +59,7 @@ class ColoredFormatter(logging.Formatter):
         logging.CRITICAL: bold_red + format_str + reset,
     }
 
-    SIMPLE_FORMATS: ClassVar[dict[int, str]] = {
+    simple_formats: ClassVar[dict[int, str]] = {
         logging.DEBUG: blue + simple_format_str + reset,
         logging.INFO: green + simple_format_str + reset,
         logging.WARNING: yellow + simple_format_str + reset,
@@ -106,12 +105,12 @@ class ColoredFormatter(logging.Formatter):
         if self.use_colors:
             if self.simple:
                 formatter = logging.Formatter(
-                    self.SIMPLE_FORMATS.get(record.levelno, self.simple_format_str),
+                    self.simple_formats.get(record.levelno, self.simple_format_str),
                     self.datefmt,
                 )
             else:
                 formatter = logging.Formatter(
-                    self.FORMATS.get(record.levelno, self.format_str),
+                    self.formats.get(record.levelno, self.format_str),
                     self.datefmt,
                 )
         elif self.simple:
@@ -150,7 +149,7 @@ def setup_cli_logging(*, verbose: bool = False, quiet: bool = False, no_color: b
         logger.setLevel(logging.CRITICAL + 1)  # Disable all logging
         return
 
-    console_handler: StreamHandler[TextIO | Any] = logging.StreamHandler(sys.stderr)
+    console_handler: logging.StreamHandler[TextIO | Any] = logging.StreamHandler(sys.stderr)
 
     if verbose:
         logger.setLevel(logging.DEBUG)

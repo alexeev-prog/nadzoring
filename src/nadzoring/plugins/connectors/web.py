@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import time
-import urllib.error
-import urllib.request
+import urllib
 from dataclasses import dataclass, field
+from urllib import error as urllib_error
+from urllib import request as urllib_request
 
 from nadzoring.plugins.base import ConnectorBase, ConnectorCategory, ConnectorMeta
 from nadzoring.plugins.result import ProbeResult
@@ -61,7 +62,7 @@ class HttpEndpointConnector(ConnectorBase):
                 )
         except TimeoutError:
             return ProbeResult(status="unreachable", error="Connection timed out")
-        except urllib.error.URLError as exc:
+        except urllib_error.URLError as exc:
             return ProbeResult(status="unreachable", error=str(exc.reason))
         except OSError as exc:
             return ProbeResult(status="error", error=str(exc))
@@ -96,7 +97,7 @@ class WebhookConnector(ConnectorBase):
         Returns:
             :class:`ProbeResult` with delivery status in ``details``.
         """
-        request = urllib.request.Request(
+        request = urllib_request.Request(
             self.target,
             data=self.payload,
             headers={"Content-Type": "application/json"},
@@ -124,7 +125,7 @@ class WebhookConnector(ConnectorBase):
                 )
         except TimeoutError:
             return ProbeResult(status="unreachable", error="Delivery timed out")
-        except urllib.error.URLError as exc:
+        except urllib_error.URLError as exc:
             return ProbeResult(status="unreachable", error=str(exc.reason))
         except OSError as exc:
             return ProbeResult(status="error", error=str(exc))

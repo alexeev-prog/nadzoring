@@ -11,6 +11,7 @@ from nadzoring.web.analytics import status_counts
 from nadzoring.web.export import escape_label, format_number
 
 MetricSample = tuple[Mapping[str, str], int | float]
+_ZERO_FLOAT: float = float(0)
 
 
 def _labels(labels: Mapping[str, str]) -> str:
@@ -21,7 +22,7 @@ def _labels(labels: Mapping[str, str]) -> str:
         f'{key}="{escape_label(value)}"'
         for key, value in sorted(labels.items())
     )
-    return "{" + rendered + "}"
+    return f"{{{rendered}}}"
 
 
 def _append_metric(
@@ -83,7 +84,7 @@ def _append_container_metrics(lines: list[str], snapshot: Mapping[str, Any]) -> 
         lines,
         "nadzoring_uptime_seconds",
         "Dashboard process uptime in seconds.",
-        [({}, max(0.0, uptime or 0.0))],
+        [({}, max(_ZERO_FLOAT, uptime or _ZERO_FLOAT))],
     )
     counters: tuple[tuple[str, str, str], ...] = (
         ("nadzoring_commands_available", "Number of commands in the catalog.", "commands"),
@@ -98,7 +99,7 @@ def _append_container_metrics(lines: list[str], snapshot: Mapping[str, Any]) -> 
     runs = _mapping_rows(snapshot.get("runs"))
     recent_total = len(runs)
     recent_ok = sum(1 for run in runs if bool(run.get("ok")))
-    success_ratio = recent_ok / recent_total if recent_total else 0.0
+    success_ratio = recent_ok / recent_total if recent_total else _ZERO_FLOAT
     _append_metric(
         lines,
         "nadzoring_runs_recent_success_ratio",
@@ -136,13 +137,13 @@ def _append_history_metrics(lines: list[str], records: list[dict[str, Any]]) -> 
         sample_metrics.append((labels, _count(row.get("samples"))))
         success_pct = _finite(row.get("success_pct"))
         if success_pct is not None:
-            success_metrics.append((labels, max(0.0, min(1.0, success_pct / 100.0))))
+            success_metrics.append((labels, max(_ZERO_FLOAT, min(1.0, success_pct / 100.0))))
         avg_ms = _finite(row.get("avg_ms"))
         if avg_ms is not None:
-            latency_avg_metrics.append((labels, max(0.0, avg_ms)))
+            latency_avg_metrics.append((labels, max(_ZERO_FLOAT, avg_ms)))
         p95_ms = _finite(row.get("p95_ms"))
         if p95_ms is not None:
-            latency_p95_metrics.append((labels, max(0.0, p95_ms)))
+            latency_p95_metrics.append((labels, max(_ZERO_FLOAT, p95_ms)))
     _append_metric(
         lines,
         "nadzoring_observation_samples",
@@ -249,4 +250,5 @@ def render_metrics(snapshot: Mapping[str, Any]) -> str:
     records = _dict_rows(snapshot.get("history"))
     _append_history_metrics(lines, records)
     _append_widget_metrics(lines, _mapping_rows(snapshot.get("widgets")), records)
-    return "\n".join(lines) + "\n"
+    body = "\n".join(lines)
+    return f"{body}\n"

@@ -5,12 +5,20 @@ import re
 import subprocess
 import sys
 from collections.abc import Callable
-from re import Match
 from shutil import which
-from subprocess import CompletedProcess
 
 from nadzoring.arp.models import ARPEntry, ARPEntryState
 from nadzoring.utils.errors import ARPCacheRetrievalError
+
+_NEIGH_STATES: frozenset[str] = frozenset((
+    "REACHABLE",
+    "STALE",
+    "DELAY",
+    "PROBE",
+    "FAILED",
+    "PERMANENT",
+    "NOARP",
+))
 
 
 class ARPCache:
@@ -20,24 +28,6 @@ class ARPCache:
     from Linux, Windows, and macOS systems. Automatically detects the current
     platform and uses the appropriate command and parser.
     """
-
-    @staticmethod
-    def _get_platform() -> str:
-        """Detect the current platform.
-
-        Returns:
-            Platform identifier: ``"linux"``, ``"windows"``, or ``"darwin"``.
-
-        Raises:
-            ARPCacheRetrievalError: If the platform is not supported.
-        """
-        if sys.platform.startswith("linux"):
-            return "linux"
-        if sys.platform == "win32":
-            return "windows"
-        if sys.platform == "darwin":
-            return "darwin"
-        raise ARPCacheRetrievalError("Unsupported platform")
 
     def get_cache(self) -> list[ARPEntry]:
         """Get ARP cache entries for the current platform.
@@ -60,6 +50,23 @@ class ARPCache:
         }
         return dispatch[platform]()
 
+    def _get_platform(self) -> str:
+        """Detect the current platform.
+
+        Returns:
+            Platform identifier: ``"linux"``, ``"windows"``, or ``"darwin"``.
+
+        Raises:
+            ARPCacheRetrievalError: If the platform is not supported.
+        """
+        if sys.platform.startswith("linux"):
+            return "linux"
+        if sys.platform == "win32":
+            return "windows"
+        if sys.platform == "darwin":
+            return "darwin"
+        raise ARPCacheRetrievalError("Unsupported platform")
+
     def _get_linux_cache(self) -> list[ARPEntry]:
         """Get ARP cache on Linux using ``ip neigh``.
 
@@ -74,7 +81,7 @@ class ARPCache:
             raise ARPCacheRetrievalError("Command not found")
 
         try:
-            result: CompletedProcess[str] = subprocess.run(
+            result: subprocess.CompletedProcess[str] = subprocess.run(
                 [ip_path, "neigh", "show"],
                 capture_output=True,
                 text=True,
@@ -100,7 +107,7 @@ class ARPCache:
             raise ARPCacheRetrievalError("Command not found")
 
         try:
-            result: CompletedProcess[str] = subprocess.run(
+            result: subprocess.CompletedProcess[str] = subprocess.run(
                 [arp_path, "-a"],
                 capture_output=True,
                 text=True,
@@ -125,7 +132,7 @@ class ARPCache:
             raise ARPCacheRetrievalError("Command not found")
 
         try:
-            result: CompletedProcess[str] = subprocess.run(
+            result: subprocess.CompletedProcess[str] = subprocess.run(
                 [arp_path, "-a"],
                 capture_output=True,
                 text=True,
@@ -157,25 +164,7 @@ class ARPCache:
                 continue
 
             ip: str = parts[0]
-            interface = None
-            mac = None
-            state = ARPEntryState.UNKNOWN
-
-            for i, part in enumerate(parts):
-                if part == "dev" and i + 1 < len(parts):
-                    interface = parts[i + 1]
-                elif part == "lladdr" and i + 1 < len(parts):
-                    mac = parts[i + 1]
-                elif part in {
-                    "REACHABLE",
-                    "STALE",
-                    "DELAY",
-                    "PROBE",
-                    "FAILED",
-                    "PERMANENT",
-                    "NOARP",
-                }:
-                    state = ARPEntryState(part.lower())
+            interface, mac, state = _parse_neigh_tokens(parts)
 
             if interface:
                 entries.append(
@@ -244,7 +233,7 @@ class ARPCache:
         pattern = r"\? \((\d+\.\d+\.\d+\.\d+)\) at ([\da-f:]+) on (\w+)"
 
         for raw_line in output.splitlines():
-            match: Match[str] | None = re.search(pattern, raw_line, re.IGNORECASE)
+            match: re.Match[str] | None = re.search(pattern, raw_line, re.IGNORECASE)
             if match:
                 ip, mac, interface = match.groups()
                 entries.append(
@@ -257,6 +246,21 @@ class ARPCache:
                 )
 
         return entries
+
+
+def _parse_neigh_tokens(parts: list[str]) -> tuple[str | None, str | None, ARPEntryState]:
+    """Extract interface, MAC address and state from ``ip neigh`` tokens."""
+    interface = None
+    mac = None
+    state = ARPEntryState.UNKNOWN
+    for index, part in enumerate(parts):
+        if part == "dev" and index + 1 < len(parts):
+            interface = parts[index + 1]
+        elif part == "lladdr" and index + 1 < len(parts):
+            mac = parts[index + 1]
+        elif part in _NEIGH_STATES:
+            state = ARPEntryState(part.lower())
+    return interface, mac, state
 
 
 def _is_valid_ip(ip: str) -> bool:

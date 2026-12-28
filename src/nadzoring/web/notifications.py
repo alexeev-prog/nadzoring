@@ -25,6 +25,11 @@ _CHAT_ID_RE = re.compile(r"^-?\d{1,24}$")
 _TOKEN_LIMIT: int = 256
 _MESSAGE_LIMIT: int = 4096
 _DEFAULT_TIMEOUT: float = 10.0
+_CONTROL_CHAR_LIMIT: int = 32
+_CONFIG_FILE_MODE: int = 0o600
+_HTTP_OK_MIN: int = 200
+_HTTP_OK_MAX: int = 300
+_BODY_PREVIEW_LIMIT: int = 300
 TelegramPost = Callable[[str, dict[str, str], float], tuple[bool, str]]
 
 
@@ -85,9 +90,10 @@ def _events_value(payload: dict[str, Any], current: list[str]) -> list[str]:
     if not isinstance(value, list):
         raise TypeError("events must be a list")
     selected: list[str] = []
+    allowed_events = ", ".join(NOTIFICATION_EVENTS)
     for item in value:
         if not isinstance(item, str) or item not in NOTIFICATION_EVENTS:
-            raise ValueError(f"events must contain: {', '.join(NOTIFICATION_EVENTS)}")
+            raise ValueError(f"events must contain: {allowed_events}")
         if item not in selected:
             selected.append(item)
     return selected
@@ -103,7 +109,7 @@ def _token_value(payload: dict[str, Any], current: str) -> str:
     if not isinstance(raw_token, str):
         raise TypeError("telegram_bot_token must be a string")
     candidate = raw_token.strip()
-    if len(candidate) > _TOKEN_LIMIT or any(ord(ch) < 32 for ch in candidate):
+    if len(candidate) > _TOKEN_LIMIT or any(ord(ch) < _CONTROL_CHAR_LIMIT for ch in candidate):
         raise ValueError("telegram_bot_token is invalid")
     return candidate or current
 
@@ -169,7 +175,7 @@ def load_notification_config(path: str | Path) -> NotificationConfig:
 
 def save_notification_config(config: NotificationConfig, path: str | Path) -> Path:
     """Persist notification configuration with owner-only permissions."""
-    return atomic_write_json(Path(path).expanduser(), config.stored_dict(), mode=0o600)
+    return atomic_write_json(Path(path).expanduser(), config.stored_dict(), mode=_CONFIG_FILE_MODE)
 
 
 def _post_telegram(url: str, payload: dict[str, str], timeout: float) -> tuple[bool, str]:
@@ -183,7 +189,8 @@ def _post_telegram(url: str, payload: dict[str, str], timeout: float) -> tuple[b
     try:
         with urllib_request.urlopen(request, timeout=timeout) as response:
             body = response.read().decode("utf-8", errors="replace")
-            return bool(200 <= getattr(response, "status", 200) < 300), body[:300]
+            status = getattr(response, "status", _HTTP_OK_MIN)
+            return bool(_HTTP_OK_MIN <= status < _HTTP_OK_MAX), body[:_BODY_PREVIEW_LIMIT]
     except (OSError, ValueError, urllib_error.URLError) as exc:
         return False, str(exc)
 

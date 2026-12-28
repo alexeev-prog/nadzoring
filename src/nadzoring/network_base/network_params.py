@@ -62,26 +62,41 @@ def _get_linux_network_info() -> dict[str, str | None]:
     }
 
 
+def _parse_linux_interface(output: str) -> dict[str, str | None]:
+    """Parse interface name and IP addresses from ``ip`` output."""
+    up_interfaces = grep_in_line(output, filter_key="UP")
+    if not up_interfaces:
+        return {"name": None, "ipv4": None, "ipv6": None}
+    parts = up_interfaces[0].split()
+    return {
+        "name": parts[0].strip() if len(parts) > 0 else None,
+        "ipv4": parts[2].strip().split("/")[0] if len(parts) > 2 else None,
+        "ipv6": parts[3].strip().split("/")[0] if len(parts) > 3 else None,
+    }
+
+
 def _get_linux_interface_info() -> dict[str, str | None]:
     """Extract interface name and IP addresses on Linux."""
     try:
         result = run(shlex.split("ip -h -br a"), capture_output=True, text=True, check=True)
-
-        up_interfaces = grep_in_line(result.stdout, filter_key="UP")
-
-        if not up_interfaces:
-            return {"name": None, "ipv4": None, "ipv6": None}
-
-        parts = up_interfaces[0].split()
-
-        return {
-            "name": parts[0].strip() if len(parts) > 0 else None,
-            "ipv4": parts[2].strip().split("/")[0] if len(parts) > 2 else None,
-            "ipv6": parts[3].strip().split("/")[0] if len(parts) > 3 else None,
-        }
+        return _parse_linux_interface(result.stdout)
     except (CalledProcessError, IndexError, AttributeError):
         logger.exception("Failed to get Linux interface information")
         return {"name": None, "ipv4": None, "ipv6": None}
+
+
+def _resolve_gateway(gateway_candidate: str) -> str | None:
+    """Validate a gateway IP and resolve it through DNS if possible."""
+    try:
+        IPv4Address(gateway_candidate)
+    except Exception:
+        logger.exception("Invalid gateway IP format")
+        return None
+    try:
+        return gethostbyname(gateway_candidate)
+    except Exception:
+        logger.exception("Failed to resolve gateway hostname")
+        return gateway_candidate
 
 
 def _get_linux_gateway() -> str | None:
@@ -96,18 +111,18 @@ def _get_linux_gateway() -> str | None:
     except (CalledProcessError, IndexError):
         logger.exception("Failed to get Linux gateway")
         return None
-    else:
-        try:
-            IPv4Address(gateway_candidate)
-        except Exception:
-            logger.exception("Invalid gateway IP format")
-            return None
+    return _resolve_gateway(gateway_candidate)
 
-        try:
-            return gethostbyname(gateway_candidate)
-        except Exception:
-            logger.exception("Failed to resolve gateway hostname")
-            return gateway_candidate
+
+def _extract_mac_address(mac_lines: list[str]) -> str | None:
+    """Extract a MAC address from ``ifconfig`` output lines."""
+    if not mac_lines:
+        return None
+    parts: list[str] = mac_lines[0].split()
+    for index, part in enumerate(parts):
+        if part in {"ether", "HWaddr"} and index + 1 < len(parts):
+            return parts[index + 1]
+    return None
 
 
 def _get_linux_mac_address(interface_name: str | None) -> str | None:
@@ -118,19 +133,10 @@ def _get_linux_mac_address(interface_name: str | None) -> str | None:
     try:
         ifconfig_output: str = check_output(shlex.split(f"ifconfig {interface_name}")).decode()
         mac_lines: list[str] = grep_in_line(ifconfig_output, filter_key=["ether", "HWaddr"])
-
-        if not mac_lines:
-            return None
-
-        parts: list[str] = mac_lines[0].split()
-        for i, part in enumerate(parts):
-            if part in {"ether", "HWaddr"} and i + 1 < len(parts):
-                return parts[i + 1]
     except (CalledProcessError, IndexError, AttributeError):
         logger.exception("Failed to get Linux MAC address")
         return None
-
-    return None
+    return _extract_mac_address(mac_lines)
 
 
 def _get_windows_network_info() -> dict[str, str | None]:
@@ -158,12 +164,12 @@ def _parse_windows_network_configs() -> list[str]:
     current_block: list[str] = []
 
     for line in raw_output.strip().split("\r\r\n"):
-        if not line.strip():
-            if current_block:
-                config_blocks.append("~".join(current_block))
-                current_block = []
-        else:
-            current_block.append(line.strip())
+        stripped_line = line.strip()
+        if stripped_line:
+            current_block.append(stripped_line)
+        elif current_block:
+            config_blocks.append("~".join(current_block))
+            current_block = []
 
     if current_block:
         config_blocks.append("~".join(current_block))
@@ -181,6 +187,32 @@ def _find_enabled_interface(config_blocks: list[str]) -> list[str] | None:
     return None
 
 
+def _apply_ip_addresses(details: dict[str, str | None], value: str) -> None:
+    """Populate IPv4 and IPv6 addresses from a Windows IPAddress value."""
+    ip_list: list[str] = value.replace("{", "").replace("}", "").split(",")
+    if len(ip_list) > 0:
+        details["IPv4 address"] = ip_list[0].replace('"', "")
+    if len(ip_list) > 1:
+        details["IPv6 address"] = ip_list[1].replace('"', "")
+
+
+def _apply_interface_part(details: dict[str, str | None], part: str) -> None:
+    """Apply one ``Key=Value`` interface attribute to a details mapping."""
+    if not part or "=" not in part:
+        return
+    key, value = part.split("=", 1)
+    if not value:
+        return
+    if key == "SettingID":
+        details["Default Interface"] = value
+    elif key == "DefaultIPGateway":
+        details["Router ip-address"] = value.replace("{", "").replace("}", "").replace('"', "")
+    elif key == "MACAddress":
+        details["MAC-address"] = value
+    elif key == "IPAddress":
+        _apply_ip_addresses(details, value)
+
+
 def _extract_interface_details(interface_parts: list[str]) -> dict[str, str | None]:
     """Extract detailed information from an interface configuration."""
     details: dict[str, str | None] = {
@@ -191,28 +223,8 @@ def _extract_interface_details(interface_parts: list[str]) -> dict[str, str | No
         "MAC-address": None,
         "Public IP address": public_ip(),
     }
-
     for part in interface_parts:
-        if not part or "=" not in part:
-            continue
-
-        key, value = part.split("=", 1)
-        if not value:
-            continue
-
-        if key == "SettingID":
-            details["Default Interface"] = value
-        elif key == "DefaultIPGateway":
-            details["Router ip-address"] = value.replace("{", "").replace("}", "").replace('"', "")
-        elif key == "MACAddress":
-            details["MAC-address"] = value
-        elif key == "IPAddress":
-            ip_list: list[str] = value.replace("{", "").replace("}", "").split(",")
-            if len(ip_list) > 0:
-                details["IPv4 address"] = ip_list[0].replace('"', "")
-            if len(ip_list) > 1:
-                details["IPv6 address"] = ip_list[1].replace('"', "")
-
+        _apply_interface_part(details, part)
     return details
 
 

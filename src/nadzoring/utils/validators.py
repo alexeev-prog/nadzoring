@@ -9,12 +9,11 @@ want exceptions should use :mod:`nadzoring.utils.errors`.
 import re
 import socket
 from ipaddress import AddressValueError, ip_address
-from re import Pattern
 
 from nadzoring._native import dispatch
 
 _DOMAIN_LABEL: str = r"(?!-)[A-Za-z0-9-]{1,63}(?<!-)"
-_DOMAIN_PATTERN: Pattern[str] = re.compile(
+_DOMAIN_PATTERN: re.Pattern[str] = re.compile(
     rf"^{_DOMAIN_LABEL}(?:\.{_DOMAIN_LABEL})*$",
     re.IGNORECASE,
 )
@@ -66,7 +65,7 @@ def _validate_ip_python(ip: str) -> bool:
     """Validate an IPv4/IPv6 address with the pure-Python fallback."""
     try:
         ip_address(ip)
-    except (ValueError, AddressValueError):
+    except (AddressValueError, ValueError):
         return False
     return True
 
@@ -101,7 +100,7 @@ def _validate_ipv4_python(ip: str) -> bool:
     """Validate an IPv4 address with the pure-Python fallback."""
     try:
         return ip_address(ip).version == 4
-    except (ValueError, AddressValueError):
+    except (AddressValueError, ValueError):
         return False
 
 
@@ -131,7 +130,7 @@ def _validate_ipv6_python(ip: str) -> bool:
     """Validate an IPv6 address with the pure-Python fallback."""
     try:
         return ip_address(ip).version == 6
-    except (ValueError, AddressValueError):
+    except (AddressValueError, ValueError):
         return False
 
 

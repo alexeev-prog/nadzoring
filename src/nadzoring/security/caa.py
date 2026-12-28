@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-import dns.exception
-import dns.resolver
+from dns.exception import DNSException, Timeout
+from dns.resolver import NXDOMAIN, NoAnswer
 
 from nadzoring.dns_lookup.utils import create_resolver
 from nadzoring.utils.timeout import TimeoutConfig
@@ -23,6 +23,24 @@ def _parse_caa(answer: Any) -> dict[str, str | int]:
         "tag": _as_text(getattr(answer, "tag", "")),
         "value": _as_text(getattr(answer, "value", "")),
     }
+
+
+def _error_report(report: dict[str, Any], message: str) -> dict[str, Any]:
+    """Attach an error message to a CAA report."""
+    report["error"] = message
+    return report
+
+
+def _resolver_failure(report: dict[str, Any], error: DNSException) -> dict[str, Any]:
+    """Map a resolver exception to a CAA error report."""
+    if isinstance(error, NoAnswer):
+        report["status"] = "missing"
+        return _error_report(report, "No records of requested type")
+    if isinstance(error, NXDOMAIN):
+        return _error_report(report, "Domain does not exist")
+    if isinstance(error, Timeout):
+        return _error_report(report, "Query timeout")
+    return _error_report(report, "Resolver error")
 
 
 def check_caa(
@@ -54,25 +72,13 @@ def check_caa(
         "error": None,
     }
     if not normalized:
-        report["error"] = "Domain name is empty"
-        return report
+        return _error_report(report, "Domain name is empty")
 
     resolver = create_resolver(nameserver, config)
     try:
         answer = resolver.resolve(normalized, "CAA")
-    except dns.resolver.NoAnswer:
-        report["status"] = "missing"
-        report["error"] = "No records of requested type"
-        return report
-    except dns.resolver.NXDOMAIN:
-        report["error"] = "Domain does not exist"
-        return report
-    except dns.exception.Timeout:
-        report["error"] = "Query timeout"
-        return report
-    except dns.exception.DNSException:
-        report["error"] = "Resolver error"
-        return report
+    except DNSException as exc:
+        return _resolver_failure(report, exc)
 
     records = [_parse_caa(item) for item in answer]
     report["records"] = records

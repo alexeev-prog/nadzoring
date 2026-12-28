@@ -31,6 +31,9 @@ ENCRYPTION_ALGORITHM: str = "AES-256-GCM"
 STORAGE_KEY_BYTES: int = 32
 _NONCE_BYTES: int = 12
 _STORAGE_KEY_FILENAME: str = "storage.key"
+_OWNER_ONLY_MODE: int = 0o600
+_FILE_MODE_MASK: int = 0o777
+_GROUP_OTHER_WRITE_BITS: int = 0o77
 
 
 class StorageEncryptionError(ValueError):
@@ -138,18 +141,18 @@ def load_storage_key(path: str | Path, *, create: bool = False) -> bytes:
             raise StorageEncryptionError(f"Storage key file not found: {destination}")
         key = generate_storage_key()
         try:
-            atomic_write_text(destination, encode_storage_key(key) + "\n", mode=0o600)
+            atomic_write_text(destination, f"{encode_storage_key(key)}\n", mode=_OWNER_ONLY_MODE)
         except OSError as exc:
             raise StorageEncryptionError(f"Cannot write storage key file: {exc}") from exc
         return key
     if not destination.is_file():
         raise StorageEncryptionError("Storage key path is not a regular file")
     if os.name == "posix":
-        mode = destination.stat().st_mode & 0o777
-        if mode & 0o077:
+        mode = destination.stat().st_mode & _FILE_MODE_MASK
+        if mode & _GROUP_OTHER_WRITE_BITS:
             logger.warning("Tightening overly permissive storage key permissions: %s", destination)
             try:
-                destination.chmod(0o600)
+                destination.chmod(_OWNER_ONLY_MODE)
             except OSError as exc:
                 raise StorageEncryptionError(f"Cannot secure storage key permissions: {exc}") from exc
     try:

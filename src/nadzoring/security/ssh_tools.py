@@ -7,6 +7,8 @@ from typing import Any
 
 from nadzoring.utils.timeout import TimeoutConfig, timeout_context
 
+_BANNER_BUFFER_SIZE: int = 512
+
 
 def probe_ssh_banner(
     host: str,
@@ -29,7 +31,7 @@ def probe_ssh_banner(
     try:
         with timeout_context(timeout), socket.create_connection((host, port), timeout=timeout.connect) as sock:
             timeout.apply_to_socket(sock)
-            raw = sock.recv(512)
+            raw = sock.recv(_BANNER_BUFFER_SIZE)
     except OSError as exc:
         result["error"] = str(exc)
         return result

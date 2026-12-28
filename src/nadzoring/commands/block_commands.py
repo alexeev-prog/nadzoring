@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from logging import Logger
-from typing import Any, Never
+from typing import Any, Never, cast
 
 import click
 from tqdm import tqdm
@@ -33,6 +33,13 @@ from nadzoring.utils.timeout import TimeoutConfig
 
 logger: Logger = get_logger(__name__)
 
+_LAYER_KEY: str = "layer"
+_STATUS_KEY: str = "status"
+_MAX_PORT: int = 65535
+_HTTPS_PORT: int = 443
+
+type _ReportMap = dict[str, Any]
+
 _METHOD_LAYERS: tuple[str, ...] = tuple(sorted({method["layer"] for method in METHODS}))
 
 
@@ -48,8 +55,8 @@ def _row(
     """Build a stable CLI row."""
     return {
         "target": target,
-        "layer": layer,
-        "status": status,
+        _LAYER_KEY: layer,
+        _STATUS_KEY: status,
         "reason": reason,
         "detail": detail,
         "confidence": confidence,
@@ -85,7 +92,7 @@ def _parse_ports(raw: str) -> tuple[int, ...]:
             port = int(value)
         except ValueError as exc:
             raise click.BadParameter(f"Invalid port: {value}") from exc
-        if not 1 <= port <= 65535:
+        if not 1 <= port <= _MAX_PORT:
             raise click.BadParameter(f"Port out of range: {port}")
         ports.append(port)
     if not ports:
@@ -99,41 +106,56 @@ def _dns_detail(report: DnsCheckReport) -> str:
     control = ", ".join(report["control"]["records"]) or report["control"]["status"]
     doh = ", ".join(report["doh"]["records"]) or report["doh"]["status"]
     sinkholes = ", ".join(report["sinkhole_ips"]) or "none"
-    return f"{report['layer']['detail']} System: {system}; UDP control: {control}; DoH: {doh}; sinkhole: {sinkholes}."
+    detail = cast(_ReportMap, report)[_LAYER_KEY]["detail"]
+    return f"{detail} System: {system}; UDP control: {control}; DoH: {doh}; sinkhole: {sinkholes}."
 
 
 def _tcp_detail(report: TcpCheckReport) -> str:
     """Render TCP evidence for a CLI row."""
-    attempts = "; ".join(
-        f"{attempt['address']}:{attempt['port']} {attempt['status']}"
-        + (f" ({attempt['error']})" if attempt["error"] else "")
-        for attempt in report["attempts"]
-    )
-    return f"{report['layer']['detail']} Attempts: {attempts or 'none'}."
+    attempts_list: list[str] = []
+    for attempt in report["attempts"]:
+        error = attempt["error"]
+        error_suffix = f" ({error})" if error else ""
+        attempts_list.append(f"{attempt['address']}:{attempt['port']} {attempt['status']}{error_suffix}")
+    attempts = "; ".join(attempts_list)
+    attempts_text = attempts or "none"
+    detail = cast(_ReportMap, report)[_LAYER_KEY]["detail"]
+    return f"{detail} Attempts: {attempts_text}."
 
 
 def _tls_detail(report: TlsCheckReport) -> str:
     """Render TLS evidence for a CLI row."""
-    real = "; ".join(
-        f"{attempt['address']} {attempt['status']}" + (f" ({attempt['error']})" if attempt["error"] else "")
-        for attempt in report["with_sni"]
-    )
-    control = "; ".join(
-        f"{attempt['address']} {attempt['status']}" + (f" ({attempt['error']})" if attempt["error"] else "")
-        for attempt in report["without_sni"]
-    )
-    return f"{report['layer']['detail']} Real SNI: {real or 'none'}; control: {control or 'none'}."
+    real_list: list[str] = []
+    for attempt in report["with_sni"]:
+        error = attempt["error"]
+        error_suffix = f" ({error})" if error else ""
+        real_list.append(f"{attempt['address']} {attempt['status']}{error_suffix}")
+    control_list: list[str] = []
+    for attempt in report["without_sni"]:
+        error = attempt["error"]
+        error_suffix = f" ({error})" if error else ""
+        control_list.append(f"{attempt['address']} {attempt['status']}{error_suffix}")
+    real = "; ".join(real_list)
+    control = "; ".join(control_list)
+    real_text = real or "none"
+    control_text = control or "none"
+    detail = cast(_ReportMap, report)[_LAYER_KEY]["detail"]
+    return f"{detail} Real SNI: {real_text}; control: {control_text}."
 
 
 def _http_detail(report: HttpCheckReport) -> str:
     """Render HTTP evidence for a CLI row."""
+    detail = cast(_ReportMap, report)[_LAYER_KEY]["detail"]
     https = report["https"]
     http = report["http"]
     markers = ", ".join(https["markers"] + http["markers"]) or "none"
+    https_code = https["status_code"] or ""
+    https_target = https["final_url"] or https["error"] or ""
+    http_code = http["status_code"] or ""
+    http_target = http["final_url"] or http["error"] or ""
     return (
-        f"{report['layer']['detail']} HTTPS: {https['status']} {https['status_code'] or ''} "
-        f"{https['final_url'] or https['error'] or ''}; HTTP: {http['status']} {http['status_code'] or ''} "
-        f"{http['final_url'] or http['error'] or ''}; markers: {markers}."
+        f"{detail} HTTPS: {https['status']} {https_code} {https_target}; "
+        f"HTTP: {http['status']} {http_code} {http_target}; markers: {markers}."
     )
 
 
@@ -142,15 +164,17 @@ def _quic_detail(report: QuicCheckReport) -> str:
     attempts = "; ".join(
         f"{attempt['address']}:{attempt['port']} {attempt['status']}" for attempt in report["attempts"]
     )
-    return f"{report['layer']['detail']} Attempts: {attempts or 'none'}."
+    attempts_text = attempts or "none"
+    detail = cast(_ReportMap, report)[_LAYER_KEY]["detail"]
+    return f"{detail} Attempts: {attempts_text}."
 
 
 def _registry_detail(report: RegistryCheckReport) -> str:
     """Render registry evidence for a CLI row."""
-    return (
-        f"{report['layer']['detail']} Matched: {', '.join(report['matched']) or 'none'}; "
-        f"source: {report['source']}; official: no."
-    )
+    detail = cast(_ReportMap, report)[_LAYER_KEY]["detail"]
+    matched = ", ".join(report["matched"]) or "none"
+    source = report["source"]
+    return f"{detail} Matched: {matched}; source: {source}; official: no."
 
 
 @click.group(name="block")
@@ -206,7 +230,7 @@ def _next_step(verdict: str) -> str:
 @block_group.command(name="check")
 @common_cli_options(include_quiet=True, include_timeout=True)
 @click.argument("targets", nargs=-1, required=True)
-@click.option("--port", "-p", type=click.IntRange(1, 65535), default=None, help="Override the target TCP port.")
+@click.option("--port", "-p", type=click.IntRange(1, _MAX_PORT), default=None, help="Override the target TCP port.")
 @click.option("--no-http", is_flag=True, help="Skip the HTTP block-page probe.")
 @click.option("--no-quic", is_flag=True, help="Skip the QUIC/UDP-443 probe.")
 @click.option("--registry", "check_registry_layer", is_flag=True, help="Also query the public registry mirror.")
@@ -223,19 +247,19 @@ def check_command(
     targets: tuple[str, ...],
     port: int | None,
     timeout_config: TimeoutConfig,
-    *,
-    no_http: bool,
-    no_quic: bool,
-    check_registry_layer: bool,
-    control_resolvers: tuple[str, ...],
-    no_doh: bool,
-    sni_control: str | None,
-    summary_only: bool,
-    quiet: bool,
+    **options: Any,
 ) -> list[dict[str, Any]]:
     """Run a full layered diagnosis for one or more targets."""
+    no_http = bool(options.get("no_http"))
+    no_quic = bool(options.get("no_quic"))
+    check_registry_layer = bool(options.get("check_registry_layer"))
+    control_resolvers = options.get("control_resolvers", ())
+    no_doh = bool(options.get("no_doh"))
+    sni_control = options.get("sni_control")
+    summary_only = bool(options.get("summary_only"))
+    quiet = bool(options.get("quiet"))
     rows: list[dict[str, Any]] = []
-    bar = _progress(len(targets), "Diagnosing targets", "target", quiet=quiet)
+    progress_bar = _progress(len(targets), "Diagnosing targets", "target", quiet=quiet)
     for target in targets:
         try:
             report = diagnose(
@@ -253,11 +277,11 @@ def check_command(
         except Exception as exc:  # pragma: no cover - defensive batch boundary
             logger.exception("Unexpected diagnosis failure for %s", target)
             rows.append(_row(target, "summary", "error", "unexpected_error", str(exc), "low", None))
-        if bar:
-            bar.set_description(f"Diagnosing {target}")
-            bar.update(1)
-    if bar:
-        bar.close()
+        if progress_bar:
+            progress_bar.set_description(f"Diagnosing {target}")
+            progress_bar.update(1)
+    if progress_bar:
+        progress_bar.close()
     return rows
 
 
@@ -281,37 +305,38 @@ def dns_command(
 ) -> list[dict[str, Any]]:
     """Compare system DNS with DNS-over-HTTPS and public resolvers."""
     rows: list[dict[str, Any]] = []
-    bar = _progress(len(domains), "Checking DNS", "domain", quiet=quiet)
+    progress_bar = _progress(len(domains), "Checking DNS", "domain", quiet=quiet)
     for domain in domains:
-        report = check_dns(
+        dns_report = check_dns(
             domain,
             timeout_config=timeout_config,
             control_resolvers=control_resolvers or DEFAULT_CONTROL_RESOLVERS,
             use_doh=not no_doh,
         )
+        dns_layer = cast(_ReportMap, dns_report)[_LAYER_KEY]
         rows.append(
             _row(
                 domain,
                 "dns",
-                report["layer"]["status"],
-                report["layer"]["reason"],
-                _dns_detail(report),
-                report["layer"]["confidence"],
-                report["layer"]["duration_ms"],
+                dns_layer[_STATUS_KEY],
+                dns_layer["reason"],
+                _dns_detail(dns_report),
+                dns_layer["confidence"],
+                dns_layer["duration_ms"],
             )
         )
-        if bar:
-            bar.set_description(f"Checking {domain}")
-            bar.update(1)
-    if bar:
-        bar.close()
+        if progress_bar:
+            progress_bar.set_description(f"Checking {domain}")
+            progress_bar.update(1)
+    if progress_bar:
+        progress_bar.close()
     return rows
 
 
 @block_group.command(name="tcp")
 @common_cli_options(include_quiet=True, include_timeout=True)
 @click.argument("targets", nargs=-1, required=True)
-@click.option("--port", "-p", type=click.IntRange(1, 65535), default=443, show_default=True)
+@click.option("--port", "-p", type=click.IntRange(1, _MAX_PORT), default=_HTTPS_PORT, show_default=True)
 @click.option("--max-addresses", type=int, default=4, show_default=True)
 def tcp_command(
     targets: tuple[str, ...],
@@ -323,32 +348,33 @@ def tcp_command(
 ) -> list[dict[str, Any]]:
     """Probe TCP reachability per resolved address."""
     rows: list[dict[str, Any]] = []
-    bar = _progress(len(targets), "Probing TCP", "target", quiet=quiet)
+    progress_bar = _progress(len(targets), "Probing TCP", "target", quiet=quiet)
     for target in targets:
-        report = check_tcp(target, port, timeout_config=timeout_config, max_addresses=max_addresses)
+        tcp_report = check_tcp(target, port, timeout_config=timeout_config, max_addresses=max_addresses)
+        tcp_layer = cast(_ReportMap, tcp_report)[_LAYER_KEY]
         rows.append(
             _row(
                 target,
                 "tcp",
-                report["layer"]["status"],
-                report["layer"]["reason"],
-                _tcp_detail(report),
-                report["layer"]["confidence"],
-                report["layer"]["duration_ms"],
+                tcp_layer[_STATUS_KEY],
+                tcp_layer["reason"],
+                _tcp_detail(tcp_report),
+                tcp_layer["confidence"],
+                tcp_layer["duration_ms"],
             )
         )
-        if bar:
-            bar.set_description(f"Probing {target}:{port}")
-            bar.update(1)
-    if bar:
-        bar.close()
+        if progress_bar:
+            progress_bar.set_description(f"Probing {target}:{port}")
+            progress_bar.update(1)
+    if progress_bar:
+        progress_bar.close()
     return rows
 
 
 @block_group.command(name="tls")
 @common_cli_options(include_quiet=True, include_timeout=True)
 @click.argument("targets", nargs=-1, required=True)
-@click.option("--port", "-p", type=click.IntRange(1, 65535), default=443, show_default=True)
+@click.option("--port", "-p", type=click.IntRange(1, _MAX_PORT), default=_HTTPS_PORT, show_default=True)
 @click.option("--sni-control", default=None, help="Neutral SNI for the control handshake.")
 @click.option("--max-addresses", type=int, default=4, show_default=True)
 def tls_command(
@@ -362,31 +388,32 @@ def tls_command(
 ) -> list[dict[str, Any]]:
     """Compare TLS handshakes with the real SNI and a control handshake."""
     rows: list[dict[str, Any]] = []
-    bar = _progress(len(targets), "Probing TLS", "target", quiet=quiet)
+    progress_bar = _progress(len(targets), "Probing TLS", "target", quiet=quiet)
     for target in targets:
-        report = check_tls(
+        tls_report = check_tls(
             target,
             port,
             timeout_config=timeout_config,
             control_sni=sni_control,
             max_addresses=max_addresses,
         )
+        tls_layer = cast(_ReportMap, tls_report)[_LAYER_KEY]
         rows.append(
             _row(
                 target,
                 "tls",
-                report["layer"]["status"],
-                report["layer"]["reason"],
-                _tls_detail(report),
-                report["layer"]["confidence"],
-                report["layer"]["duration_ms"],
+                tls_layer[_STATUS_KEY],
+                tls_layer["reason"],
+                _tls_detail(tls_report),
+                tls_layer["confidence"],
+                tls_layer["duration_ms"],
             )
         )
-        if bar:
-            bar.set_description(f"Probing {target}:{port}")
-            bar.update(1)
-    if bar:
-        bar.close()
+        if progress_bar:
+            progress_bar.set_description(f"Probing {target}:{port}")
+            progress_bar.update(1)
+    if progress_bar:
+        progress_bar.close()
     return rows
 
 
@@ -403,32 +430,33 @@ def http_command(
 ) -> list[dict[str, Any]]:
     """Inspect HTTPS and HTTP responses for block pages and HTTP 451."""
     rows: list[dict[str, Any]] = []
-    bar = _progress(len(urls), "Checking HTTP", "url", quiet=quiet)
+    progress_bar = _progress(len(urls), "Checking HTTP", "url", quiet=quiet)
     for url in urls:
-        report = check_http(url, timeout_config=timeout_config, check_plain_http=not no_plain_http)
+        http_report = check_http(url, timeout_config=timeout_config, check_plain_http=not no_plain_http)
+        http_layer = cast(_ReportMap, http_report)[_LAYER_KEY]
         rows.append(
             _row(
                 url,
                 "http",
-                report["layer"]["status"],
-                report["layer"]["reason"],
-                _http_detail(report),
-                report["layer"]["confidence"],
-                report["layer"]["duration_ms"],
+                http_layer[_STATUS_KEY],
+                http_layer["reason"],
+                _http_detail(http_report),
+                http_layer["confidence"],
+                http_layer["duration_ms"],
             )
         )
-        if bar:
-            bar.set_description(f"Checking {url}")
-            bar.update(1)
-    if bar:
-        bar.close()
+        if progress_bar:
+            progress_bar.set_description(f"Checking {url}")
+            progress_bar.update(1)
+    if progress_bar:
+        progress_bar.close()
     return rows
 
 
 @block_group.command(name="quic")
 @common_cli_options(include_quiet=True, include_timeout=True)
 @click.argument("targets", nargs=-1, required=True)
-@click.option("--port", "-p", type=click.IntRange(1, 65535), default=443, show_default=True)
+@click.option("--port", "-p", type=click.IntRange(1, _MAX_PORT), default=_HTTPS_PORT, show_default=True)
 @click.option("--max-addresses", type=int, default=4, show_default=True)
 def quic_command(
     targets: tuple[str, ...],
@@ -440,25 +468,26 @@ def quic_command(
 ) -> list[dict[str, Any]]:
     """Probe QUIC/UDP-443 reachability with a Version Negotiation test."""
     rows: list[dict[str, Any]] = []
-    bar = _progress(len(targets), "Probing QUIC", "target", quiet=quiet)
+    progress_bar = _progress(len(targets), "Probing QUIC", "target", quiet=quiet)
     for target in targets:
-        report = check_quic(target, port, timeout_config=timeout_config, max_addresses=max_addresses)
+        quic_report = check_quic(target, port, timeout_config=timeout_config, max_addresses=max_addresses)
+        quic_layer = cast(_ReportMap, quic_report)[_LAYER_KEY]
         rows.append(
             _row(
                 target,
                 "quic",
-                report["layer"]["status"],
-                report["layer"]["reason"],
-                _quic_detail(report),
-                report["layer"]["confidence"],
-                report["layer"]["duration_ms"],
+                quic_layer[_STATUS_KEY],
+                quic_layer["reason"],
+                _quic_detail(quic_report),
+                quic_layer["confidence"],
+                quic_layer["duration_ms"],
             )
         )
-        if bar:
-            bar.set_description(f"Probing {target}:{port}/udp")
-            bar.update(1)
-    if bar:
-        bar.close()
+        if progress_bar:
+            progress_bar.set_description(f"Probing {target}:{port}/udp")
+            progress_bar.update(1)
+    if progress_bar:
+        progress_bar.close()
     return rows
 
 
@@ -466,18 +495,21 @@ def quic_command(
 @common_cli_options(include_quiet=True, include_timeout=True)
 def provider_command(timeout_config: TimeoutConfig, *, quiet: bool) -> list[dict[str, Any]]:
     """Show the current public IP, ASN, organization and local gateway."""
-    _ = quiet
     info = detect_provider(timeout_config=timeout_config)
-    local = f"local {info['local_ip'] or 'unknown'}, gateway {info['gateway'] or 'unknown'}"
+    local_ip = info["local_ip"] or "unknown"
+    gateway = info["gateway"] or "unknown"
+    local = f"local {local_ip}, gateway {gateway}"
+    layer_report = cast(_ReportMap, info)[_LAYER_KEY]
+    detail = f"{layer_report['detail']} ({local})."
     return [
         _row(
             info["public_ip"] or "unknown",
             "provider",
-            info["layer"]["status"],
-            info["layer"]["reason"],
-            f"{info['layer']['detail']} ({local}).",
-            info["layer"]["confidence"],
-            info["layer"]["duration_ms"],
+            layer_report[_STATUS_KEY],
+            layer_report["reason"],
+            detail,
+            layer_report["confidence"],
+            layer_report["duration_ms"],
         )
     ]
 
@@ -495,25 +527,26 @@ def registry_command(
 ) -> list[dict[str, Any]]:
     """Check domains against the community Rublacklist registry mirror."""
     rows: list[dict[str, Any]] = []
-    bar = _progress(len(domains), "Checking registry", "domain", quiet=quiet)
+    progress_bar = _progress(len(domains), "Checking registry", "domain", quiet=quiet)
     for domain in domains:
-        report = check_registry(domain, timeout_config=timeout_config, include_dpi=not no_dpi)
+        registry_report = check_registry(domain, timeout_config=timeout_config, include_dpi=not no_dpi)
+        registry_layer = cast(_ReportMap, registry_report)[_LAYER_KEY]
         rows.append(
             _row(
                 domain,
                 "registry",
-                report["layer"]["status"],
-                report["layer"]["reason"],
-                _registry_detail(report),
-                report["layer"]["confidence"],
-                report["layer"]["duration_ms"],
+                registry_layer[_STATUS_KEY],
+                registry_layer["reason"],
+                _registry_detail(registry_report),
+                registry_layer["confidence"],
+                registry_layer["duration_ms"],
             )
         )
-        if bar:
-            bar.set_description(f"Checking {domain}")
-            bar.update(1)
-    if bar:
-        bar.close()
+        if progress_bar:
+            progress_bar.set_description(f"Checking {domain}")
+            progress_bar.update(1)
+    if progress_bar:
+        progress_bar.close()
     return rows
 
 
@@ -522,7 +555,7 @@ def registry_command(
 @click.argument("target", required=True)
 @click.option(
     "--ports",
-    default=",".join(str(port) for port in DEFAULT_PROTOCOL_PORTS),
+    default=",".join(str(default_port) for default_port in DEFAULT_PROTOCOL_PORTS),
     show_default=True,
     help="Comma-separated TCP ports to probe.",
 )
@@ -536,56 +569,58 @@ def protocols_command(
     quiet: bool,
 ) -> list[dict[str, Any]]:
     """Probe common service ports and QUIC on one target."""
-    _ = quiet
     selected = _parse_ports(ports)
     addresses = resolve_addresses(target, selected[0], timeout_config, max_addresses)
     rows: list[dict[str, Any]] = []
     for port in selected:
-        report = check_tcp(
+        port_report = check_tcp(
             target,
             port,
             timeout_config=timeout_config,
             addresses=addresses,
             max_addresses=max_addresses,
         )
-        statuses = {attempt["status"] for attempt in report["attempts"]}
+        statuses = {attempt["status"] for attempt in port_report["attempts"]}
         service = get_service_on_port(port)
+        port_layer = cast(_ReportMap, port_report)[_LAYER_KEY]
         if "connected" in statuses:
             status, reason = "ok", "port_open"
         elif statuses == {"refused"}:
             status, reason = "ok", "port_closed"
-        elif report["layer"]["status"] == "blocked":
+        elif port_layer[_STATUS_KEY] == "blocked":
             status, reason = "blocked", "port_filtered"
         else:
-            status, reason = "inconclusive", report["layer"]["reason"]
+            status, reason = "inconclusive", port_layer["reason"]
+        detail = f"{service}: {port_layer['detail']}"
         rows.append(
             _row(
                 target,
                 f"tcp/{port}",
                 status,
                 reason,
-                f"{service}: {report['layer']['detail']}",
-                report["layer"]["confidence"],
-                report["layer"]["duration_ms"],
+                detail,
+                port_layer["confidence"],
+                port_layer["duration_ms"],
             )
         )
-    if 443 in selected:
+    if _HTTPS_PORT in selected:
         quic_result = check_quic(
             target,
-            443,
+            _HTTPS_PORT,
             timeout_config=timeout_config,
             addresses=addresses,
             max_addresses=max_addresses,
         )
+        quic_layer = cast(_ReportMap, quic_result)[_LAYER_KEY]
         rows.append(
             _row(
                 target,
-                "quic/443",
-                quic_result["layer"]["status"],
-                quic_result["layer"]["reason"],
+                f"quic/{_HTTPS_PORT}",
+                quic_layer[_STATUS_KEY],
+                quic_layer["reason"],
                 _quic_detail(quic_result),
-                quic_result["layer"]["confidence"],
-                quic_result["layer"]["duration_ms"],
+                quic_layer["confidence"],
+                quic_layer["duration_ms"],
             )
         )
     return rows
@@ -601,7 +636,6 @@ def protocols_command(
 )
 def methods_command(layer: str | None, *, quiet: bool) -> list[dict[str, Any]]:
     """List documented blocking techniques and their observable signatures."""
-    _ = quiet
     entries = list_methods(layer)
     if not entries:
         raise click.ClickException(f"No blocking methods documented for layer '{layer}'")
@@ -611,7 +645,7 @@ def methods_command(layer: str | None, *, quiet: bool) -> list[dict[str, Any]]:
 @block_group.command(name="status")
 @common_cli_options(include_quiet=True, include_timeout=True)
 @click.argument("targets", nargs=-1, required=True)
-@click.option("--port", "-p", type=click.IntRange(1, 65535), default=None, help="Override the target TCP port.")
+@click.option("--port", "-p", type=click.IntRange(1, _MAX_PORT), default=None, help="Override the target TCP port.")
 @click.option("--registry", "check_registry_layer", is_flag=True, help="Also query the public registry mirror.")
 @click.option("--control-resolver", "control_resolvers", multiple=True)
 def status_command(
@@ -624,7 +658,6 @@ def status_command(
     quiet: bool,
 ) -> list[dict[str, Any]]:
     """Return a one-line verdict with a script-friendly exit code."""
-    _ = quiet
     rows: list[dict[str, Any]] = []
     for target in targets:
         report = diagnose(
@@ -635,14 +668,18 @@ def status_command(
             control_resolvers=control_resolvers or DEFAULT_CONTROL_RESOLVERS,
         )
         blocked_layer = next(
-            (layer["layer"] for layer in report["layers"] if layer["status"] in {"blocked", "suspicious", "listed"}),
+            (
+                cast(_ReportMap, layer)[_LAYER_KEY]
+                for layer in report["layers"]
+                if cast(_ReportMap, layer)[_STATUS_KEY] in {"blocked", "suspicious", "listed"}
+            ),
             "none",
         )
         summary = report_to_rows(report, include_layers=False)[0]
         rows.append({
             "target": report["target"],
             "verdict": report["verdict"],
-            "status": summary["status"],
+            _STATUS_KEY: summary[_STATUS_KEY],
             "blocked_layer": blocked_layer,
             "reason": report["reason"],
             "confidence": report["confidence"],
@@ -654,7 +691,7 @@ def status_command(
 @block_group.command(name="report")
 @common_cli_options(include_quiet=True, include_timeout=True)
 @click.argument("targets", nargs=-1, required=True)
-@click.option("--port", "-p", type=click.IntRange(1, 65535), default=None, help="Override the target TCP port.")
+@click.option("--port", "-p", type=click.IntRange(1, _MAX_PORT), default=None, help="Override the target TCP port.")
 @click.option("--registry", "check_registry_layer", is_flag=True, help="Also query the public registry mirror.")
 def report_command(
     targets: tuple[str, ...],
@@ -665,7 +702,6 @@ def report_command(
     quiet: bool,
 ) -> list[dict[str, Any]]:
     """Build a full layer-by-layer report suitable for Markdown or HTML."""
-    _ = quiet
     rows: list[dict[str, Any]] = []
     for target in targets:
         report = diagnose(

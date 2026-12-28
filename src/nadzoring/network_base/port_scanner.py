@@ -16,7 +16,11 @@ from nadzoring.utils.timeout import TimeoutConfig
 
 logger: Logger = get_logger(__name__)
 
-COMMON_PORTS: list[int] = [
+_PORT_LIMIT: int = 65536
+_MAX_BANNER_LENGTH: int = 200
+_PORT_UNREACHABLE_ERRNO: int = 10054
+
+COMMON_PORTS: tuple[int, ...] = (
     21,
     22,
     23,
@@ -56,7 +60,7 @@ COMMON_PORTS: list[int] = [
     6379,
     11211,
     28017,
-]
+)
 
 ScanMode = Literal["fast", "full", "custom"]
 
@@ -108,16 +112,21 @@ class ScanResult:
         return [port for port, res in self.results.items() if res.state == "open"]
 
 
+def _resolve_hostname(target: str) -> str | None:
+    """Resolve a hostname, logging and returning ``None`` on failure."""
+    try:
+        return socket.gethostbyname(target)
+    except socket.gaierror:
+        logger.exception("Failed to resolve hostname: %s", target)
+        return None
+
+
 def resolve_target(target: str) -> str | None:
     """Resolve hostname to IP address."""
     try:
         ip_address(target)
     except ValueError:
-        try:
-            return socket.gethostbyname(target)
-        except socket.gaierror:
-            logger.exception("Failed to resolve hostname: %s", target)
-            return None
+        return _resolve_hostname(target)
     else:
         return target
 
@@ -128,14 +137,14 @@ def get_ports_from_mode(config: ScanConfig) -> list[int]:
         return sorted(COMMON_PORTS)
 
     if config.mode == "full":
-        return list(range(1, 65536))
+        return list(range(1, _PORT_LIMIT))
 
     if config.mode == "custom":
         if config.custom_ports:
             return sorted(set(config.custom_ports))
         if config.port_range:
             start, end = config.port_range
-            return list(range(max(1, start), min(65536, end + 1)))
+            return list(range(max(1, start), min(_PORT_LIMIT, end + 1)))
 
     return []
 
@@ -149,10 +158,52 @@ def _grab_banner(sock: socket.socket, target_ip: str, port: int, timeout: float 
         if probe:
             sock.send(probe)
         banner: str = sock.recv(1024).decode("utf-8", errors="ignore").strip()
-        return banner[:200] if banner else None
+        return banner[:_MAX_BANNER_LENGTH] if banner else None
     except Exception:
         logger.debug("Banner grab failed for %s:%d", target_ip, port)
         return None
+
+
+def _connect_tcp_port(
+    target_ip: str, port: int, timeout_config: TimeoutConfig
+) -> tuple[socket.socket, int, float]:
+    """Open a TCP socket, connect to the port and return timing data."""
+    start_time: datetime = datetime.now(tz=UTC)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.settimeout(timeout_config.connect)
+        connection_result: int = sock.connect_ex((target_ip, port))
+    except Exception:
+        sock.close()
+        raise
+    response_time: float = (datetime.now(tz=UTC) - start_time).total_seconds() * 1000
+    return sock, connection_result, response_time
+
+
+def _apply_tcp_result(
+    result: PortResult,
+    sock: socket.socket,
+    target_ip: str,
+    port: int,
+    connection_result: int,
+    response_time: float,
+    timeout_config: TimeoutConfig,
+    *,
+    grab_banner: bool,
+) -> None:
+    """Populate a TCP port result from a completed connection attempt."""
+    if connection_result == 0:
+        result.state = "open"
+        result.response_time = round(response_time, 2)
+        result.service = get_service_on_port(port)
+        if grab_banner:
+            banner: str | None = _grab_banner(sock, target_ip, port, timeout=timeout_config.read)
+            if banner:
+                result.banner = banner
+    elif connection_result in {111, 61, 10061}:
+        result.state = "closed"
+    else:
+        result.state = "filtered"
 
 
 def _scan_tcp_port(
@@ -160,40 +211,27 @@ def _scan_tcp_port(
 ) -> tuple[int, PortResult]:
     """Scan a single TCP port on a target."""
     result = PortResult(port=port, state="filtered", service="unknown")
-    sock = None
-
-    def scan() -> None:
-        """Connect and populate the TCP port result."""
-        nonlocal sock
-        start_time: datetime = datetime.now(tz=UTC)
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(timeout_config.connect)
-
-        connection_result: int = sock.connect_ex((target_ip, port))
-        response_time: float = (datetime.now(tz=UTC) - start_time).total_seconds() * 1000
-
-        if connection_result == 0:
-            result.state = "open"
-            result.response_time = round(response_time, 2)
-            result.service = get_service_on_port(port)
-
-            if grab_banner:
-                banner: str | None = _grab_banner(sock, target_ip, port, timeout=timeout_config.read)
-                if banner:
-                    result.banner = banner
-
-        elif connection_result in {111, 61, 10061}:
-            result.state = "closed"
-        else:
-            result.state = "filtered"
-
+    sock: socket.socket | None = None
+    connection_result: int = 0
+    response_time: float = 0
     try:
-        scan()
+        sock, connection_result, response_time = _connect_tcp_port(target_ip, port, timeout_config)
     except TimeoutError:
         result.state = "filtered"
-    except Exception as e:
-        logger.debug("Error scanning port %d on %s: %s", port, target_ip, e)
+    except Exception as error:
+        logger.debug("Error scanning port %d on %s: %s", port, target_ip, error)
         result.state = "filtered"
+    else:
+        _apply_tcp_result(
+            result,
+            sock,
+            target_ip,
+            port,
+            connection_result,
+            response_time,
+            timeout_config,
+            grab_banner=grab_banner,
+        )
     finally:
         if sock:
             sock.close()
@@ -201,36 +239,52 @@ def _scan_tcp_port(
     return port, result
 
 
+def _send_udp_probe(
+    target_ip: str, port: int, timeout_config: TimeoutConfig
+) -> tuple[socket.socket, datetime]:
+    """Create a UDP socket, send an empty datagram and return timing start."""
+    start_time: datetime = datetime.now(tz=UTC)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.settimeout(timeout_config.connect)
+        sock.sendto(b"", (target_ip, port))
+    except Exception:
+        sock.close()
+        raise
+    return sock, start_time
+
+
+def _receive_udp_response(
+    sock: socket.socket,
+    port: int,
+    start_time: datetime,
+    result: PortResult,
+) -> None:
+    """Receive a UDP response and update the port result accordingly."""
+    try:
+        sock.recvfrom(1024)
+    except TimeoutError:
+        result.state = "open|filtered"
+        return
+    except OSError as error:
+        if error.errno == _PORT_UNREACHABLE_ERRNO:
+            result.state = "closed"
+        return
+    response_time: float = (datetime.now(tz=UTC) - start_time).total_seconds() * 1000
+    result.state = "open"
+    result.response_time = round(response_time, 2)
+    result.service = get_service_on_port(port)
+
+
 def _scan_udp_port(target_ip: str, port: int, timeout_config: TimeoutConfig) -> tuple[int, PortResult]:
     """Scan a single UDP port on a target."""
     result = PortResult(port=port, state="filtered", service="unknown")
-    sock = None
-
-    def scan() -> None:
-        """Send a datagram and populate the UDP port result."""
-        nonlocal sock
-        start_time: datetime = datetime.now(tz=UTC)
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.settimeout(timeout_config.connect)
-
-        sock.sendto(b"", (target_ip, port))
-
-        try:
-            sock.recvfrom(1024)
-            response_time: float = (datetime.now(tz=UTC) - start_time).total_seconds() * 1000
-            result.state = "open"
-            result.response_time = round(response_time, 2)
-            result.service = get_service_on_port(port)
-        except TimeoutError:
-            result.state = "open|filtered"
-        except OSError as e:
-            if e.errno == 10054:
-                result.state = "closed"
-
+    sock: socket.socket | None = None
     try:
-        scan()
-    except Exception as e:
-        logger.debug("Error scanning UDP port %d on %s: %s", port, target_ip, e)
+        sock, start_time = _send_udp_probe(target_ip, port, timeout_config)
+        _receive_udp_response(sock, port, start_time, result)
+    except Exception as error:
+        logger.debug("Error scanning UDP port %d on %s: %s", port, target_ip, error)
     finally:
         if sock:
             sock.close()

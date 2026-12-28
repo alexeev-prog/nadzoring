@@ -1,7 +1,10 @@
 """Real-time ARP spoofing detection using packet sniffing."""
 
+from __future__ import annotations
+
 from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 from scapy.all import ARP, Ether, sniff
@@ -10,6 +13,33 @@ from nadzoring.logger import get_logger
 from nadzoring.utils.timeout import TimeoutConfig
 
 logger = get_logger(__name__)
+
+
+def _default_alert_callback(
+    alerts: list[dict[str, Any]],
+    interface: str | None,
+    packet: Ether,
+    alert: str | None,
+) -> None:
+    """Record a detected alert for the default callback."""
+    if alert:
+        alerts.append({
+            "timestamp": datetime.now(UTC).isoformat(),
+            "interface": interface or "all",
+            "message": alert,
+            "src_ip": getattr(packet[ARP], "psrc", "unknown"),
+            "src_mac": getattr(packet[Ether], "src", "unknown"),
+        })
+
+
+def _dispatch_packet(
+    packet: Ether,
+    detector: ARPRealtimeDetector,
+    callback: Callable[[Ether, str | None], None],
+) -> None:
+    """Process one packet and forward its alert to the callback."""
+    alert = detector.process_packet(packet)
+    callback(packet, alert)
 
 
 class ARPRealtimeDetector:
@@ -37,7 +67,7 @@ class ARPRealtimeDetector:
     def __init__(self) -> None:
         """Initialise the real-time ARP spoofing detector."""
         self.ip_mac_map: dict[str, str] = {}
-        self.stats: dict[str, int] = {
+        self._counters: dict[str, int] = {
             "packets_processed": 0,
             "alerts_generated": 0,
             "unique_macs_seen": 0,
@@ -63,18 +93,17 @@ class ARPRealtimeDetector:
         src_ip: str = packet[ARP].psrc
         src_mac: str = packet[Ether].src
 
-        self.stats["packets_processed"] += 1
+        self._counters["packets_processed"] += 1
 
-        if src_mac in self.ip_mac_map:
-            known_ip: str = self.ip_mac_map[src_mac]
-            if known_ip != src_ip:
-                self.stats["alerts_generated"] += 1
-                message = f"ARP attack detected from machine with IP {known_ip} for {src_ip}"
-                logger.warning(message)
-                return message
-        else:
+        known_ip = self.ip_mac_map.get(src_mac)
+        if known_ip is None:
             self.ip_mac_map[src_mac] = src_ip
-            self.stats["unique_macs_seen"] = len(self.ip_mac_map)
+            self._counters["unique_macs_seen"] = len(self.ip_mac_map)
+        elif known_ip != src_ip:
+            self._counters["alerts_generated"] += 1
+            message = f"ARP attack detected from machine with IP {known_ip} for {src_ip}"
+            logger.warning(message)
+            return message
 
         return None
 
@@ -110,35 +139,22 @@ class ARPRealtimeDetector:
             timeout_config = TimeoutConfig()
 
         alerts: list[dict[str, Any]] = []
-
-        def _default_callback(packet: Ether, alert: str | None) -> None:
-            if alert:
-                alerts.append({
-                    "timestamp": datetime.now(UTC).isoformat(),
-                    "interface": interface or "all",
-                    "message": alert,
-                    "src_ip": getattr(packet[ARP], "psrc", "unknown"),
-                    "src_mac": getattr(packet[Ether], "src", "unknown"),
-                })
-
+        default_callback = partial(_default_alert_callback, alerts, interface)
         callback: Callable[[Ether, str | None], None] = (
-            packet_callback if packet_callback is not None else _default_callback
+            default_callback if packet_callback is None else packet_callback
         )
+        packet_handler = partial(_dispatch_packet, detector=self, callback=callback)
 
         logger.info(
             "Starting ARP spoofing monitoring on %s",
-            interface if interface is not None else "all interfaces",
+            "all interfaces" if interface is None else interface,
         )
-
-        def _packet_handler(packet: Ether) -> None:
-            alert: str | None = self.process_packet(packet)
-            callback(packet, alert)
 
         try:
             sniff(
                 iface=interface,
                 filter="arp",
-                prn=_packet_handler,
+                prn=packet_handler,
                 store=False,
                 count=count if count > 0 else None,
                 timeout=(timeout_config.lifetime if timeout_config.lifetime > 0 else None),
@@ -157,12 +173,12 @@ class ARPRealtimeDetector:
             ``unique_macs_seen`` keys.
 
         """
-        return self.stats.copy()
+        return self._counters.copy()
 
     def reset(self) -> None:
         """Reset detector state and statistics."""
         self.ip_mac_map.clear()
-        self.stats = {
+        self._counters = {
             "packets_processed": 0,
             "alerts_generated": 0,
             "unique_macs_seen": 0,

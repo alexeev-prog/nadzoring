@@ -25,6 +25,10 @@ _TOKEN_PREFIX: str = "nz_"
 _LEGACY_TOKEN_PREFIX: str = "ndz_"
 _ID_RE = re.compile(r"^[a-f0-9]{12}$")
 _MAX_EXPIRY_DAYS: int = 3650
+_OWNER_ONLY_MODE: int = 0o600
+_FIRST_PRINTABLE_CODE: int = 32
+_TOKEN_ENTROPY_BYTES: int = 32
+_PREFIX_LENGTH: int = 12
 _ADMIN_PATH_PREFIXES: tuple[str, ...] = (
     "/api/settings",
     "/api/tokens",
@@ -110,7 +114,7 @@ def load_tokens(path: str | Path) -> list[dict[str, Any]]:
     except (OSError, ValueError) as exc:
         logger.warning("Cannot read API tokens %s: %s", destination, exc)
         return []
-    items = raw if isinstance(raw, list) else raw.get("tokens") if isinstance(raw, dict) else None
+    items = raw.get("tokens") if isinstance(raw, dict) else raw
     if not isinstance(items, list):
         return []
     tokens: list[dict[str, Any]] = []
@@ -123,7 +127,7 @@ def load_tokens(path: str | Path) -> list[dict[str, Any]]:
 
 def save_tokens(tokens: list[dict[str, Any]], path: str | Path) -> Path:
     """Persist API token records with owner-only permissions."""
-    return atomic_write_json(Path(path).expanduser(), {"version": 1, "tokens": tokens}, mode=0o600)
+    return atomic_write_json(Path(path).expanduser(), {"version": 1, "tokens": tokens}, mode=_OWNER_ONLY_MODE)
 
 
 def _name_value(payload: dict[str, Any], current: str | None = None) -> str:
@@ -133,7 +137,7 @@ def _name_value(payload: dict[str, Any], current: str | None = None) -> str:
     if not isinstance(value, str):
         raise TypeError("name must be a string")
     name = value.strip()
-    if not name or len(name) > _NAME_LIMIT or any(ord(ch) < 32 for ch in name):
+    if not name or len(name) > _NAME_LIMIT or any(ord(ch) < _FIRST_PRINTABLE_CODE for ch in name):
         raise ValueError(f"name must be 1-{_NAME_LIMIT} printable characters")
     return name
 
@@ -143,7 +147,8 @@ def _role_value(payload: dict[str, Any], current: str | None = None) -> str:
         return current
     value = payload.get("role")
     if value not in TOKEN_ROLES:
-        raise ValueError(f"role must be one of: {', '.join(TOKEN_ROLES)}")
+        roles_text = ", ".join(TOKEN_ROLES)
+        raise ValueError(f"role must be one of: {roles_text}")
     return str(value)
 
 
@@ -169,12 +174,12 @@ def create_token(payload: Any, existing: list[dict[str, Any]]) -> tuple[dict[str
         raise ValueError(f"API token limit of {_MAX_TOKENS} reached")
     name = _name_value(payload)
     role = _role_value(payload)
-    plaintext = _TOKEN_PREFIX + secrets.token_urlsafe(32)
+    plaintext = _TOKEN_PREFIX + secrets.token_urlsafe(_TOKEN_ENTROPY_BYTES)
     record = {
         "id": secrets.token_hex(6),
         "name": name,
         "role": role,
-        "prefix": plaintext[:12],
+        "prefix": plaintext[:_PREFIX_LENGTH],
         "token_hash": _hash_token(plaintext),
         "created_at": utc_now(),
         "expires_at": _expiry_value(payload),
@@ -193,9 +198,10 @@ def update_token(token: dict[str, Any], payload: Any) -> dict[str, Any]:
         raise ValueError(f"Unknown token field: {min(unknown)}")
     enabled = token.get("enabled", True)
     if "enabled" in payload:
-        if not isinstance(payload["enabled"], bool):
+        payload_enabled = payload.get("enabled")
+        if not isinstance(payload_enabled, bool):
             raise TypeError("enabled must be a boolean")
-        enabled = payload["enabled"]
+        enabled = payload_enabled
     return {
         **token,
         "name": _name_value(payload, token["name"]),
@@ -243,7 +249,8 @@ def delete_token(tokens: list[dict[str, Any]], token_id: str) -> bool:
     remaining = [item for item in tokens if item.get("id") != token_id]
     if len(remaining) == len(tokens):
         return False
-    tokens[:] = remaining
+    tokens.clear()
+    tokens.extend(remaining)
     return True
 
 

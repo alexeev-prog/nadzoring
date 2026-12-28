@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -39,6 +40,25 @@ from nadzoring.security.ssh_tools import probe_ssh_banner
 from nadzoring.utils.decorators import common_cli_options
 from nadzoring.utils.storage import atomic_write_text
 from nadzoring.utils.timeout import TimeoutConfig
+
+_PRIVATE_FILE_MODE: int = 0o600
+_DOMAIN_ERRORS: tuple[type[Exception], ...] = (TypeError, ValueError)
+_MIN_RSA_BITS: int = 2048
+_MAX_RSA_BITS: int = 8192
+_DEFAULT_RSA_BITS: int = 2048
+_MAX_CERT_DAYS: int = 3650
+_DEFAULT_CERT_DAYS: int = 365
+_DEFAULT_RANDOM_BYTES: int = 32
+_HTTPS_PORT: int = 443
+_SSH_PORT: int = 22
+
+
+def _call_domain[DomainResult](function: Callable[..., DomainResult], *args: Any, **kwargs: Any) -> DomainResult:
+    """Call a domain function and convert expected errors into Click errors."""
+    try:
+        return function(*args, **kwargs)
+    except _DOMAIN_ERRORS as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 @click.group(name="crypto")
@@ -81,7 +101,7 @@ def _write_file(path: str | None, text: str, *, private: bool = False) -> str | 
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         if private:
-            atomic_write_text(target, text, mode=0o600)
+            atomic_write_text(target, text, mode=_PRIVATE_FILE_MODE)
         else:
             target.write_text(text, encoding="utf-8")
     except OSError as exc:
@@ -120,10 +140,7 @@ def encrypt_command(
 ) -> list[dict[str, Any]]:
     """Encrypt text, a file or stdin with an authenticated symmetric cipher."""
     data = _read_input(text, file_path)
-    try:
-        token = symmetric_encrypt(data, passphrase, algorithm=algorithm)
-    except (TypeError, ValueError) as exc:
-        raise click.ClickException(str(exc)) from exc
+    token = _call_domain(symmetric_encrypt, data, passphrase, algorithm=algorithm)
     return [{"algorithm": algorithm, "bytes": len(data), "token": token}]
 
 
@@ -133,10 +150,7 @@ def encrypt_command(
 @click.argument("token")
 def decrypt_command(token: str, passphrase: str) -> list[dict[str, Any]]:
     """Decrypt a symmetric token back to text or base64."""
-    try:
-        data = symmetric_decrypt(token, passphrase)
-    except (TypeError, ValueError) as exc:
-        raise click.ClickException(str(exc)) from exc
+    data = _call_domain(symmetric_decrypt, token, passphrase)
     return [_plaintext_row(data)]
 
 
@@ -174,10 +188,7 @@ def asym_encrypt_command(
     """Encrypt data with hybrid RSA-OAEP and AES-256-GCM."""
     data = _read_input(text, file_path)
     public_key = _read_text_file(public_key_path)
-    try:
-        token = asymmetric_encrypt(data, public_key, hash_algorithm=hash_algorithm)
-    except (TypeError, ValueError) as exc:
-        raise click.ClickException(str(exc)) from exc
+    token = _call_domain(asymmetric_encrypt, data, public_key, hash_algorithm=hash_algorithm)
     return [{"algorithm": "RSA-OAEP+AES-256-GCM", "bytes": len(data), "token": token}]
 
 
@@ -194,10 +205,7 @@ def asym_encrypt_command(
 def asym_decrypt_command(token: str, private_key_path: str) -> list[dict[str, Any]]:
     """Decrypt a hybrid asymmetric token with an RSA private key."""
     private_key = _read_text_file(private_key_path)
-    try:
-        data = asymmetric_decrypt(token, private_key)
-    except (TypeError, ValueError) as exc:
-        raise click.ClickException(str(exc)) from exc
+    data = _call_domain(asymmetric_decrypt, token, private_key)
     return [_plaintext_row(data)]
 
 
@@ -210,7 +218,13 @@ def asym_decrypt_command(token: str, private_key_path: str) -> list[dict[str, An
     show_default=True,
     help="Key algorithm.",
 )
-@click.option("--key-size", type=click.IntRange(2048, 8192), default=2048, show_default=True, help="RSA key size.")
+@click.option(
+    "--key-size",
+    type=click.IntRange(_MIN_RSA_BITS, _MAX_RSA_BITS),
+    default=_DEFAULT_RSA_BITS,
+    show_default=True,
+    help="RSA key size.",
+)
 @click.option(
     "--curve",
     type=click.Choice(SUPPORTED_EC_CURVES),
@@ -228,10 +242,7 @@ def keygen_command(
     public_key_out: str | None,
 ) -> list[dict[str, Any]]:
     """Generate an RSA, EC, Ed25519 or Ed448 key pair."""
-    try:
-        result = generate_keypair(algorithm, key_size=key_size, curve=curve)
-    except (TypeError, ValueError) as exc:
-        raise click.ClickException(str(exc)) from exc
+    result = _call_domain(generate_keypair, algorithm, key_size=key_size, curve=curve)
     private_path = _write_file(private_key_out, str(result["private_key_pem"]), private=True)
     public_path = _write_file(public_key_out, str(result["public_key_pem"]))
     if private_path is not None:
@@ -245,7 +256,13 @@ def keygen_command(
 @crypto_group.command(name="cert-create")
 @common_cli_options()
 @click.option("--san", multiple=True, help="DNS subject alternative name (repeatable).")
-@click.option("--days", type=click.IntRange(1, 3650), default=365, show_default=True, help="Validity in days.")
+@click.option(
+    "--days",
+    type=click.IntRange(1, _MAX_CERT_DAYS),
+    default=_DEFAULT_CERT_DAYS,
+    show_default=True,
+    help="Validity in days.",
+)
 @click.option(
     "--algorithm",
     type=click.Choice(SUPPORTED_KEY_ALGORITHMS),
@@ -253,7 +270,13 @@ def keygen_command(
     show_default=True,
     help="Key algorithm.",
 )
-@click.option("--key-size", type=click.IntRange(2048, 8192), default=2048, show_default=True, help="RSA key size.")
+@click.option(
+    "--key-size",
+    type=click.IntRange(_MIN_RSA_BITS, _MAX_RSA_BITS),
+    default=_DEFAULT_RSA_BITS,
+    show_default=True,
+    help="RSA key size.",
+)
 @click.option(
     "--curve",
     type=click.Choice(SUPPORTED_EC_CURVES),
@@ -284,18 +307,16 @@ def cert_create_command(
     key_out: str | None,
 ) -> list[dict[str, Any]]:
     """Create a self-signed X.509 certificate with a fresh key pair."""
-    try:
-        result = create_self_signed_certificate(
-            common_name,
-            san=tuple(san),
-            days=days,
-            algorithm=algorithm,
-            key_size=key_size,
-            curve=curve,
-            hash_algorithm=hash_algorithm,
-        )
-    except (TypeError, ValueError) as exc:
-        raise click.ClickException(str(exc)) from exc
+    result = _call_domain(
+        create_self_signed_certificate,
+        common_name,
+        san=tuple(san),
+        days=days,
+        algorithm=algorithm,
+        key_size=key_size,
+        curve=curve,
+        hash_algorithm=hash_algorithm,
+    )
     cert_path = _write_file(cert_out, str(result["certificate_pem"]))
     key_path = _write_file(key_out, str(result["private_key_pem"]), private=True)
     if cert_path is not None:
@@ -333,10 +354,7 @@ def cert_inspect_command(
     else:
         raise click.UsageError("Provide a certificate argument or --file")
     policy = CryptoPolicy.from_config(active_config())
-    try:
-        result = inspect_certificate(data, hostname=hostname, policy=policy)
-    except (TypeError, ValueError) as exc:
-        raise click.ClickException(str(exc)) from exc
+    result = _call_domain(inspect_certificate, data, hostname=hostname, policy=policy)
     return [result]
 
 
@@ -368,10 +386,7 @@ def sign_command(
     """Sign data with RSA-PSS, ECDSA or EdDSA."""
     data = _read_input(text, file_path)
     private_key = _read_text_file(key_path)
-    try:
-        signature = sign_data(data, private_key, hash_algorithm=hash_algorithm)
-    except (TypeError, ValueError) as exc:
-        raise click.ClickException(str(exc)) from exc
+    signature = _call_domain(sign_data, data, private_key, hash_algorithm=hash_algorithm)
     return [{"hash_algorithm": hash_algorithm, "bytes": len(data), "signature": signature}]
 
 
@@ -405,10 +420,7 @@ def verify_command(
     """Verify a base64 signature against data and a public key."""
     data = _read_input(text, file_path)
     public_key = _read_text_file(key_path)
-    try:
-        valid = verify_signature(data, signature, public_key, hash_algorithm=hash_algorithm)
-    except (TypeError, ValueError) as exc:
-        raise click.ClickException(str(exc)) from exc
+    valid = _call_domain(verify_signature, data, signature, public_key, hash_algorithm=hash_algorithm)
     return [{"valid": valid, "hash_algorithm": hash_algorithm, "bytes": len(data)}]
 
 
@@ -421,7 +433,13 @@ def verify_command(
     show_default=True,
     help="SSH key algorithm.",
 )
-@click.option("--key-size", type=click.IntRange(2048, 8192), default=2048, show_default=True, help="RSA key size.")
+@click.option(
+    "--key-size",
+    type=click.IntRange(_MIN_RSA_BITS, _MAX_RSA_BITS),
+    default=_DEFAULT_RSA_BITS,
+    show_default=True,
+    help="RSA key size.",
+)
 @click.option("--comment", default="", help="Comment appended to the public key line.")
 @click.option("--private-key-out", type=click.Path(dir_okay=False), default=None, help="Private key output path.")
 @click.option("--public-key-out", type=click.Path(dir_okay=False), default=None, help="Public key output path.")
@@ -433,10 +451,7 @@ def ssh_keygen_command(
     public_key_out: str | None,
 ) -> list[dict[str, Any]]:
     """Generate an OpenSSH-formatted key pair and SHA-256 fingerprint."""
-    try:
-        result = generate_ssh_keypair(algorithm=algorithm, key_size=key_size, comment=comment)
-    except (TypeError, ValueError) as exc:
-        raise click.ClickException(str(exc)) from exc
+    result = _call_domain(generate_ssh_keypair, algorithm=algorithm, key_size=key_size, comment=comment)
     private_path = _write_file(private_key_out, str(result["private_key"]), private=True)
     public_path = _write_file(public_key_out, str(result["public_key"]))
     if private_path is not None:
@@ -468,16 +483,20 @@ def ssh_fingerprint_command(
         value = public_key
     else:
         raise click.UsageError("Provide a public key argument or --file")
-    try:
-        fingerprint = ssh_public_key_fingerprint(value)
-    except (TypeError, ValueError) as exc:
-        raise click.ClickException(str(exc)) from exc
+    fingerprint = _call_domain(ssh_public_key_fingerprint, value)
     return [{"fingerprint": fingerprint}]
 
 
 @crypto_group.command(name="random")
 @common_cli_options()
-@click.option("--bytes", "num_bytes", type=click.IntRange(1, 1024), default=32, show_default=True, help="Random bytes.")
+@click.option(
+    "--bytes",
+    "num_bytes",
+    type=click.IntRange(1, 1024),
+    default=_DEFAULT_RANDOM_BYTES,
+    show_default=True,
+    help="Random bytes.",
+)
 @click.option(
     "--encoding",
     type=click.Choice(["hex", "base64"]),
@@ -492,7 +511,7 @@ def random_command(num_bytes: int, encoding: str) -> list[dict[str, Any]]:
 
 @crypto_group.command(name="tls-audit")
 @common_cli_options(include_timeout=True)
-@click.option("--port", type=int, default=443, show_default=True, help="TLS port.")
+@click.option("--port", type=int, default=_HTTPS_PORT, show_default=True, help="TLS port.")
 @click.argument("host")
 def tls_audit_command(host: str, port: int, timeout_config: TimeoutConfig) -> list[dict[str, Any]]:
     """Audit a TLS endpoint against the configured cryptographic policy."""
@@ -513,7 +532,7 @@ def https_audit_command(
     """Audit HTTPS TLS, security headers and HSTS for a URL."""
     try:
         parsed = urlsplit(url if "://" in url else f"https://{url}")
-        port = parsed.port or 443
+        port = parsed.port or _HTTPS_PORT
     except ValueError as exc:
         raise click.ClickException("Invalid URL") from exc
     host = parsed.hostname or url
@@ -534,7 +553,7 @@ def https_audit_command(
 
 @crypto_group.command(name="ssh-banner")
 @common_cli_options(include_timeout=True)
-@click.option("--port", type=int, default=22, show_default=True, help="SSH port.")
+@click.option("--port", type=int, default=_SSH_PORT, show_default=True, help="SSH port.")
 @click.argument("host")
 def ssh_banner_command(host: str, port: int, timeout_config: TimeoutConfig) -> list[dict[str, Any]]:
     """Connect to an SSH endpoint and parse its banner and software version."""

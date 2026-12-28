@@ -18,6 +18,9 @@ from nadzoring.security.http_headers import check_http_security_headers
 from nadzoring.utils.decorators import common_cli_options
 from nadzoring.utils.timeout import TimeoutConfig
 
+_DEFAULT_MAX_URLS: int = 50
+_DEFAULT_TLS_PORT: int = 443
+
 
 @click.group(name="http")
 def http_group() -> None:
@@ -55,8 +58,8 @@ def http_status_command(
             "status_code": report["status_code"] or report["error"] or "error",
             "final_url": report["final_url"] or "—",
             "redirects": len(redirects),
-            "size_bytes": report["size_bytes"] if report["size_bytes"] is not None else "—",
-            "elapsed_ms": report["elapsed_ms"] if report["elapsed_ms"] is not None else "—",
+            "size_bytes": "—" if report["size_bytes"] is None else report["size_bytes"],
+            "elapsed_ms": "—" if report["elapsed_ms"] is None else report["elapsed_ms"],
         })
     return results
 
@@ -131,7 +134,13 @@ def http_methods_command(
 @http_group.command(name="sitemap")
 @common_cli_options(include_quiet=True, include_timeout=True)
 @click.argument("urls", nargs=-1, required=True)
-@click.option("--max-urls", type=int, default=50, show_default=True, help="Maximum URLs to check per sitemap.")
+@click.option(
+    "--max-urls",
+    type=int,
+    default=_DEFAULT_MAX_URLS,
+    show_default=True,
+    help="Maximum URLs to check per sitemap.",
+)
 @click.option("--no-verify", is_flag=True, help="Disable TLS verification.")
 def http_sitemap_command(
     urls: tuple[str, ...],
@@ -156,7 +165,7 @@ def http_sitemap_command(
 
 @http_group.command(name="tls")
 @common_cli_options(include_timeout=True)
-@click.option("--port", type=int, default=443, show_default=True, help="TLS port.")
+@click.option("--port", type=int, default=_DEFAULT_TLS_PORT, show_default=True, help="TLS port.")
 @click.argument("host")
 def http_tls_command(host: str, port: int, timeout_config: TimeoutConfig) -> list[dict[str, Any]]:
     """Audit TLS version, cipher and certificate policy for a host."""

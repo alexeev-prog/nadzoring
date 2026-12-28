@@ -8,15 +8,18 @@ from __future__ import annotations
 
 import inspect
 import operator
+from collections.abc import Mapping
 from functools import lru_cache
+from types import MappingProxyType
 from typing import Any
 
 import click
-import click.core
 
 _UNSET = getattr(click.core, "UNSET", object())
+_DESCRIPTION = "description"
+_ICON = "icon"
 
-_HIDDEN_UI_PARAMS: frozenset[str] = frozenset({
+_HIDDEN_UI_PARAMS: frozenset[str] = frozenset((
     "output",
     "save",
     "no_color",
@@ -24,37 +27,42 @@ _HIDDEN_UI_PARAMS: frozenset[str] = frozenset({
     "quiet",
     "watch",
     "proxy",
-})
+))
 
 REPORT_FORMATS: tuple[str, ...] = ("html", "html_table", "json", "csv", "markdown")
 
-_GROUP_METADATA: dict[str, dict[str, str]] = {
-    "dns": {"description": "DNS lookup, trace, comparison and poisoning diagnostics", "icon": "layers"},
-    "network-base": {"description": "Core network diagnostics, routing, ports and latency probes", "icon": "activity"},
-    "security": {"description": "OWASP self-audit, TLS, headers, email and certificate checks", "icon": "shield"},
-    "infosec": {"description": "Cryptographic policy, TLS posture and offline hashing", "icon": "shield"},
-    "crypto": {"description": "Symmetric/asymmetric crypto, keys, certificates and signatures", "icon": "graph"},
-    "pentest": {"description": "Safe authorized reconnaissance and exposure checks", "icon": "activity"},
-    "networking": {"description": "Subnet, MAC, IP and port-service utilities", "icon": "network"},
-    "arp": {"description": "ARP cache inspection and spoofing monitoring", "icon": "command"},
-    "block": {"description": "Blocking diagnostics via DNS, TCP, TLS, HTTP and QUIC", "icon": "server"},
-    "monitor": {"description": "Continuous monitoring with logs, history and alerts", "icon": "activity"},
-    "http": {"description": "HTTP status, headers, methods, TLS and sitemaps", "icon": "terminal"},
-    "history": {"description": "Stored observations, summaries and trends", "icon": "history"},
-    "asn": {"description": "ASN and announced-prefix lookups", "icon": "layers"},
-    "isitup": {"description": "Availability checks with local history", "icon": "activity"},
-    "config": {"description": "Inspect or create nadzoring.toml configuration", "icon": "server"},
-    "trace": {"description": "Traceroute and network path diagnostics", "icon": "activity"},
-    "core": {"description": "Version, changelog, updates and release helpers", "icon": "layers"},
-    "completion": {"description": "Shell completion script generation", "icon": "command"},
-    "thirdparty": {"description": "Manage and run external tools with argument policies", "icon": "tool"},
-    "pipeline": {"description": "Portable pipelines, templates, versions and CI/CD export", "icon": "pipeline"},
-    "general": {"description": "Top-level utility commands", "icon": "command"},
-}
+_GROUP_METADATA: Mapping[str, Mapping[str, str]] = MappingProxyType({
+    "dns": {_DESCRIPTION: "DNS lookup, trace, comparison and poisoning diagnostics", _ICON: "layers"},
+    "network-base": {_DESCRIPTION: "Core network diagnostics, routing, ports and latency probes", _ICON: "activity"},
+    "security": {_DESCRIPTION: "OWASP self-audit, TLS, headers, email and certificate checks", _ICON: "shield"},
+    "infosec": {_DESCRIPTION: "Cryptographic policy, TLS posture and offline hashing", _ICON: "shield"},
+    "crypto": {_DESCRIPTION: "Symmetric/asymmetric crypto, keys, certificates and signatures", _ICON: "graph"},
+    "pentest": {_DESCRIPTION: "Safe authorized reconnaissance and exposure checks", _ICON: "activity"},
+    "networking": {_DESCRIPTION: "Subnet, MAC, IP and port-service utilities", _ICON: "network"},
+    "arp": {_DESCRIPTION: "ARP cache inspection and spoofing monitoring", _ICON: "command"},
+    "block": {_DESCRIPTION: "Blocking diagnostics via DNS, TCP, TLS, HTTP and QUIC", _ICON: "server"},
+    "monitor": {_DESCRIPTION: "Continuous monitoring with logs, history and alerts", _ICON: "activity"},
+    "http": {_DESCRIPTION: "HTTP status, headers, methods, TLS and sitemaps", _ICON: "terminal"},
+    "history": {_DESCRIPTION: "Stored observations, summaries and trends", _ICON: "history"},
+    "asn": {_DESCRIPTION: "ASN and announced-prefix lookups", _ICON: "layers"},
+    "isitup": {_DESCRIPTION: "Availability checks with local history", _ICON: "activity"},
+    "config": {_DESCRIPTION: "Inspect or create nadzoring.toml configuration", _ICON: "server"},
+    "trace": {_DESCRIPTION: "Traceroute and network path diagnostics", _ICON: "activity"},
+    "core": {_DESCRIPTION: "Version, changelog, updates and release helpers", _ICON: "layers"},
+    "completion": {_DESCRIPTION: "Shell completion script generation", _ICON: "command"},
+    "thirdparty": {_DESCRIPTION: "Manage and run external tools with argument policies", _ICON: "tool"},
+    "pipeline": {_DESCRIPTION: "Portable pipelines, templates, versions and CI/CD export", _ICON: "pipeline"},
+    "general": {_DESCRIPTION: "Top-level utility commands", _ICON: "command"},
+})
 
 
-_LONG_RUNNING_NAMES: frozenset[str] = frozenset({"monitor", "monitor-spoofing", "watch-ssl"})
-_MONITORING_NAMES: frozenset[str] = frozenset({"latency-trend", "dns-leak-test", "is-down"})
+_LONG_RUNNING_NAMES: frozenset[str] = frozenset(("monitor", "monitor-spoofing", "watch-ssl"))
+_MONITORING_NAMES: frozenset[str] = frozenset(("latency-trend", "dns-leak-test", "is-down"))
+_PARAM_TYPE_KINDS: tuple[tuple[type[click.ParamType], str], ...] = (
+    (click.types.IntParamType, "int"),
+    (click.types.FloatParamType, "float"),
+    (click.types.BoolParamType, "bool"),
+)
 
 
 def _type_spec(param_type: click.ParamType) -> dict[str, Any]:
@@ -65,32 +73,22 @@ def _type_spec(param_type: click.ParamType) -> dict[str, Any]:
             "choices": list(param_type.choices),
             "case_sensitive": param_type.case_sensitive,
         }
-    if isinstance(param_type, click.IntRange):
-        kind = "int"
-        bounds: dict[str, Any] = {"min": param_type.min, "max": param_type.max}
-    elif isinstance(param_type, click.FloatRange):
-        kind = "float"
-        bounds = {"min": param_type.min, "max": param_type.max}
-    elif isinstance(param_type, click.types.IntParamType):
-        kind = "int"
-        bounds = {}
-    elif isinstance(param_type, click.types.FloatParamType):
-        kind = "float"
-        bounds = {}
-    elif isinstance(param_type, click.types.BoolParamType):
-        kind = "bool"
-        bounds = {}
-    elif isinstance(param_type, click.Path):
-        kind = "path"
-        bounds = {
+    if isinstance(param_type, click.IntRange | click.FloatRange):
+        kind = "int" if isinstance(param_type, click.IntRange) else "float"
+        return {"kind": kind, "min": param_type.min, "max": param_type.max}
+    if isinstance(param_type, click.Path):
+        return {
+            "kind": "path",
             "exists": param_type.exists,
             "dir_okay": param_type.dir_okay,
             "file_okay": param_type.file_okay,
         }
-    else:
-        kind = "str"
-        bounds = {}
-    return {"kind": kind, **bounds}
+    kind = "str"
+    for param_class, kind_name in _PARAM_TYPE_KINDS:
+        if isinstance(param_type, param_class):
+            kind = kind_name
+            break
+    return {"kind": kind}
 
 
 def _normalise_default(default: Any) -> Any:
@@ -190,26 +188,31 @@ def _command_entry(command: click.Command, path: list[str]) -> dict[str, Any]:
     }
 
 
+def _walk_group(
+    group: click.Group,
+    path: list[str],
+    entries: list[dict[str, Any]],
+    seen_groups: set[int],
+) -> None:
+    """Recurse through groups, collecting leaf commands."""
+    if id(group) in seen_groups and path:
+        return
+    seen_groups.add(id(group))
+    for name, child in group.commands.items():
+        child_path = [*path, name]
+        if child_path[0] == "web":
+            continue
+        if isinstance(child, click.Group):
+            _walk_group(child, child_path, entries, seen_groups)
+        else:
+            entries.append(_command_entry(child, child_path))
+
+
 def _collect_catalog(root_group: click.Group) -> list[dict[str, Any]]:
     """Collect sorted leaf command entries from one Click root group."""
     entries: list[dict[str, Any]] = []
     seen_groups: set[int] = set()
-
-    def walk(group: click.Group, path: list[str]) -> None:
-        """Recurse through groups, collecting leaf commands."""
-        if id(group) in seen_groups and path:
-            return
-        seen_groups.add(id(group))
-        for name, child in group.commands.items():
-            child_path = [*path, name]
-            if child_path[0] == "web":
-                continue
-            if isinstance(child, click.Group):
-                walk(child, child_path)
-            else:
-                entries.append(_command_entry(child, child_path))
-
-    walk(root_group, [])
+    _walk_group(root_group, [], entries, seen_groups)
     return sorted(entries, key=operator.itemgetter("id"))
 
 
@@ -275,8 +278,8 @@ def _groups_from_entries(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "name": group,
                 "count": 0,
                 "commands": [],
-                "description": metadata.get("description", f"{group} commands"),
-                "icon": metadata.get("icon", "command"),
+                _DESCRIPTION: metadata.get(_DESCRIPTION, f"{group} commands"),
+                _ICON: metadata.get(_ICON, "command"),
             },
         )
         row["count"] += 1

@@ -36,6 +36,7 @@ type TrendDirection = Literal["improving", "stable", "degrading"]
 """Direction of a metric over time."""
 
 _TREND_THRESHOLD_PCT: float = 5.0
+_P95_FRACTION: float = 0.95
 
 
 @dataclass(frozen=True)
@@ -217,7 +218,9 @@ def filter_history(
     Returns:
         Filtered records preserving input order.
     """
-    cutoff = datetime.now(UTC) - timedelta(hours=hours) if hours is not None else None
+    cutoff: datetime | None = None
+    if hours is not None:
+        cutoff = datetime.now(UTC) - timedelta(hours=hours)
     filtered: list[dict[str, Any]] = []
     for record in records:
         if kind is not None and record.get("kind") != kind:
@@ -247,7 +250,7 @@ def percentile(values: Sequence[float], fraction: float) -> float:
     """
     if not values:
         raise ValueError("percentile requires at least one value")
-    if not 0.0 <= fraction <= 1.0:
+    if not 0 <= fraction <= 1:
         raise ValueError("fraction must be between 0 and 1")
     ordered = sorted(values)
     position = (len(ordered) - 1) * fraction
@@ -279,7 +282,7 @@ def summarize_latency(values: Sequence[float]) -> LatencySummary | None:
         maximum=max(samples),
         average=average,
         median=percentile(samples, 0.5),
-        p95=percentile(samples, 0.95),
+        p95=percentile(samples, _P95_FRACTION),
         jitter=math.sqrt(variance),
     )
 
@@ -295,7 +298,7 @@ def success_rate(records: Iterable[dict[str, Any]]) -> float:
     """
     items = list(records)
     if not items:
-        return 0.0
+        return float(0)
     successes = sum(1 for item in items if item.get("status") == "ok")
     return round(successes / len(items) * 100, 1)
 
@@ -371,7 +374,7 @@ def _first_last(values: Sequence[float]) -> tuple[float, float] | None:
 def _change_pct(first: float, last: float) -> float:
     """Return the percentage change, guarding against a zero baseline."""
     if first == 0:
-        return 0.0 if last == 0 else 100.0
+        return float(0) if last == 0 else 100.0
     return round((last - first) / abs(first) * 100, 2)
 
 
@@ -397,7 +400,7 @@ def history_trend(
     rows: list[dict[str, Any]] = []
     for (kind, target), items in sorted(grouped.items()):
         if metric == "success":
-            values = [100.0 if item.get("status") == "ok" else 0.0 for item in items]
+            values = [100.0 if item.get("status") == "ok" else float(0) for item in items]
             lower_is_better = False
         else:
             values = _latency_values(items)

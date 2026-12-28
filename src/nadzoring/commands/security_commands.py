@@ -2,6 +2,7 @@
 
 import sys
 from datetime import UTC, datetime
+from functools import partial
 from logging import Logger
 from typing import Any, Never
 
@@ -30,6 +31,66 @@ from nadzoring.utils.decorators import common_cli_options
 from nadzoring.utils.timeout import TimeoutConfig
 
 logger: Logger = get_logger(__name__)
+
+_DEFAULT_SUBDOMAIN_THREADS: int = 20
+_DEFAULT_WATCH_INTERVAL: int = 3600
+_DEFAULT_CT_LOG_LIMIT: int = 50
+_DEFAULT_OPEN_PORT_WORKERS: int = 50
+
+
+def _format_ssl_result(
+    domain: str,
+    days_before: int,
+    timeout_config: TimeoutConfig,
+    *,
+    no_verify: bool,
+    full: bool,
+) -> dict[str, Any]:
+    """Check and format one domain's certificate."""
+    if no_verify:
+        result: dict[str, Any] = check_ssl_expiry_with_fallback(domain, days_before, timeout_config=timeout_config)
+    else:
+        result = check_ssl_certificate_safe(domain, days_before, verify=True, timeout_config=timeout_config)
+
+    if full:
+        return result
+    filtered: dict[str, Any] = {
+        "domain": result["domain"],
+        "status": result.get("status", "unknown"),
+        "remaining_days": result.get("remaining_days"),
+        "expiry_date": result.get("expiry_date"),
+        "verification": result.get("verification"),
+        "issuer_cn": result.get("issuer", {}).get("CN", "Unknown"),
+        "subject_cn": result.get("subject", {}).get("CN", "Unknown"),
+        "key": (
+            "{algorithm}/{curve_or_size}".format(
+                algorithm=result.get("public_key", {}).get("algorithm", "?"),
+                curve_or_size=(
+                    result.get("public_key", {}).get("curve")
+                    or str(result.get("public_key", {}).get("key_size", "?"))
+                ),
+            )
+            if result.get("public_key")
+            else None
+        ),
+        "domain_match": result.get("domain_match"),
+        "protocols_supported": ", ".join(result.get("protocols", {}).get("supported", [])) or None,
+        "has_outdated_protocols": result.get("protocols", {}).get("has_outdated"),
+    }
+    warning = result.get("warning")
+    if warning is not None:
+        filtered["warning"] = warning
+    error = result.get("error")
+    if error is not None:
+        filtered["error"] = error
+    return {key: value for key, value in filtered.items() if value is not None}
+
+
+def _print_ssl_alert(domain: str, message: str, *, quiet: bool) -> None:
+    """Print a certificate monitoring alert unless quiet."""
+    if not quiet:
+        timestamp = datetime.now(tz=UTC).strftime("%H:%M:%S")
+        click.secho(f"⚠  [{timestamp}] {domain}: {message}", fg="yellow")
 
 
 @click.group(name="security")
@@ -73,48 +134,17 @@ def check_ssl_command(
 
     pbar: tqdm[Never] | None = None if quiet else tqdm(total=total, desc="Checking SSL certificates", unit="domain")
 
-    def check_domain(domain: str) -> None:
-        """Check and format one domain's certificate."""
-        if no_verify:
-            result: dict[str, Any] = check_ssl_expiry_with_fallback(domain, days_before, timeout_config=timeout_config)
-        else:
-            result = check_ssl_certificate_safe(domain, days_before, verify=True, timeout_config=timeout_config)
-
-        if not full:
-            filtered: dict[str, Any] = {
-                "domain": result["domain"],
-                "status": result.get("status", "unknown"),
-                "remaining_days": result.get("remaining_days"),
-                "expiry_date": result.get("expiry_date"),
-                "verification": result.get("verification"),
-                "issuer_cn": result.get("issuer", {}).get("CN", "Unknown"),
-                "subject_cn": result.get("subject", {}).get("CN", "Unknown"),
-                "key": (
-                    "{algorithm}/{curve_or_size}".format(
-                        algorithm=result.get("public_key", {}).get("algorithm", "?"),
-                        curve_or_size=(
-                            result.get("public_key", {}).get("curve")
-                            or str(result.get("public_key", {}).get("key_size", "?"))
-                        ),
-                    )
-                    if result.get("public_key")
-                    else None
-                ),
-                "domain_match": result.get("domain_match"),
-                "protocols_supported": ", ".join(result.get("protocols", {}).get("supported", [])) or None,
-                "has_outdated_protocols": result.get("protocols", {}).get("has_outdated"),
-            }
-            if "warning" in result:
-                filtered["warning"] = result["warning"]
-            if "error" in result:
-                filtered["error"] = result["error"]
-            results.append({k: v for k, v in filtered.items() if v is not None})
-        else:
-            results.append(result)
-
     for domain in domains:
         try:
-            check_domain(domain)
+            results.append(
+                _format_ssl_result(
+                    domain,
+                    days_before,
+                    timeout_config,
+                    no_verify=no_verify,
+                    full=full,
+                )
+            )
         except Exception as exc:
             results.append({
                 "domain": domain,
@@ -210,7 +240,7 @@ def check_email_command(
 @click.option(
     "--threads",
     type=int,
-    default=20,
+    default=_DEFAULT_SUBDOMAIN_THREADS,
     show_default=True,
     help="Number of concurrent threads",
 )
@@ -249,7 +279,7 @@ def subdomains_command(
     "--interval",
     "-i",
     type=int,
-    default=3600,
+    default=_DEFAULT_WATCH_INTERVAL,
     show_default=True,
     help="Check interval in seconds",
 )
@@ -286,14 +316,7 @@ def watch_ssl_command(
         timeout_config=timeout_config,
     )
 
-    def _alert(domain: str, message: str) -> None:
-        if not quiet:
-            click.secho(
-                f"⚠  [{datetime.now(tz=UTC).strftime('%H:%M:%S')}] {domain}: {message}",
-                fg="yellow",
-            )
-
-    monitor.set_alert_callback(_alert)
+    monitor.set_alert_callback(partial(_print_ssl_alert, quiet=quiet))
 
     if not quiet:
         click.echo(
@@ -350,7 +373,14 @@ def check_hsts_command(
 @security_group.command(name="ct-log")
 @common_cli_options(include_quiet=True, include_timeout=True)
 @click.argument("domains", nargs=-1, required=True)
-@click.option("--limit", "-l", type=int, default=50, show_default=True, help="Maximum certificates per domain.")
+@click.option(
+    "--limit",
+    "-l",
+    type=int,
+    default=_DEFAULT_CT_LOG_LIMIT,
+    show_default=True,
+    help="Maximum certificates per domain.",
+)
 def ct_log_command(
     domains: tuple[str, ...],
     limit: int,
@@ -368,7 +398,13 @@ def ct_log_command(
 @common_cli_options(include_quiet=True, include_timeout=True)
 @click.argument("hosts", nargs=-1, required=True)
 @click.option("--ports", default=None, help="Comma-separated port list (default: common ports).")
-@click.option("--workers", type=int, default=50, show_default=True, help="Concurrent scan workers.")
+@click.option(
+    "--workers",
+    type=int,
+    default=_DEFAULT_OPEN_PORT_WORKERS,
+    show_default=True,
+    help="Concurrent scan workers.",
+)
 @click.option("--no-banner", is_flag=True, help="Skip banner detection on open ports.")
 def check_open_ports_command(
     hosts: tuple[str, ...],

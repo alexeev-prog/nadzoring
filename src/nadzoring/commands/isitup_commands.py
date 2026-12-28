@@ -47,8 +47,8 @@ def _run_is_down(
         rows.append({
             "target": report["target"],
             "status": report["status"],
-            "status_code": report["status_code"] if report["status_code"] is not None else "—",
-            "latency_ms": report["latency_ms"] if report["latency_ms"] is not None else "—",
+            "status_code": "—" if report["status_code"] is None else report["status_code"],
+            "latency_ms": "—" if report["latency_ms"] is None else report["latency_ms"],
             "resolved_ip": report["resolved_ip"] or "—",
             "scheme": report["scheme"] or "—",
             "uptime_pct": history_info["uptime_pct"] if history_info["samples"] else "—",

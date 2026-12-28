@@ -113,6 +113,9 @@ privileges. Do not exclude uncovered application code to meet the threshold.
 # Lint with ruff (follows ruff.toml rules)
 ruff check src/nadzoring
 
+# Lint with wemake-python-styleguide (follows setup.cfg)
+flake8 --config setup.cfg src/nadzoring
+
 # Format with ruff
 ruff format src/nadzoring
 

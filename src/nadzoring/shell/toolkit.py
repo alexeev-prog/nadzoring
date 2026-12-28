@@ -3,6 +3,7 @@
 import re
 from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
+from functools import partial
 
 import click
 from prompt_toolkit import PromptSession
@@ -21,7 +22,7 @@ SHELL_STYLE = Style.from_dict({
     "string": "ansigreen",
     "number": "ansimagenta",
 })
-_TOKENS = re.compile(r"""\s+|(?:[^\s'"\\]|\\(?:.|$)|'[^']*(?:'|$)|"(?:[^"\\]|\\.)*(?:"|$))+""")
+_TOKENS = re.compile(r"\s+|(?:[^\s'\"\\]|\\(?:.|$)|'[^']*(?:'|$)|\"(?:[^\"\\]|\\.)*(?:\"|$))+")
 
 
 class ShellLexer(Lexer):
@@ -38,13 +39,13 @@ class ShellLexer(Lexer):
 
     def lex_document(self, document: Document) -> Callable[[int], StyleAndTextTuples]:
         """Return styled fragments, including unfinished quotes while editing."""
+        return partial(self._lex_line, document)
 
-        def get_line(number: int) -> StyleAndTextTuples:
-            if number >= len(document.lines):
-                return []
-            return [(self._style(match.group()), match.group()) for match in _TOKENS.finditer(document.lines[number])]
-
-        return get_line
+    def _lex_line(self, document: Document, number: int) -> StyleAndTextTuples:
+        """Return styled fragments for one document line."""
+        if number >= len(document.lines):
+            return []
+        return [(self._style(match.group()), match.group()) for match in _TOKENS.finditer(document.lines[number])]
 
     def _style(self, token: str) -> str:
         """Classify one shell token without changing its text."""

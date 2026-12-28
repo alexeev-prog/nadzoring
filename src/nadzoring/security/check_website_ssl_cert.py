@@ -23,11 +23,10 @@ Typical usage example::
 import socket
 import ssl
 from datetime import UTC, datetime
-from ssl import SSLContext
 from typing import Any
 
 import certifi
-from cryptography import x509
+from cryptography import x509 as crypto_x509
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa
 from cryptography.hazmat.primitives.asymmetric.types import (
@@ -47,6 +46,9 @@ from cryptography.x509 import (
 from cryptography.x509.oid import ExtensionOID, NameOID
 
 from nadzoring.utils.timeout import TimeoutConfig
+
+_WEAK_KEY_SIZE: int = 2048
+_STRONG_KEY_SIZE: int = 4096
 
 
 class CertificateInfo:
@@ -100,7 +102,7 @@ class CertificateInfo:
         Note:
             This method populates _cert, _peercert, and _chain attributes.
         """
-        context: SSLContext = ssl.create_default_context()
+        context: ssl.SSLContext = ssl.create_default_context()
         context.load_verify_locations(certifi.where())
 
         with (
@@ -112,12 +114,12 @@ class CertificateInfo:
             if der_cert is None:
                 msg = "Server did not return a certificate."
                 raise RuntimeError(msg)
-            self._cert = x509.load_der_x509_certificate(der_cert, default_backend())
+            self._cert = crypto_x509.load_der_x509_certificate(der_cert, default_backend())
 
             self._chain = []
             if hasattr(ssock, "get_verified_chain"):
                 for der in ssock.get_verified_chain():
-                    self._chain.append(x509.load_der_x509_certificate(der, default_backend()))
+                    self._chain.append(crypto_x509.load_der_x509_certificate(der, default_backend()))
             else:
                 self._chain.append(self._cert)
 
@@ -139,7 +141,7 @@ class CertificateInfo:
             This method disables security checks and should only be used
             in controlled environments or for diagnostic purposes.
         """
-        context: SSLContext = ssl.create_default_context()
+        context: ssl.SSLContext = ssl.create_default_context()
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
 
@@ -151,7 +153,7 @@ class CertificateInfo:
             if der_cert is None:
                 msg = "Server did not return a certificate."
                 raise RuntimeError(msg)
-            self._cert = x509.load_der_x509_certificate(der_cert, default_backend())
+            self._cert = crypto_x509.load_der_x509_certificate(der_cert, default_backend())
 
     @property
     def cert(self) -> Certificate:
@@ -185,6 +187,13 @@ class CertificateInfo:
         return self._chain
 
 
+def _rsa_strength(key_size: int) -> str:
+    """Classify an RSA key size as weak, good or strong."""
+    labels = ("strong", "good", "weak")
+    bound_count = int(key_size < _WEAK_KEY_SIZE) + int(key_size < _STRONG_KEY_SIZE)
+    return labels[bound_count]
+
+
 def get_key_info(
     public_key: CertificateIssuerPublicKeyTypes,
 ) -> dict[str, str | int]:
@@ -207,13 +216,13 @@ def get_key_info(
         return {
             "algorithm": "RSA",
             "key_size": public_key.key_size,
-            "strength": ("weak" if public_key.key_size < 2048 else "good" if public_key.key_size < 4096 else "strong"),
+            "strength": _rsa_strength(public_key.key_size),
         }
     if isinstance(public_key, dsa.DSAPublicKey):
         return {
             "algorithm": "DSA",
             "key_size": public_key.key_size,
-            "strength": "weak" if public_key.key_size < 2048 else "good",
+            "strength": "weak" if public_key.key_size < _WEAK_KEY_SIZE else "good",
         }
     if isinstance(public_key, ec.EllipticCurvePublicKey):
         return {
@@ -226,6 +235,51 @@ def get_key_info(
     if isinstance(public_key, ed448.Ed448PublicKey):
         return {"algorithm": "Ed448", "strength": "strong"}
     return {"algorithm": "Unknown", "strength": "unknown"}
+
+
+def _get_san(cert: Certificate) -> SubjectAlternativeName | None:
+    """Return the certificate SAN extension value when present."""
+    try:
+        extension: Extension[Any] = cert.extensions.get_extension_for_oid(ExtensionOID.SUBJECT_ALTERNATIVE_NAME)
+    except ExtensionNotFound:
+        return None
+    alternative_name = extension.value
+    return alternative_name if isinstance(alternative_name, SubjectAlternativeName) else None
+
+
+def _matches_pattern(pattern: str, hostname: str) -> bool:
+    """Return whether a hostname equals a pattern or matches its wildcard."""
+    if pattern == hostname:
+        return True
+    return pattern.startswith("*.") and _match_wildcard(pattern, hostname)
+
+
+def _match_san(hostname: str, san: SubjectAlternativeName | None) -> tuple[bool, list[str]]:
+    """Match a hostname against SAN DNS and IP entries."""
+    if san is None:
+        return False, []
+    matched = False
+    matches: list[str] = []
+    for name in san:
+        if isinstance(name, DNSName) and _matches_pattern(name.value, hostname):
+            matched = True
+            matches.append(f"DNS:{name.value}")
+        if isinstance(name, IPAddress) and str(name.value) == hostname:
+            matched = True
+            matches.append(f"IP:{name.value}")
+    return matched, matches
+
+
+def _match_common_name(cert: Certificate, hostname: str) -> tuple[bool, list[str]]:
+    """Match a hostname against the certificate Common Name."""
+    subject: Name = cert.subject
+    cn_attributes: list[NameAttribute] = subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+    if not cn_attributes:
+        return False, []
+    common_name: str = cn_attributes[0].value
+    if _matches_pattern(common_name, hostname):
+        return True, [f"CN:{common_name}"]
+    return False, []
 
 
 def check_domain_match(cert: Certificate, hostname: str) -> tuple[bool, list[str]]:
@@ -244,35 +298,9 @@ def check_domain_match(cert: Certificate, hostname: str) -> tuple[bool, list[str
             - bool: True if hostname matches any SAN or CN, False otherwise.
             - list[str]: List of matched names with their types (DNS: or CN:).
     """
-    cn_match = False
-    san_match = False
-    matches: list[str] = []
-
-    try:
-        san: Extension[Any] = cert.extensions.get_extension_for_oid(ExtensionOID.SUBJECT_ALTERNATIVE_NAME)
-    except ExtensionNotFound:
-        pass
-    else:
-        if isinstance(san.value, SubjectAlternativeName):
-            for name in san.value:
-                if isinstance(name, DNSName) and (
-                    name.value == hostname or (name.value.startswith("*.") and _match_wildcard(name.value, hostname))
-                ):
-                    san_match = True
-                    matches.append(f"DNS:{name.value}")
-                if isinstance(name, IPAddress) and str(name.value) == hostname:
-                    san_match = True
-                    matches.append(f"IP:{name.value}")
-
-    subject: Name = cert.subject
-    cn_attributes: list[NameAttribute] = subject.get_attributes_for_oid(NameOID.COMMON_NAME)
-    if cn_attributes:
-        cn: str = cn_attributes[0].value
-        if cn == hostname or (cn.startswith("*.") and _match_wildcard(cn, hostname)):
-            cn_match = True
-            matches.append(f"CN:{cn}")
-
-    return (san_match or cn_match, matches)
+    san_match, san_matches = _match_san(hostname, _get_san(cert))
+    cn_match, cn_matches = _match_common_name(cert, hostname)
+    return (san_match or cn_match, san_matches + cn_matches)
 
 
 def _match_wildcard(pattern: str, hostname: str) -> bool:
@@ -374,18 +402,34 @@ def get_san_list(cert: Certificate) -> list[str]:
         Returns empty list if no SAN extension exists.
     """
     sans: list[str] = []
-    try:
-        san: Extension[Any] = cert.extensions.get_extension_for_oid(ExtensionOID.SUBJECT_ALTERNATIVE_NAME)
-    except ExtensionNotFound:
-        pass
-    else:
-        if isinstance(san.value, SubjectAlternativeName):
-            for name in san.value:
-                if isinstance(name, DNSName):
-                    sans.append(f"DNS:{name.value}")
-                elif isinstance(name, IPAddress):
-                    sans.append(f"IP:{name.value}")
+    san = _get_san(cert)
+    if san is not None:
+        for name in san:
+            if isinstance(name, DNSName):
+                sans.append(f"DNS:{name.value}")
+            elif isinstance(name, IPAddress):
+                sans.append(f"IP:{name.value}")
     return sans
+
+
+def _connect_tls_version(
+    hostname: str,
+    port: int,
+    min_version: ssl.TLSVersion,
+    max_version: ssl.TLSVersion,
+    timeout_config: TimeoutConfig,
+) -> bool:
+    """Configure the requested TLS version and attempt a handshake."""
+    context: ssl.SSLContext = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    context.minimum_version = min_version
+    context.maximum_version = max_version
+    with (
+        socket.create_connection((hostname, port), timeout=int(timeout_config.connect)) as sock,
+        context.wrap_socket(sock, server_hostname=hostname),
+    ):
+        return True
 
 
 def _probe_tls_version(
@@ -413,22 +457,8 @@ def _probe_tls_version(
         ``True`` if the server accepted the connection, ``False``
         if it refused or an error occurred.
     """
-
-    def connect() -> bool:
-        """Configure the requested TLS version and attempt a handshake."""
-        context: SSLContext = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE
-        context.minimum_version = min_version
-        context.maximum_version = max_version
-        with (
-            socket.create_connection((hostname, port), timeout=int(timeout_config.connect)) as sock,
-            context.wrap_socket(sock, server_hostname=hostname),
-        ):
-            return True
-
     try:
-        return connect()
+        return _connect_tls_version(hostname, port, min_version, max_version, timeout_config)
     except (ssl.SSLError, ConnectionError, OSError):
         return False
 
@@ -482,7 +512,7 @@ def check_protocols_and_ciphers(
     return {
         "supported": supported,
         "failed": failed,
-        "has_outdated": any(v in supported for v in outdated),
+        "has_outdated": any(version in supported for version in outdated),
     }
 
 
@@ -520,6 +550,13 @@ def _oid_name(oid: ObjectIdentifier) -> str:
     """
     name = getattr(oid, "_name", None)
     return str(name) if name else str(oid.dotted_string)
+
+
+def _certificate_status(remaining: int, days_before: int) -> str:
+    """Classify remaining certificate days as expired, warning or valid."""
+    labels = ("expired", "warning", "valid")
+    index = int(remaining >= 0) + int(remaining > days_before)
+    return labels[index]
 
 
 def check_ssl_certificate(
@@ -607,7 +644,7 @@ def check_ssl_certificate(
     result.update({
         "remaining_days": remaining,
         "expiry_date": expiry.isoformat(),
-        "status": ("expired" if remaining < 0 else "warning" if remaining <= days_before else "valid"),
+        "status": _certificate_status(remaining, days_before),
     })
 
     subject: dict[str, str] = get_subject_info(cert)
@@ -649,6 +686,23 @@ def check_ssl_certificate(
     return result
 
 
+def _ssl_error_message(error: Exception) -> str:
+    """Map an SSL check exception to its user-facing error message."""
+    if isinstance(error, ssl.SSLCertVerificationError):
+        return "Certificate verification failed"
+    if isinstance(error, TimeoutError):
+        return "Connection timeout"
+    if isinstance(error, ssl.SSLError):
+        return "SSL handshake failed"
+    if isinstance(error, (ConnectionError, OSError)):
+        return "Connection failed"
+    if isinstance(error, RuntimeError):
+        if "did not return a certificate" in str(error):
+            return "No certificate returned"
+        return "SSL handshake failed"
+    return "SSL handshake failed"
+
+
 def check_ssl_certificate_safe(
     domain: str,
     days_before: int = 7,
@@ -678,59 +732,13 @@ def check_ssl_certificate_safe(
     """
     try:
         return check_ssl_certificate(domain, days_before, verify=verify, timeout_config=timeout_config)
-    except ssl.SSLCertVerificationError:
+    except Exception as error:
         return {
             "domain": domain,
             "days_before": days_before,
             "remaining_days": None,
             "status": "error",
-            "error": "Certificate verification failed",
-            "verification": "failed" if verify else "unverified",
-        }
-    except TimeoutError:
-        return {
-            "domain": domain,
-            "days_before": days_before,
-            "remaining_days": None,
-            "status": "error",
-            "error": "Connection timeout",
-            "verification": "failed" if verify else "unverified",
-        }
-    except ssl.SSLError:
-        return {
-            "domain": domain,
-            "days_before": days_before,
-            "remaining_days": None,
-            "status": "error",
-            "error": "SSL handshake failed",
-            "verification": "failed" if verify else "unverified",
-        }
-    except (ConnectionError, OSError):
-        return {
-            "domain": domain,
-            "days_before": days_before,
-            "remaining_days": None,
-            "status": "error",
-            "error": "Connection failed",
-            "verification": "failed" if verify else "unverified",
-        }
-    except RuntimeError as e:
-        error_msg = "No certificate returned" if "did not return a certificate" in str(e) else "SSL handshake failed"
-        return {
-            "domain": domain,
-            "days_before": days_before,
-            "remaining_days": None,
-            "status": "error",
-            "error": error_msg,
-            "verification": "failed" if verify else "unverified",
-        }
-    except Exception:
-        return {
-            "domain": domain,
-            "days_before": days_before,
-            "remaining_days": None,
-            "status": "error",
-            "error": "SSL handshake failed",
+            "error": _ssl_error_message(error),
             "verification": "failed" if verify else "unverified",
         }
 

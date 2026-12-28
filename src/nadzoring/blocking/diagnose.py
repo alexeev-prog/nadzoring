@@ -26,24 +26,35 @@ from nadzoring.utils.timeout import TimeoutConfig
 
 _NETWORK_CONTROL_IP: str = "1.1.1.1"
 _NETWORK_CONTROL_PORT: int = 443
+_DEFAULT_PORT: int = 443
 
 
 def _skipped(layer: LayerName, reason: str, detail: str) -> LayerReport:
     """Build a layer that was skipped because a prerequisite failed."""
-    return {
-        "layer": layer,
-        "status": "skipped",
-        "reason": reason,
-        "detail": detail,
-        "error": None,
-        "confidence": "high",
-        "duration_ms": 0.0,
-    }
+    return LayerReport(
+        layer=layer,
+        status="skipped",
+        reason=reason,
+        detail=detail,
+        error=None,
+        confidence="high",
+        duration_ms=float(0),
+    )
 
 
 def _find(layers: list[LayerReport], name: LayerName) -> LayerReport | None:
     """Return a layer report by name."""
     return next((layer for layer in layers if layer["layer"] == name), None)
+
+
+def _status(layer: LayerReport) -> LayerStatus:
+    """Return the status of a layer report."""
+    return layer["status"]
+
+
+def _confidence(layer: LayerReport) -> Confidence:
+    """Return the confidence of a layer report."""
+    return layer["confidence"]
 
 
 def _summary_status(verdict: Verdict) -> LayerStatus:
@@ -71,7 +82,7 @@ def _combine_details(primary: LayerReport, layers: list[LayerReport]) -> str:
 
 def _tls_outcome(tls: LayerReport) -> tuple[Verdict, LayerReport] | None:
     """Map a TLS layer to a verdict when it carries a blocking signal."""
-    if tls["status"] == "blocked":
+    if _status(tls) == "blocked":
         if tls["reason"] in {"tls_sni_filter", "tls_sni_rejected"}:
             return "tls_sni_blocked", tls
         return "tls_failed", tls
@@ -82,11 +93,43 @@ def _tls_outcome(tls: LayerReport) -> tuple[Verdict, LayerReport] | None:
 
 def _http_outcome(http: LayerReport | None) -> tuple[Verdict, LayerReport] | None:
     """Map an HTTP layer to a verdict when it reports a block."""
-    if http is None or http["status"] != "blocked":
+    if http is None or _status(http) != "blocked":
         return None
     if http["reason"] == "http_legal_block":
         return "http_legal_block", http
     return "http_blockpage", http
+
+
+def _network_layer(config: TimeoutConfig) -> LayerReport:
+    """Build the synthetic network reachability layer."""
+    control_layer = check_tcp(
+        _NETWORK_CONTROL_IP,
+        _NETWORK_CONTROL_PORT,
+        timeout_config=config,
+        max_addresses=1,
+    )["layer"]
+    if _status(control_layer) == "ok":
+        return LayerReport(
+            layer="network",
+            status="ok",
+            reason="network_reachable",
+            detail=f"Control connection to {_NETWORK_CONTROL_IP}:{_NETWORK_CONTROL_PORT} succeeded.",
+            error=None,
+            confidence="high",
+            duration_ms=control_layer["duration_ms"],
+        )
+    return LayerReport(
+        layer="network",
+        status="blocked" if _status(control_layer) == "blocked" else "error",
+        reason="network_unreachable",
+        detail=(
+            f"Control connection to {_NETWORK_CONTROL_IP}:{_NETWORK_CONTROL_PORT} failed: "
+            f"{control_layer['detail']}"
+        ),
+        error=control_layer["error"],
+        confidence="medium",
+        duration_ms=control_layer["duration_ms"],
+    )
 
 
 def _core_verdict(
@@ -96,15 +139,15 @@ def _core_verdict(
 ) -> tuple[Verdict, LayerReport, Confidence] | None:
     """Evaluate network, TCP and DNS-only blocking signals."""
     network = _find(layers, "network")
-    if network is not None and network["status"] in {"blocked", "error"}:
-        return "network_down", network, network["confidence"]
+    if network is not None and _status(network) in {"blocked", "error"}:
+        return "network_down", network, _confidence(network)
     tcp = _find(layers, "tcp")
-    if tcp is not None and tcp["status"] == "blocked":
-        return "ip_blocked", tcp, tcp["confidence"]
+    if tcp is not None and _status(tcp) == "blocked":
+        return "ip_blocked", tcp, _confidence(tcp)
     if dns_blocked:
         dns = _find(layers, "dns")
         if dns is not None:
-            return "dns_blocked", dns, dns["confidence"]
+            return "dns_blocked", dns, _confidence(dns)
     return None
 
 
@@ -118,19 +161,19 @@ def _application_verdict(
     if tls is not None:
         tls_result = _tls_outcome(tls)
         if tls_result is not None:
-            return tls_result[0], tls_result[1], tls_result[1]["confidence"]
+            return tls_result[0], tls_result[1], _confidence(tls_result[1])
     http_result = _http_outcome(_find(layers, "http"))
     if http_result is not None:
-        return http_result[0], http_result[1], http_result[1]["confidence"]
+        return http_result[0], http_result[1], _confidence(http_result[1])
     quic = _find(layers, "quic")
-    if quic is not None and quic["status"] == "suspicious" and transport_ok:
-        return "partial_block", quic, quic["confidence"]
+    if quic is not None and _status(quic) == "suspicious" and transport_ok:
+        return "partial_block", quic, _confidence(quic)
     dns = _find(layers, "dns")
-    if dns is not None and dns["status"] == "suspicious":
-        return "dns_divergent", dns, dns["confidence"]
+    if dns is not None and _status(dns) == "suspicious":
+        return "dns_divergent", dns, _confidence(dns)
     registry = _find(layers, "registry")
-    if registry is not None and registry["status"] == "listed":
-        return "registry_listed", registry, registry["confidence"]
+    if registry is not None and _status(registry) == "listed":
+        return "registry_listed", registry, _confidence(registry)
     return None
 
 
@@ -141,13 +184,13 @@ def _fallback_verdict(
 ) -> tuple[Verdict, LayerReport, Confidence]:
     """Choose a verdict when no layer produced a definitive signal."""
     http = _find(layers, "http")
-    if transport_ok or (http is not None and http["status"] == "ok"):
+    if transport_ok or (http is not None and _status(http) == "ok"):
         primary = _find(layers, "tls") or _find(layers, "tcp") or layers[0]
         return "not_blocked", primary, "high"
-    suspicious = next((layer for layer in layers if layer["status"] == "suspicious"), None)
+    suspicious = next((layer for layer in layers if _status(layer) == "suspicious"), None)
     if suspicious is not None:
         return "inconclusive", suspicious, "low"
-    if all(layer["status"] in {"ok", "skipped"} for layer in layers):
+    if all(_status(layer) in {"ok", "skipped"} for layer in layers):
         return "not_blocked", layers[0], "medium"
     return "inconclusive", layers[0], "low"
 
@@ -218,24 +261,25 @@ def diagnose(
     try:
         normalized = normalize_target(target, default_port=port)
     except ValueError as exc:
-        layer: LayerReport = {
-            "layer": "dns",
-            "status": "error",
-            "reason": "invalid_target",
-            "detail": str(exc),
-            "error": str(exc),
-            "confidence": "high",
-            "duration_ms": 0.0,
-        }
         return {
             "target": target,
             "host": target,
-            "port": port or 443,
+            "port": port or _DEFAULT_PORT,
             "verdict": "error",
             "reason": "invalid_target",
             "detail": str(exc),
             "confidence": "high",
-            "layers": [layer],
+            "layers": [
+                LayerReport(
+                    layer="dns",
+                    status="error",
+                    reason="invalid_target",
+                    detail=str(exc),
+                    error=str(exc),
+                    confidence="high",
+                    duration_ms=float(0),
+                ),
+            ],
         }
 
     selected_port = port or normalized.port
@@ -250,29 +294,7 @@ def diagnose(
 
     addresses = dns["transport_ips"] or resolve_addresses(normalized.host, selected_port, config, max_addresses)
     if not addresses:
-        control = check_tcp(_NETWORK_CONTROL_IP, _NETWORK_CONTROL_PORT, timeout_config=config, max_addresses=1)
-        if control["layer"]["status"] == "ok":
-            network_layer: LayerReport = {
-                "layer": "network",
-                "status": "ok",
-                "reason": "network_reachable",
-                "detail": f"Control connection to {_NETWORK_CONTROL_IP}:{_NETWORK_CONTROL_PORT} succeeded.",
-                "error": None,
-                "confidence": "high",
-                "duration_ms": control["layer"]["duration_ms"],
-            }
-        else:
-            network_layer = {
-                "layer": "network",
-                "status": "blocked" if control["layer"]["status"] == "blocked" else "error",
-                "reason": "network_unreachable",
-                "detail": f"Control connection to {_NETWORK_CONTROL_IP}:{_NETWORK_CONTROL_PORT} failed: "
-                f"{control['layer']['detail']}",
-                "error": control["layer"]["error"],
-                "confidence": "medium",
-                "duration_ms": control["layer"]["duration_ms"],
-            }
-        layers.append(network_layer)
+        layers.append(_network_layer(config))
 
     tcp = check_tcp(
         normalized.host,
@@ -286,85 +308,50 @@ def diagnose(
     transport_ok = bool(connected)
 
     if connected:
-        tls = check_tls(
-            normalized.host,
-            selected_port,
-            timeout_config=config,
-            addresses=connected,
-            control_sni=control_sni,
-            max_addresses=max_addresses,
+        layers.append(
+            check_tls(
+                normalized.host,
+                selected_port,
+                timeout_config=config,
+                addresses=connected,
+                control_sni=control_sni,
+                max_addresses=max_addresses,
+            )["layer"],
         )
     else:
-        tls = {
-            "layer": _skipped("tls", "tls_skipped", "TLS probe skipped because no TCP connection succeeded."),
-            "target": normalized.host,
-            "port": selected_port,
-            "with_sni": [],
-            "without_sni": [],
-            "certificate_mismatch": False,
-        }
-    layers.append(tls["layer"])
+        layers.append(
+            _skipped("tls", "tls_skipped", "TLS probe skipped because no TCP connection succeeded."),
+        )
 
     if check_http_layer and connected:
         http_url = build_url(normalized, scheme="https", port=selected_port)
-        http = check_http(http_url, timeout_config=config)
+        layers.append(check_http(http_url, timeout_config=config)["layer"])
     else:
-        http = {
-            "layer": _skipped("http", "http_skipped", "HTTP probe skipped because no TCP connection succeeded."),
-            "target": normalized.host,
-            "https": {
-                "url": build_url(normalized, scheme="https", port=selected_port),
-                "status": "error",
-                "status_code": None,
-                "final_url": None,
-                "block_page": False,
-                "markers": [],
-                "server": None,
-                "content_type": None,
-                "body_preview": "",
-                "duration_ms": None,
-                "error": "skipped",
-            },
-            "http": {
-                "url": build_url(normalized, scheme="http", port=80),
-                "status": "error",
-                "status_code": None,
-                "final_url": None,
-                "block_page": False,
-                "markers": [],
-                "server": None,
-                "content_type": None,
-                "body_preview": "",
-                "duration_ms": None,
-                "error": "skipped",
-            },
-        }
-    layers.append(http["layer"])
+        layers.append(
+            _skipped("http", "http_skipped", "HTTP probe skipped because no TCP connection succeeded."),
+        )
 
     if check_quic_layer and connected:
-        quic = check_quic(
-            normalized.host,
-            selected_port,
-            timeout_config=config,
-            addresses=connected,
-            max_addresses=max_addresses,
+        layers.append(
+            check_quic(
+                normalized.host,
+                selected_port,
+                timeout_config=config,
+                addresses=connected,
+                max_addresses=max_addresses,
+            )["layer"],
         )
     else:
-        quic = {
-            "layer": _skipped("quic", "quic_skipped", "QUIC probe skipped."),
-            "target": normalized.host,
-            "port": selected_port,
-            "attempts": [],
-        }
-    layers.append(quic["layer"])
+        layers.append(
+            _skipped("quic", "quic_skipped", "QUIC probe skipped."),
+        )
 
     if check_registry_layer:
-        registry = check_registry(normalized.host, timeout_config=config)
-        layers.append(registry["layer"])
+        layers.append(check_registry(normalized.host, timeout_config=config)["layer"])
 
     verdict, primary, confidence = _verdict(
         layers,
-        dns_blocked=dns["layer"]["status"] == "blocked",
+        dns_blocked=_status(dns["layer"]) == "blocked",
         transport_ok=transport_ok,
     )
     detail = _combine_details(primary, layers)
@@ -400,7 +387,7 @@ def report_to_rows(report: BlockReport, *, include_layers: bool = True) -> list[
             "detail": report["detail"],
             "confidence": report["confidence"],
             "duration_ms": round(
-                sum(layer["duration_ms"] or 0.0 for layer in report["layers"]),
+                sum(layer["duration_ms"] or float(0) for layer in report["layers"]),
                 2,
             ),
         }
@@ -410,10 +397,10 @@ def report_to_rows(report: BlockReport, *, include_layers: bool = True) -> list[
             {
                 "target": report["target"],
                 "layer": layer["layer"],
-                "status": layer["status"],
+                "status": _status(layer),
                 "reason": layer["reason"],
                 "detail": layer["detail"],
-                "confidence": layer["confidence"],
+                "confidence": _confidence(layer),
                 "duration_ms": layer["duration_ms"],
             }
             for layer in report["layers"]
@@ -440,12 +427,13 @@ def diagnose_many(
 def provider_row() -> dict[str, Any]:
     """Return a provider row for CLI and JSON output."""
     info = detect_provider()
+    layer = info["layer"]
     return {
         "target": info["public_ip"] or "unknown",
         "layer": "provider",
-        "status": info["layer"]["status"],
-        "reason": info["layer"]["reason"],
-        "detail": info["layer"]["detail"],
-        "confidence": info["layer"]["confidence"],
-        "duration_ms": info["layer"]["duration_ms"],
+        "status": _status(layer),
+        "reason": layer["reason"],
+        "detail": layer["detail"],
+        "confidence": _confidence(layer),
+        "duration_ms": layer["duration_ms"],
     }

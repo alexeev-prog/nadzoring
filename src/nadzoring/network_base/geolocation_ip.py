@@ -19,7 +19,6 @@ Typical usage::
 from logging import Logger
 
 import requests
-from requests import RequestException, Response
 
 from nadzoring.logger import get_logger
 
@@ -45,14 +44,14 @@ def _fetch_geo_data(ip: str) -> dict[str, object] | None:
 
     """
     try:
-        response: Response = requests.get(
+        response: requests.Response = requests.get(
             url=_GEO_API_URL.format(ip=ip),
             params={"fields": _GEO_FIELDS},
             timeout=_REQUEST_TIMEOUT,
         )
         response.raise_for_status()
         data: dict[str, object] = response.json()
-    except (RequestException, ValueError):
+    except (requests.RequestException, ValueError):
         logger.exception("Failed to fetch geolocation data for IP %s", ip)
         return None
     else:

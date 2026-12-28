@@ -5,14 +5,12 @@ from logging import Logger
 from time import time
 from typing import Any
 
-import dns.exception
-import dns.message
-import dns.name
-import dns.query
-import dns.rdatatype
-import dns.resolver
+import dns
+from dns import query as dns_query
+from dns.exception import Timeout
 from dns.message import Message, QueryMessage
 from dns.name import Name
+from dns.rdatatype import NS
 from dns.resolver import Answer, Resolver
 
 from nadzoring.dns_lookup.utils import create_resolver
@@ -76,14 +74,57 @@ def _query_nameserver(
     try:
         answers: Answer = resolver.resolve(domain, "A")
         return answers, round((time() - start_time) * 1000, 2), None
-    except dns.resolver.NXDOMAIN:
-        return None, round((time() - start_time) * 1000, 2), "Domain does not exist"
-    except dns.resolver.NoAnswer:
-        return None, round((time() - start_time) * 1000, 2), "No answer"
-    except dns.exception.Timeout:
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer) as exc:
+        error_message = "Domain does not exist" if isinstance(exc, dns.resolver.NXDOMAIN) else "No answer"
+        return None, round((time() - start_time) * 1000, 2), error_message
+    except Timeout:
         return None, None, "Timeout"
     except Exception as exc:
         return None, round((time() - start_time) * 1000, 2), str(exc)
+
+
+def _resolve_delegation_fallback(ns_name: str) -> str | None:
+    """Resolve a delegation nameserver address via the system resolver."""
+    try:
+        return socket.gethostbyname(ns_name)
+    except OSError:
+        logger.debug("Failed to resolve delegation NS %s", ns_name)
+        return None
+
+
+def _resolve_delegation_target(
+    ns_name: str,
+    hop: dict[str, Any],
+    timeout_config: TimeoutConfig,
+) -> str | None:
+    """Resolve one delegation nameserver and record the attempt in *hop*."""
+    try:
+        ns_ip_answer: Answer = dns.resolver.resolve(ns_name, "A", lifetime=timeout_config.read)
+        ns_ip = str(ns_ip_answer[0])
+        hop["records"].append(f"Delegation to {ns_name} ({ns_ip})")
+    except Exception:
+        hop["records"].append(f"Delegation to {ns_name}")
+        return _resolve_delegation_fallback(ns_name)
+    return ns_ip
+
+
+def _resolve_authority_nameserver(
+    response: Message,
+    hop: dict[str, Any],
+    timeout_config: TimeoutConfig,
+) -> str | None:
+    """Resolve the next nameserver from NS records in *response* authority."""
+    for rrset in response.authority:
+        if rrset.rdtype != NS:
+            continue
+
+        for rr in rrset:
+            ns_name = str(rr.target)
+            ns_ip = _resolve_delegation_target(ns_name, hop, timeout_config)
+            if ns_ip is not None:
+                return ns_ip
+
+    return None
 
 
 def _get_delegation_info(
@@ -107,35 +148,10 @@ def _get_delegation_info(
         cannot be determined.
 
     """
-
-    def resolve_delegation() -> str | None:
-        """Query authority records and resolve the next nameserver."""
-        ns_query: QueryMessage = dns.message.make_query(current_domain, dns.rdatatype.NS)
-        response: Message = dns.query.udp(ns_query, current_ns, timeout=timeout_config.connect)
-
-        for rrset in response.authority:
-            if rrset.rdtype != dns.rdatatype.NS:
-                continue
-
-            for rr in rrset:
-                ns_name = str(rr.target)
-                try:
-                    ns_ip_answer: Answer = dns.resolver.resolve(ns_name, "A", lifetime=timeout_config.read)
-                    ns_ip = str(ns_ip_answer[0])
-                    hop["records"].append(f"Delegation to {ns_name} ({ns_ip})")
-                except Exception:
-                    hop["records"].append(f"Delegation to {ns_name}")
-                    try:
-                        return socket.gethostbyname(ns_name)
-                    except OSError:
-                        logger.debug("Failed to resolve delegation NS %s", ns_name)
-                else:
-                    return ns_ip
-
-        return None
-
     try:
-        return resolve_delegation()
+        ns_query: QueryMessage = dns.message.make_query(current_domain, NS)
+        response: Message = dns_query.udp(ns_query, current_ns, timeout=timeout_config.connect)
+        return _resolve_authority_nameserver(response, hop, timeout_config)
     except Exception as exc:
         hop["error"] = f"Delegation error: {exc}"
 
@@ -203,7 +219,7 @@ def trace_dns(
         hop["response_time"] = response_time
 
         if answers:
-            hop["records"] = [str(a) for a in answers]
+            hop["records"] = [str(answer) for answer in answers]
             hop["next"] = "Complete"
             result["final_answer"] = hop
             result["hops"].append(hop)

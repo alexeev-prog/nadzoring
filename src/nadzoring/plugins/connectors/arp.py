@@ -56,7 +56,7 @@ class ArpCacheConnector(ConnectorBase):
             return ProbeResult(
                 status="ok",
                 details={
-                    "data": [_arp_entry_row(e) for e in entries],
+                    "data": [_arp_entry_row(entry) for entry in entries],
                     "count": len(entries),
                 },
             )
@@ -99,16 +99,16 @@ class ArpSpoofingConnector(ConnectorBase):
             return _err(str(exc))
         else:
             if self.interfaces:
-                alerts = [a for a in alerts if any(iface in self.interfaces for iface in a.interfaces)]
+                alerts = [alert for alert in alerts if any(iface in self.interfaces for iface in alert.interfaces)]
             alert_list = [
                 {
-                    "alert_type": a.alert_type,
-                    "ip_address": a.ip_address,
-                    "mac_address": a.mac_address,
-                    "interfaces": list(a.interfaces),
-                    "description": a.description,
+                    "alert_type": alert.alert_type,
+                    "ip_address": alert.ip_address,
+                    "mac_address": alert.mac_address,
+                    "interfaces": list(alert.interfaces),
+                    "description": alert.description,
                 }
-                for a in alerts
+                for alert in alerts
             ]
 
             if alert_list:

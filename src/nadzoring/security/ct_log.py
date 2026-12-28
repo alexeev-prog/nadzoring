@@ -14,6 +14,12 @@ logger = get_logger(__name__)
 _CRTSH_URL: str = "https://crt.sh/?q=%25.{domain}&output=json"
 
 
+def _with_error(report: dict[str, Any], message: str) -> dict[str, Any]:
+    """Attach an error message to a report and return it."""
+    report["error"] = message
+    return report
+
+
 def _certificate_row(entry: dict[str, Any]) -> dict[str, Any]:
     """Extract a stable certificate summary from a crt.sh entry."""
     return {
@@ -52,8 +58,7 @@ def ct_log_certificates(
         "error": None,
     }
     if not normalized:
-        report["error"] = "Domain name is empty"
-        return report
+        return _with_error(report, "Domain name is empty")
 
     url = _CRTSH_URL.format(domain=normalized)
     try:
@@ -62,15 +67,12 @@ def ct_log_certificates(
         entries = response.json()
     except requests.RequestException as exc:
         logger.debug("crt.sh request failed for %s: %s", normalized, exc)
-        report["error"] = "Certificate Transparency query failed"
-        return report
+        return _with_error(report, "Certificate Transparency query failed")
     except ValueError:
-        report["error"] = "Invalid JSON response"
-        return report
+        return _with_error(report, "Invalid JSON response")
 
     if not isinstance(entries, list):
-        report["error"] = "Unexpected response format"
-        return report
+        return _with_error(report, "Unexpected response format")
 
     seen: set[str] = set()
     certificates: list[dict[str, Any]] = []

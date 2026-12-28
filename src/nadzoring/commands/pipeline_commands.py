@@ -34,6 +34,8 @@ from nadzoring.pipeline.versions import (
 from nadzoring.utils.decorators import common_cli_options
 from nadzoring.utils.storage import atomic_write_text
 
+_DEFAULT_DURATION_MS: float = float(0)
+
 
 @click.group(name="pipeline")
 def pipeline_group() -> None:
@@ -101,7 +103,7 @@ def _step_rows(result: dict[str, Any]) -> list[dict[str, Any]]:
             "command": step.get("command", ""),
             "status": step.get("status", ""),
             "attempts": step.get("attempts", 0),
-            "duration_ms": step_result.get("duration_ms", 0.0),
+            "duration_ms": step_result.get("duration_ms", _DEFAULT_DURATION_MS),
             "condition_met": step.get("condition_met", True),
             "artifacts": ", ".join(str(item.get("name", "")) for item in artifacts),
             "error": step_result.get("error") or "",
@@ -117,7 +119,7 @@ def _step_rows(result: dict[str, Any]) -> list[dict[str, Any]]:
             "command": "",
             "status": result.get("status", "passed" if pipeline_ok else "failed"),
             "attempts": 0,
-            "duration_ms": result.get("duration_ms", 0.0),
+            "duration_ms": result.get("duration_ms", _DEFAULT_DURATION_MS),
             "condition_met": True,
             "artifacts": "",
             "error": "",

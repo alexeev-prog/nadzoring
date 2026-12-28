@@ -11,6 +11,9 @@ from nadzoring.network_base.http_ping import http_ping
 from nadzoring.security.check_website_ssl_cert import check_ssl_expiry_with_fallback
 from nadzoring.utils.timeout import TimeoutConfig
 
+_BANNER_READ_TIMEOUT: float = 2.0
+_BANNER_BUFFER_SIZE: int = 256
+
 
 @dataclass(frozen=True)
 class ProbeOutcome:
@@ -151,9 +154,9 @@ def _exchange(host: str, port: int, config: TimeoutConfig, *, read_banner: bool)
     with socket.create_connection((host, port), timeout=config.connect) as connection:
         latency = round((perf_counter() - start) * 1000, 2)
         if read_banner:
-            connection.settimeout(min(config.read, 2.0))
+            connection.settimeout(min(config.read, _BANNER_READ_TIMEOUT))
             try:
-                banner = connection.recv(256).decode("utf-8", errors="replace").splitlines()[0]
+                banner = connection.recv(_BANNER_BUFFER_SIZE).decode("utf-8", errors="replace").splitlines()[0]
             except (TimeoutError, OSError):
                 banner = ""
     return latency, banner
@@ -190,7 +193,7 @@ def probe_cert(
         target=domain,
         status=status,
         latency_ms=None,
-        detail=(f"{remaining} day(s) remaining" if remaining is not None else str(result.get("error", state))),
+        detail=(str(result.get("error", state)) if remaining is None else f"{remaining} day(s) remaining"),
         data={
             "certificate_status": state,
             "remaining_days": remaining,

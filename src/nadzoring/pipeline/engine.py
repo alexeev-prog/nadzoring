@@ -8,6 +8,7 @@ import json
 import re
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from time import perf_counter
 from typing import TYPE_CHECKING, Any
 
@@ -19,6 +20,10 @@ from nadzoring.pipeline.templates import lookup, render_string, resolve_template
 
 _matrix_combinations = matrix_combinations
 
+_NAME_FIELD: str = "name"
+_STAGE_FIELD: str = "stage"
+_RUN_ID_SHORT_LENGTH: int = 12
+
 if TYPE_CHECKING:
     from nadzoring.web.runner import CommandResult
 
@@ -27,7 +32,34 @@ _PRIVATE_KEY_BLOCK = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
     re.DOTALL,
 )
-_SECRET_FIELDS: frozenset[str] = frozenset({"private_key", "private_key_pem", "passphrase", "password"})
+_SECRET_FIELDS: frozenset[str] = frozenset((
+    "private_key",
+    "private_key_pem",
+    "passphrase",
+    "password",
+))
+
+
+@dataclass
+class _ExecutionState:
+    """Mutable state shared across pipeline execution helpers."""
+
+    pipeline: dict[str, Any]
+    runner_fn: Callable[..., Any]
+    entries: list[dict[str, Any]] | None
+    on_event: Callable[[dict[str, Any]], Any] | None
+    cancel_event: asyncio.Event | None
+    run_id: str
+    runtime: str | None
+    timeout: float | None
+    context: dict[str, Any]
+    stop_on_error: bool
+    results: list[dict[str, Any]] = field(default_factory=list)
+    artifacts: list[dict[str, Any]] = field(default_factory=list)
+    logs: list[dict[str, Any]] = field(default_factory=list)
+    ok: bool = True
+    stopped_early: bool = False
+    cancelled: bool = False
 
 
 def _redact_secrets(value: Any) -> Any:
@@ -58,7 +90,10 @@ def _step_runtime(
     return "auto"
 
 
-def _condition_state(step: dict[str, Any], context: dict[str, Any]) -> tuple[str | None, bool, str | None]:
+def _condition_state(
+    step: dict[str, Any],
+    context: dict[str, Any],
+) -> tuple[str | None, bool, str | None]:
     """Evaluate a step condition, returning condition, result and error."""
     raw = step.get("condition")
     condition = raw.strip() if isinstance(raw, str) and raw.strip() else None
@@ -76,7 +111,7 @@ def _synthetic_result(command: str, *, ok: bool, error: str | None = None, value
         "command": command,
         "ok": ok,
         "exit_code": None,
-        "duration_ms": 0.0,
+        "duration_ms": 0,
         "stdout": "",
         "stderr": "",
         "data": None,
@@ -98,7 +133,7 @@ def _build_context(pipeline: dict[str, Any], inputs: dict[str, Any] | None) -> d
         "inputs": merged_inputs,
         "variables": {},
         "steps": {},
-        "pipeline": {"id": pipeline.get("id"), "name": pipeline.get("name")},
+        "pipeline": {"id": pipeline.get("id"), _NAME_FIELD: pipeline.get(_NAME_FIELD)},
     }
     raw_variables = pipeline.get("variables")
     resolved_variables: dict[str, Any] = {}
@@ -120,7 +155,8 @@ def _serialize_artifact(content: Any) -> tuple[str, str, int, bool]:
     encoded = text.encode("utf-8")
     truncated = len(encoded) > MAX_ARTIFACT_BYTES
     if truncated:
-        text = encoded[:MAX_ARTIFACT_BYTES].decode("utf-8", errors="ignore") + "\n... truncated ..."
+        clipped = encoded[:MAX_ARTIFACT_BYTES].decode("utf-8", errors="ignore")
+        text = f"{clipped}\n... truncated ..."
     return text, content_type, len(text.encode("utf-8")), truncated
 
 
@@ -146,14 +182,14 @@ def _collect_artifacts(
     if not isinstance(raw_artifacts, list):
         return step_artifacts
     for item in raw_artifacts:
-        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+        if not isinstance(item, dict) or not isinstance(item.get(_NAME_FIELD), str):
             continue
         content = resolve_templates(item.get("content", ""), context)
         text, content_type, size, truncated = _serialize_artifact(content)
         artifact = {
-            "name": _artifact_name(item["name"], name_suffix),
+            _NAME_FIELD: _artifact_name(item[_NAME_FIELD], name_suffix),
             "step_id": step_id,
-            "stage": stage,
+            _STAGE_FIELD: stage,
             "content": text,
             "content_type": content_type,
             "size": size,
@@ -177,7 +213,7 @@ def _step_logs(
     stderr = _redact_secrets(result.stderr)
     if stdout:
         logs.append({
-            "stage": stage,
+            _STAGE_FIELD: stage,
             "step_id": step_id,
             "level": "info",
             "stream": "stdout",
@@ -185,17 +221,18 @@ def _step_logs(
         })
     if stderr:
         logs.append({
-            "stage": stage,
+            _STAGE_FIELD: stage,
             "step_id": step_id,
-            "level": "error" if not result.ok else "warning",
+            "level": "warning" if result.ok else "error",
             "stream": "stderr",
             "text": stderr,
         })
-    message = f"{label} {'passed' if result.ok else 'failed'} in {result.duration_ms:.2f} ms"
+    outcome = "passed" if result.ok else "failed"
+    message = f"{label} {outcome} in {result.duration_ms:.2f} ms"
     if result.error:
         message = f"{message}: {result.error}"
     logs.append({
-        "stage": stage,
+        _STAGE_FIELD: stage,
         "step_id": step_id,
         "level": "info" if result.ok else "error",
         "stream": "system",
@@ -211,103 +248,80 @@ def _record_context_result(context: dict[str, Any], position: int, step_id: str,
         steps[step_id] = result
 
 
-def _base_entry(
-    *,
-    position: int,
-    step_id: str,
-    stage: str,
-    command: str,
-    label: str,
-    values: dict[str, Any],
-    attempts: int,
-    retries: int,
-    timeout: Any,
-    condition: str | None,
-    condition_met: bool,
-    skipped: bool,
-    status: str,
-    result: dict[str, Any],
-    artifacts: list[dict[str, Any]],
-    runtime: str = "auto",
-) -> dict[str, Any]:
+def _base_entry(**fields: Any) -> dict[str, Any]:
     """Build a step result record with a consistent shape."""
+    runtime = fields.get("runtime", "auto")
     entry = {
-        "index": position,
-        "id": step_id,
-        "stage": stage,
-        "command": command,
-        "label": label,
-        "values": values,
-        "attempts": attempts,
-        "retries": retries,
-        "timeout": timeout,
-        "condition": condition,
-        "condition_met": condition_met,
-        "skipped": skipped,
-        "status": status,
-        "result": result,
-        "artifacts": artifacts,
+        "index": fields["position"],
+        "id": fields["step_id"],
+        _STAGE_FIELD: fields[_STAGE_FIELD],
+        "command": fields["command"],
+        "label": fields["label"],
+        "values": fields["values"],
+        "attempts": fields["attempts"],
+        "retries": fields["retries"],
+        "timeout": fields["timeout"],
+        "condition": fields["condition"],
+        "condition_met": fields["condition_met"],
+        "skipped": fields["skipped"],
+        "status": fields["status"],
+        "result": fields["result"],
+        "artifacts": fields["artifacts"],
     }
     if runtime != "auto":
         entry["runtime"] = runtime
+    matrix = fields.get("matrix")
+    if matrix is not None:
+        entry["matrix"] = matrix
     return entry
 
 
 async def _record_failed_step(
-    results: list[dict[str, Any]],
-    logs: list[dict[str, Any]],
-    context: dict[str, Any],
+    state: _ExecutionState,
+    meta: dict[str, Any],
     *,
-    position: int,
-    entry_index: int,
     variant_id: str,
-    stage: str,
-    command: str,
     label: str,
-    retries: int,
-    timeout: Any,
     condition: str | None,
     combo: dict[str, Any] | None,
     error: str,
     message: str,
-    runtime: str,
-    on_event: Callable[[dict[str, Any]], Any] | None,
-    run_id: str,
     before_logs: int,
+    entry_index: int,
 ) -> None:
     """Append, log and stream one failed step before execution."""
-    result_dict = _synthetic_result(command, ok=False, error=error, values={})
+    stage = meta[_STAGE_FIELD]
+    result_dict = _synthetic_result(meta["command"], ok=False, error=error, values={})
     entry = _base_entry(
         position=entry_index,
         step_id=variant_id,
         stage=stage,
-        command=command,
+        command=meta["command"],
         label=label,
         values={},
         attempts=0,
-        retries=retries,
-        timeout=timeout,
+        retries=meta["retries"],
+        timeout=meta["timeout"],
         condition=condition,
         condition_met=False,
         skipped=False,
         status="failed",
         result=result_dict,
         artifacts=[],
-        runtime=runtime,
+        runtime=meta["runtime"],
+        matrix=combo,
     )
-    if combo is not None:
-        entry["matrix"] = combo
-    results.append(entry)
-    _record_context_result(context, position, variant_id, result_dict)
-    logs.append({
-        "stage": stage,
+    state.results.append(entry)
+    _record_context_result(state.context, meta["position"], variant_id, result_dict)
+    state.logs.append({
+        _STAGE_FIELD: stage,
         "step_id": variant_id,
         "level": "error",
         "stream": "system",
         "message": message,
     })
-    await _emit_logs(on_event, run_id, logs[before_logs:])
-    await _emit(on_event, _step_finished_event(run_id, entry))
+    await _emit_logs(state.on_event, state.run_id, state.logs[before_logs:])
+    await _emit(state.on_event, _step_finished_event(state.run_id, entry))
 
 
 async def _run_with_retries(
@@ -333,35 +347,42 @@ async def _run_with_retries(
     return result, attempt
 
 
-def _stage_summaries(pipeline: dict[str, Any], results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _stage_summaries(
+    pipeline: dict[str, Any],
+    results: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
     """Aggregate step results into ordered stage summaries."""
     stages: list[dict[str, str]] = []
     names: set[str] = set()
     raw_stages = pipeline.get("stages")
     if isinstance(raw_stages, list):
         for item in raw_stages:
-            if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"] not in names:
-                stages.append({"name": item["name"], "description": str(item.get("description") or "")})
-                names.add(item["name"])
-    for result in results:
-        stage_name = str(result.get("stage") or "main")
+            if isinstance(item, dict) and isinstance(item.get(_NAME_FIELD), str) and item[_NAME_FIELD] not in names:
+                stages.append({_NAME_FIELD: item[_NAME_FIELD], "description": str(item.get("description") or "")})
+                names.add(item[_NAME_FIELD])
+    for result_item in results:
+        stage_name = str(result_item.get(_STAGE_FIELD) or "main")
         if stage_name not in names:
-            stages.append({"name": stage_name, "description": ""})
+            stages.append({_NAME_FIELD: stage_name, "description": ""})
             names.add(stage_name)
     summaries: list[dict[str, Any]] = []
     for stage_entry in stages:
-        entries = [result for result in results if str(result.get("stage") or "main") == stage_entry["name"]]
-        if not entries:
-            status = "pending"
-        elif all(entry.get("skipped") for entry in entries):
-            status = "skipped"
-        elif any(entry.get("status") == "failed" for entry in entries):
-            status = "failed"
-        else:
-            status = "passed"
-        duration = sum(float(entry["result"].get("duration_ms") or 0.0) for entry in entries)
+        entries = [
+            entry_result
+            for entry_result in results
+            if str(entry_result.get(_STAGE_FIELD) or "main") == stage_entry[_NAME_FIELD]
+        ]
+        status = "pending"
+        if entries:
+            if all(entry.get("skipped") for entry in entries):
+                status = "skipped"
+            elif any(entry.get("status") == "failed" for entry in entries):
+                status = "failed"
+            else:
+                status = "passed"
+        duration = sum(float(entry["result"].get("duration_ms") or 0) for entry in entries)
         summaries.append({
-            "name": stage_entry["name"],
+            _NAME_FIELD: stage_entry[_NAME_FIELD],
             "description": stage_entry["description"],
             "status": status,
             "ok": status != "failed",
@@ -387,7 +408,250 @@ def _matrix_suffix(combo: dict[str, Any] | None) -> str:
     return ",".join(f"{key}={value}" for key, value in combo.items())
 
 
-async def execute_pipeline(  # ruff: ignore[complex-structure] - orchestration keeps stream/cancel/matrix flow explicit
+def _step_config(
+    pipeline: dict[str, Any],
+    step: dict[str, Any],
+    position: int,
+    timeout: float | None,
+    runtime: str | None,
+) -> dict[str, Any]:
+    """Resolve per-step execution metadata."""
+    step_number = position + 1
+    command = str(step.get("command") or "")
+    return {
+        "position": position,
+        "id": str(step.get("id") or f"step_{step_number}"),
+        _STAGE_FIELD: str(step.get(_STAGE_FIELD) or "main"),
+        "command": command,
+        "label": str(step.get("label") or command),
+        "retries": int(step.get("retries") or 0),
+        "timeout": step.get("timeout") or pipeline.get("timeout") or timeout,
+        "runtime": _step_runtime(pipeline, step, runtime),
+    }
+
+
+async def _run_variant(
+    state: _ExecutionState,
+    meta: dict[str, Any],
+    step: dict[str, Any],
+    variant_context: dict[str, Any],
+    variant_id: str,
+    label: str,
+    combo: dict[str, Any] | None,
+    combo_index: int,
+    before_logs: int,
+    condition: str | None,
+) -> bool:
+    """Run one resolvable step variant and return whether execution stops."""
+    stage = meta[_STAGE_FIELD]
+    with runtime_context(meta["runtime"]):
+        values = resolve_templates(step.get("values", {}), variant_context)
+    result, attempt = await _run_with_retries(
+        state.runner_fn,
+        step,
+        values,
+        timeout=meta["timeout"],
+        retries=meta["retries"],
+        entries=state.entries,
+        runtime=meta["runtime"],
+    )
+    result_dict = _redact_secrets(result.as_dict())
+    _record_context_result(state.context, meta["position"], variant_id, result_dict)
+    if combo is not None:
+        _record_context_result(state.context, meta["position"], meta["id"], result_dict)
+    entry_index = meta["position"] if combo is None else len(state.results)
+    matrix_number = combo_index + 1
+    with runtime_context(meta["runtime"]):
+        step_artifacts = _collect_artifacts(
+            step.get("artifacts"),
+            variant_context,
+            step_id=variant_id,
+            stage=stage,
+            collected=state.artifacts,
+            name_suffix="" if combo is None else f"-{matrix_number}",
+        )
+    entry = _base_entry(
+        position=entry_index,
+        step_id=variant_id,
+        stage=stage,
+        command=meta["command"],
+        label=label,
+        values=values if isinstance(values, dict) else {},
+        attempts=attempt,
+        retries=meta["retries"],
+        timeout=meta["timeout"],
+        condition=condition,
+        condition_met=True,
+        skipped=False,
+        status="passed" if result.ok else "failed",
+        result=result_dict,
+        artifacts=step_artifacts,
+        runtime=meta["runtime"],
+        matrix=combo,
+    )
+    state.results.append(entry)
+    _step_logs(state.logs, stage=stage, step_id=variant_id, label=label, result=result)
+    await _emit_logs(state.on_event, state.run_id, state.logs[before_logs:])
+    await _emit(state.on_event, _step_finished_event(state.run_id, entry))
+    if not result.ok:
+        state.ok = False
+        if state.stop_on_error and not bool(step.get("continue_on_error")):
+            state.stopped_early = True
+            return True
+    return False
+
+
+async def _execute_variant(
+    state: _ExecutionState,
+    meta: dict[str, Any],
+    step: dict[str, Any],
+    combo_index: int,
+    combo: dict[str, Any] | None,
+) -> bool:
+    """Execute one step or matrix variant and return whether execution stops."""
+    matrix_suffix = _matrix_suffix(combo)
+    variant_id = f"{meta['id']}[{matrix_suffix}]" if matrix_suffix else meta["id"]
+    label = f"{meta['label']} [{matrix_suffix}]" if matrix_suffix else meta["label"]
+    variant_context = state.context if combo is None else {**state.context, "matrix": combo}
+    entry_index = meta["position"] if combo is None else len(state.results)
+    stage = meta[_STAGE_FIELD]
+    await _emit(state.on_event, {
+        "type": "step_started",
+        "run_id": state.run_id,
+        "index": entry_index,
+        "step_id": variant_id,
+        _STAGE_FIELD: stage,
+        "command": meta["command"],
+        "label": label,
+        "matrix": combo,
+    })
+    before_logs = len(state.logs)
+    runtime = meta["runtime"]
+    if runtime == "native" and not native_available():
+        error = (
+            "Rust native acceleration is not installed; install the nadzoring-native "
+            "package (or build native/ with maturin) or select the Python runtime"
+        )
+        await _record_failed_step(
+            state,
+            meta,
+            variant_id=variant_id,
+            label=label,
+            condition=None,
+            combo=combo,
+            error=error,
+            message=f"{label} failed: {error}",
+            before_logs=before_logs,
+            entry_index=entry_index,
+        )
+        state.ok = False
+        if state.stop_on_error and not bool(step.get("continue_on_error")):
+            state.stopped_early = True
+            return True
+        return False
+    with runtime_context(runtime):
+        condition, condition_met, condition_error = _condition_state(step, variant_context)
+    if condition_error is not None:
+        await _record_failed_step(
+            state,
+            meta,
+            variant_id=variant_id,
+            label=label,
+            condition=condition,
+            combo=combo,
+            error=f"Invalid condition: {condition_error}",
+            message=f"{label} failed: invalid condition: {condition_error}",
+            before_logs=before_logs,
+            entry_index=entry_index,
+        )
+        state.ok = False
+        if state.stop_on_error and not bool(step.get("continue_on_error")):
+            state.stopped_early = True
+            return True
+        return False
+    if not condition_met:
+        result_dict = _synthetic_result(meta["command"], ok=True, values={})
+        entry = _base_entry(
+            position=entry_index,
+            step_id=variant_id,
+            stage=stage,
+            command=meta["command"],
+            label=label,
+            values={},
+            attempts=0,
+            retries=meta["retries"],
+            timeout=meta["timeout"],
+            condition=condition,
+            condition_met=False,
+            skipped=True,
+            status="skipped",
+            result=result_dict,
+            artifacts=[],
+            runtime=runtime,
+            matrix=combo,
+        )
+        state.results.append(entry)
+        _record_context_result(state.context, meta["position"], variant_id, result_dict)
+        state.logs.append({
+            _STAGE_FIELD: stage,
+            "step_id": variant_id,
+            "level": "info",
+            "stream": "system",
+            "message": f"{label} skipped: condition not met",
+        })
+        await _emit_logs(state.on_event, state.run_id, state.logs[before_logs:])
+        await _emit(state.on_event, _step_finished_event(state.run_id, entry))
+        return False
+    return await _run_variant(
+        state,
+        meta,
+        step,
+        variant_context,
+        variant_id,
+        label,
+        combo,
+        combo_index,
+        before_logs,
+        condition,
+    )
+
+
+async def _run_steps(state: _ExecutionState) -> None:
+    """Execute all pipeline steps and matrix variants sequentially."""
+    raw_steps = state.pipeline.get("steps")
+    steps: list[Any] = raw_steps if isinstance(raw_steps, list) else []
+    position = 0
+    while position < len(steps):
+        step = steps[position]
+        if not isinstance(step, dict):
+            step_number = position + 1
+            raise TypeError(f"Step {step_number} must be an object")
+        if state.cancel_event is not None and state.cancel_event.is_set():
+            state.cancelled = True
+            state.ok = False
+            state.stopped_early = True
+            return
+        meta = _step_config(state.pipeline, step, position, state.timeout, state.runtime)
+        combos = matrix_combinations(step)
+        combo_index = 0
+        stopped = False
+        while combo_index < len(combos):
+            combo = combos[combo_index]
+            if state.cancel_event is not None and state.cancel_event.is_set():
+                state.cancelled = True
+                state.ok = False
+                state.stopped_early = True
+                return
+            stopped = await _execute_variant(state, meta, step, combo_index, combo)
+            if stopped:
+                break
+            combo_index += 1
+        if stopped:
+            return
+        position += 1
+
+
+async def execute_pipeline(
     pipeline: dict[str, Any],
     *,
     entries: list[dict[str, Any]] | None = None,
@@ -420,248 +684,64 @@ async def execute_pipeline(  # ruff: ignore[complex-structure] - orchestration k
         ValueError: When ``runtime`` is not a supported runtime mode.
     """
     if runtime is not None and runtime not in RUNTIMES:
-        raise ValueError(f"runtime must be one of: {', '.join(RUNTIMES)}")
+        runtimes = ", ".join(RUNTIMES)
+        raise ValueError(f"runtime must be one of: {runtimes}")
     if runner is None:
         from nadzoring.web.runner import run_command
 
         runner_fn: Callable[..., Any] = run_command
     else:
         runner_fn = runner
-    run_id = run_id or uuid.uuid4().hex[:12]
+    run_id = run_id or uuid.uuid4().hex[:_RUN_ID_SHORT_LENGTH]
     started_at = utc_now()
     start = perf_counter()
     context = _build_context(pipeline, inputs)
-    raw_steps = pipeline.get("steps")
-    steps: list[Any] = raw_steps if isinstance(raw_steps, list) else []
-    stop_on_error = bool(pipeline.get("stop_on_error", True))
-    results: list[dict[str, Any]] = []
-    artifacts: list[dict[str, Any]] = []
-    logs: list[dict[str, Any]] = []
-    ok = True
-    stopped_early = False
-    cancelled = False
+    state = _ExecutionState(
+        pipeline=pipeline,
+        runner_fn=runner_fn,
+        entries=entries,
+        on_event=on_event,
+        cancel_event=cancel_event,
+        run_id=run_id,
+        runtime=runtime,
+        timeout=timeout,
+        context=context,
+        stop_on_error=bool(pipeline.get("stop_on_error", True)),
+    )
     pipeline_info = {
         "id": pipeline.get("id"),
-        "name": pipeline.get("name"),
+        _NAME_FIELD: pipeline.get(_NAME_FIELD),
         "description": pipeline.get("description", ""),
     }
     await _emit(on_event, {"type": "started", "run_id": run_id, "pipeline": pipeline_info})
-
-    for position, step in enumerate(steps):
-        if not isinstance(step, dict):
-            raise TypeError(f"Step {position + 1} must be an object")
-        if cancel_event is not None and cancel_event.is_set():
-            cancelled = True
-            ok = False
-            stopped_early = True
-            break
-        step_id = str(step.get("id") or f"step_{position + 1}")
-        stage = str(step.get("stage") or "main")
-        command = str(step.get("command") or "")
-        base_label = str(step.get("label") or command)
-        retries = int(step.get("retries") or 0)
-        step_timeout = step.get("timeout") or pipeline.get("timeout") or timeout
-        step_runtime = _step_runtime(pipeline, step, runtime)
-        for combo_index, combo in enumerate(matrix_combinations(step)):
-            if cancel_event is not None and cancel_event.is_set():
-                cancelled = True
-                ok = False
-                stopped_early = True
-                break
-            suffix = _matrix_suffix(combo)
-            variant_id = f"{step_id}[{suffix}]" if suffix else step_id
-            label = f"{base_label} [{suffix}]" if suffix else base_label
-            variant_context = {**context, "matrix": combo} if combo is not None else context
-            entry_index = len(results) if combo is not None else position
-            await _emit(on_event, {
-                "type": "step_started",
-                "run_id": run_id,
-                "index": entry_index,
-                "step_id": variant_id,
-                "stage": stage,
-                "command": command,
-                "label": label,
-                "matrix": combo,
-            })
-            before_logs = len(logs)
-            if step_runtime == "native" and not native_available():
-                error = (
-                    "Rust native acceleration is not installed; install the nadzoring-native "
-                    "package (or build native/ with maturin) or select the Python runtime"
-                )
-                await _record_failed_step(
-                    results,
-                    logs,
-                    context,
-                    position=position,
-                    entry_index=entry_index,
-                    variant_id=variant_id,
-                    stage=stage,
-                    command=command,
-                    label=label,
-                    retries=retries,
-                    timeout=step_timeout,
-                    condition=None,
-                    combo=combo,
-                    error=error,
-                    message=f"{label} failed: {error}",
-                    runtime=step_runtime,
-                    on_event=on_event,
-                    run_id=run_id,
-                    before_logs=before_logs,
-                )
-                ok = False
-                if stop_on_error and not bool(step.get("continue_on_error")):
-                    stopped_early = True
-                    break
-                continue
-            with runtime_context(step_runtime):
-                condition, condition_met, condition_error = _condition_state(step, variant_context)
-            if condition_error is not None:
-                await _record_failed_step(
-                    results,
-                    logs,
-                    context,
-                    position=position,
-                    entry_index=entry_index,
-                    variant_id=variant_id,
-                    stage=stage,
-                    command=command,
-                    label=label,
-                    retries=retries,
-                    timeout=step_timeout,
-                    condition=condition,
-                    combo=combo,
-                    error=f"Invalid condition: {condition_error}",
-                    message=f"{label} failed: invalid condition: {condition_error}",
-                    runtime=step_runtime,
-                    on_event=on_event,
-                    run_id=run_id,
-                    before_logs=before_logs,
-                )
-                ok = False
-                if stop_on_error and not bool(step.get("continue_on_error")):
-                    stopped_early = True
-                    break
-                continue
-            if not condition_met:
-                result_dict = _synthetic_result(command, ok=True, values={})
-                entry = _base_entry(
-                    position=entry_index,
-                    step_id=variant_id,
-                    stage=stage,
-                    command=command,
-                    label=label,
-                    values={},
-                    attempts=0,
-                    retries=retries,
-                    timeout=step_timeout,
-                    condition=condition,
-                    condition_met=False,
-                    skipped=True,
-                    status="skipped",
-                    result=result_dict,
-                    artifacts=[],
-                    runtime=step_runtime,
-                )
-                if combo is not None:
-                    entry["matrix"] = combo
-                results.append(entry)
-                _record_context_result(context, position, variant_id, result_dict)
-                logs.append({
-                    "stage": stage,
-                    "step_id": variant_id,
-                    "level": "info",
-                    "stream": "system",
-                    "message": f"{label} skipped: condition not met",
-                })
-                await _emit_logs(on_event, run_id, logs[before_logs:])
-                await _emit(on_event, _step_finished_event(run_id, entry))
-                continue
-            with runtime_context(step_runtime):
-                values = resolve_templates(step.get("values", {}), variant_context)
-            result, attempt = await _run_with_retries(
-                runner_fn,
-                step,
-                values,
-                timeout=step_timeout,
-                retries=retries,
-                entries=entries,
-                runtime=step_runtime,
-            )
-            result_dict = _redact_secrets(result.as_dict())
-            _record_context_result(context, position, variant_id, result_dict)
-            if combo is not None:
-                _record_context_result(context, position, step_id, result_dict)
-            with runtime_context(step_runtime):
-                step_artifacts = _collect_artifacts(
-                    step.get("artifacts"),
-                    variant_context,
-                    step_id=variant_id,
-                    stage=stage,
-                    collected=artifacts,
-                    name_suffix="" if combo is None else f"-{combo_index + 1}",
-                )
-            status = "passed" if result.ok else "failed"
-            entry = _base_entry(
-                position=entry_index,
-                step_id=variant_id,
-                stage=stage,
-                command=command,
-                label=label,
-                values=values if isinstance(values, dict) else {},
-                attempts=attempt,
-                retries=retries,
-                timeout=step_timeout,
-                condition=condition,
-                condition_met=True,
-                skipped=False,
-                status=status,
-                result=result_dict,
-                artifacts=step_artifacts,
-                runtime=step_runtime,
-            )
-            if combo is not None:
-                entry["matrix"] = combo
-            results.append(entry)
-            _step_logs(logs, stage=stage, step_id=variant_id, label=label, result=result)
-            await _emit_logs(on_event, run_id, logs[before_logs:])
-            await _emit(on_event, _step_finished_event(run_id, entry))
-            if not result.ok:
-                ok = False
-                if stop_on_error and not bool(step.get("continue_on_error")):
-                    stopped_early = True
-                    break
-        if stopped_early:
-            break
-
-    if cancelled:
+    await _run_steps(state)
+    if state.cancelled:
         log = {
-            "stage": "",
+            _STAGE_FIELD: "",
             "step_id": "",
             "level": "error",
             "stream": "system",
             "message": "Pipeline cancelled",
         }
-        logs.append(log)
+        state.logs.append(log)
         await _emit(on_event, {"type": "log", "run_id": run_id, "log": log})
     outcome: dict[str, Any] = {
         "run_id": run_id,
         "pipeline": pipeline_info,
-        "status": "passed" if ok else "failed",
-        "ok": ok,
-        "steps": results,
-        "stages": _stage_summaries(pipeline, results),
-        "logs": logs,
-        "artifacts": artifacts,
+        "status": "passed" if state.ok else "failed",
+        "ok": state.ok,
+        "steps": state.results,
+        "stages": _stage_summaries(pipeline, state.results),
+        "logs": state.logs,
+        "artifacts": state.artifacts,
         "inputs": context["inputs"],
         "variables": context["variables"],
-        "stopped_early": stopped_early,
+        "stopped_early": state.stopped_early,
         "started_at": started_at,
         "finished_at": utc_now(),
         "duration_ms": round((perf_counter() - start) * 1000, 2),
     }
-    if cancelled:
+    if state.cancelled:
         outcome["cancelled"] = True
     await _emit(on_event, {"type": "finished", "run_id": run_id, "result": outcome})
     return outcome
@@ -673,8 +753,11 @@ async def _emit_logs(
     entries: list[dict[str, Any]],
 ) -> None:
     """Emit each new log record as a streaming event."""
-    for entry in entries:
+    index = 0
+    while index < len(entries):
+        entry = entries[index]
         await _emit(on_event, {"type": "log", "run_id": run_id, "log": entry})
+        index += 1
 
 
 def _step_finished_event(run_id: str, entry: dict[str, Any]) -> dict[str, Any]:
@@ -684,10 +767,10 @@ def _step_finished_event(run_id: str, entry: dict[str, Any]) -> dict[str, Any]:
         "type": "step_finished",
         "run_id": run_id,
         "step_id": entry["id"],
-        "stage": entry["stage"],
+        _STAGE_FIELD: entry[_STAGE_FIELD],
         "status": entry["status"],
         "ok": bool(step_result.get("ok")),
-        "duration_ms": step_result.get("duration_ms", 0.0),
+        "duration_ms": step_result.get("duration_ms", 0),
         "error": step_result.get("error"),
         "matrix": entry.get("matrix"),
     }

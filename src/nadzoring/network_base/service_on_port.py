@@ -1,8 +1,10 @@
 """Service name resolution for port numbers."""
 
+from collections.abc import Mapping
 from socket import getservbyport
+from types import MappingProxyType
 
-_FALLBACK_SERVICES: dict[int, str] = {
+_FALLBACK_SERVICES: Mapping[int, str] = MappingProxyType({
     21: "ftp",
     22: "ssh",
     25: "smtp",
@@ -19,7 +21,7 @@ _FALLBACK_SERVICES: dict[int, str] = {
     8080: "http-alt",
     8443: "https-alt",
     27017: "mongodb",
-}
+})
 
 
 def get_service_on_port(port: int) -> str:

@@ -6,7 +6,6 @@ import shlex
 from dataclasses import dataclass
 from logging import Logger
 from platform import system
-from re import Match
 from subprocess import PIPE, CalledProcessError, check_output
 
 from nadzoring.logger import get_logger
@@ -59,7 +58,7 @@ def _parse_ss_output(raw: str) -> list[ConnectionEntry]:
                 with contextlib.suppress(IndexError):
                     pid = part.split("pid=")[1].split(",")[0].rstrip(")")
             if part.startswith('users:(("'):
-                proc_match: Match[str] | None = re.search(r'users:\(\("([^"]+)"', part)
+                proc_match: re.Match[str] | None = re.search(r'users:\(\("([^"]+)"', part)
                 if proc_match:
                     process = proc_match.group(1)
 
@@ -139,9 +138,9 @@ def _filter_entries(
 
     """
     if protocol != "all":
-        entries = [e for e in entries if e.protocol.lower() == protocol.lower()]
+        entries = [entry for entry in entries if entry.protocol.lower() == protocol.lower()]
     if state_filter:
-        entries = [e for e in entries if state_filter.upper() in e.state.upper()]
+        entries = [entry for entry in entries if state_filter.upper() in entry.state.upper()]
     return entries
 
 
@@ -152,7 +151,7 @@ def _get_linux_connections(
     include_process: bool,
 ) -> list[ConnectionEntry]:
     """Get active connections on Linux using ss."""
-    flags: str = "-tuna" + ("p" if include_process else "")
+    flags: str = "-tunap" if include_process else "-tuna"
     try:
         raw: str = check_output(
             shlex.split(f"ss {flags}"),

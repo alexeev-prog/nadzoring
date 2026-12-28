@@ -5,7 +5,7 @@ import time
 from dataclasses import dataclass, field
 from urllib.parse import ParseResult, urlparse
 
-from requests import Session
+from requests import Response, Session
 from requests.exceptions import RequestException
 
 from nadzoring.utils.timeout import (
@@ -13,6 +13,9 @@ from nadzoring.utils.timeout import (
     TimeoutConfig,
     timeout_context,
 )
+
+_CONTROL_CHAR_LIMIT: int = 32
+_DELETE_CHAR_CODE: int = 127
 
 
 @dataclass
@@ -55,7 +58,7 @@ def _target_text_error(target: str) -> str | None:
         return "Invalid URL: value is empty"
     if any(character.isspace() for character in target):
         return "Invalid URL: whitespace is not allowed"
-    if any(ord(character) < 32 or ord(character) == 127 for character in target):
+    if any(ord(character) < _CONTROL_CHAR_LIMIT or ord(character) == _DELETE_CHAR_CODE for character in target):
         return "Invalid URL: control characters are not allowed"
     return None
 
@@ -67,7 +70,7 @@ def _parsed_url_error(parsed: ParseResult) -> str | None:
     if not parsed.hostname:
         return "Invalid URL: hostname is required"
     try:
-        _ = parsed.port
+        bool(parsed.port)
     except ValueError:
         return "Invalid URL: port is invalid"
     if parsed.hostname and "%" in parsed.hostname:
@@ -107,6 +110,66 @@ def _error_result(url: str, dns_ms: float | None, error: str) -> HttpPingResult:
         content_length=None,
         error=error,
     )
+
+
+def _response_result(
+    response: Response,
+    url: str,
+    start: float,
+    *,
+    include_headers: bool,
+    dns_ms: float | None,
+) -> HttpPingResult:
+    """Build a ping result from an active response."""
+    ttfb_ms: float = round((time.perf_counter() - start) * 1000, 2)
+    content: bytes = response.content
+    total_ms: float = round((time.perf_counter() - start) * 1000, 2)
+    headers: dict[str, str] = dict(response.headers) if include_headers else {}
+    final = str(response.url)
+    return HttpPingResult(
+        url=url,
+        final_url=None if final == url else final,
+        status_code=response.status_code,
+        dns_ms=dns_ms,
+        ttfb_ms=ttfb_ms,
+        total_ms=total_ms,
+        content_length=len(content),
+        headers=headers,
+    )
+
+
+def _perform_request(
+    session: Session,
+    url: str,
+    timeout_config: TimeoutConfig,
+    *,
+    verify_ssl: bool,
+    follow_redirects: bool,
+    include_headers: bool,
+    dns_ms: float | None,
+) -> HttpPingResult:
+    """Measure one request and convert lifetime expiry to a result."""
+    start: float = time.perf_counter()
+    try:
+        with (
+            timeout_context(timeout_config),
+            session.get(
+                url,
+                stream=True,
+                timeout=(timeout_config.connect, timeout_config.read),
+                verify=verify_ssl,
+                allow_redirects=follow_redirects,
+            ) as response,
+        ):
+            return _response_result(
+                response,
+                url,
+                start,
+                include_headers=include_headers,
+                dns_ms=dns_ms,
+            )
+    except OperationTimeoutError as exc:
+        return _error_result(url, dns_ms, str(exc))
 
 
 def http_ping(
@@ -155,43 +218,17 @@ def http_ping(
 
     session = Session()
 
-    def request() -> HttpPingResult:
-        """Measure the request and convert lifetime expiry to a result."""
-        start: float = time.perf_counter()
-        try:
-            with (
-                timeout_context(timeout_config),
-                session.get(
-                    url,
-                    stream=True,
-                    timeout=(timeout_config.connect, timeout_config.read),
-                    verify=verify_ssl,
-                    allow_redirects=follow_redirects,
-                ) as response,
-            ):
-                ttfb_ms: float = round((time.perf_counter() - start) * 1000, 2)
-                content: bytes = response.content
-                total_ms: float = round((time.perf_counter() - start) * 1000, 2)
-        except OperationTimeoutError as exc:
-            return _error_result(url, dns_ms, str(exc))
-
-        headers: dict[str, str] = dict(response.headers) if include_headers else {}
-        final = str(response.url)
-
-        return HttpPingResult(
-            url=url,
-            final_url=final if final != url else None,
-            status_code=response.status_code,
-            dns_ms=dns_ms,
-            ttfb_ms=ttfb_ms,
-            total_ms=total_ms,
-            content_length=len(content),
-            headers=headers,
-        )
-
     try:
-        return request()
-    except (RequestException, ValueError, AssertionError, OSError, UnicodeError) as exc:
+        return _perform_request(
+            session,
+            url,
+            timeout_config,
+            verify_ssl=verify_ssl,
+            follow_redirects=follow_redirects,
+            include_headers=include_headers,
+            dns_ms=dns_ms,
+        )
+    except (RequestException, UnicodeError, ValueError, AssertionError, OSError) as exc:
         return _error_result(url, dns_ms, str(exc))
     finally:
         session.close()

@@ -19,6 +19,8 @@ from nadzoring.utils.additional import grep_in_line
 
 logger: Logger = get_logger(__name__)
 
+_MAX_IPV4_OCTET: int = 255
+
 
 def get_ip_from_host(hostname: str) -> str:
     """
@@ -74,7 +76,7 @@ def check_ipv4(hostname: str) -> str:
     parts = hostname.split(".")
     if len(parts) == 4 and all(part.isascii() and part.isdigit() for part in parts):
         octets = [int(part) for part in parts]
-        if all(0 <= octet <= 255 for octet in octets):
+        if all(0 <= octet <= _MAX_IPV4_OCTET for octet in octets):
             return ".".join(str(octet) for octet in octets)
 
     if _is_valid_ipv4(hostname):

@@ -1,5 +1,6 @@
 """Continuous SSL certificate monitoring."""
 
+import itertools
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -71,7 +72,7 @@ class SSLMonitor:
         self.days_before: int = days_before
         self.timeout_config: TimeoutConfig = timeout_config or TimeoutConfig()
 
-        self._alert_callback: AlertCallback = _default_alert
+        self._callback: AlertCallback = _default_alert
         self._history: list[dict[str, Any]] = []
         self._previous: dict[str, dict[str, Any]] = {}
 
@@ -83,7 +84,7 @@ class SSLMonitor:
             callback: Callable accepting ``(domain: str, message: str)``.
 
         """
-        self._alert_callback = callback
+        self._callback = callback
 
     def history(self) -> list[dict[str, Any]]:
         """
@@ -96,6 +97,35 @@ class SSLMonitor:
 
         """
         return list(self._history)
+
+    def run_cycles(self, cycles: int) -> list[dict[str, Any]]:
+        """
+        Run a fixed number of check cycles, sleeping between them.
+
+        Args:
+            cycles: Number of check cycles to execute.
+
+        Returns:
+            All result dictionaries produced across all cycles.
+
+        """
+        all_results: list[dict[str, Any]] = []
+        for cycle_index in range(cycles):
+            all_results.extend(self._run_cycle())
+            if cycle_index < cycles - 1:
+                time.sleep(self.interval)
+        return all_results
+
+    def run(self) -> None:
+        """
+        Run the monitor indefinitely, sleeping between cycles.
+
+        Intended to be interrupted via :exc:`KeyboardInterrupt`.
+        Accumulates results in :meth:`history`.
+        """
+        for _ in itertools.count():
+            self._run_cycle()
+            time.sleep(self.interval)
 
     def _check_domain(self, domain: str) -> dict[str, Any]:
         """
@@ -121,11 +151,11 @@ class SSLMonitor:
 
         if status == "error":
             error_msg: str = result.get("error", "unknown error")
-            self._alert_callback(domain, f"Check failed: {error_msg}")
+            self._callback(domain, f"Check failed: {error_msg}")
         elif status == "expired":
-            self._alert_callback(domain, "Certificate has EXPIRED")
+            self._callback(domain, "Certificate has EXPIRED")
         elif status == "warning" and remaining is not None:
-            self._alert_callback(
+            self._callback(
                 domain,
                 f"Certificate expires in {remaining} day(s)",
             )
@@ -135,7 +165,7 @@ class SSLMonitor:
             prev_expiry: str | None = prev.get("expiry_date")
             curr_expiry: str | None = result.get("expiry_date")
             if prev_expiry and curr_expiry and prev_expiry != curr_expiry:
-                self._alert_callback(
+                self._callback(
                     domain,
                     f"Certificate changed: expiry {prev_expiry} → {curr_expiry}",
                 )
@@ -160,32 +190,3 @@ class SSLMonitor:
             except Exception:
                 logger.exception("Unexpected error checking %s", domain)
         return cycle_results
-
-    def run_cycles(self, cycles: int) -> list[dict[str, Any]]:
-        """
-        Run a fixed number of check cycles, sleeping between them.
-
-        Args:
-            cycles: Number of check cycles to execute.
-
-        Returns:
-            All result dictionaries produced across all cycles.
-
-        """
-        all_results: list[dict[str, Any]] = []
-        for i in range(cycles):
-            all_results.extend(self._run_cycle())
-            if i < cycles - 1:
-                time.sleep(self.interval)
-        return all_results
-
-    def run(self) -> None:
-        """
-        Run the monitor indefinitely, sleeping between cycles.
-
-        Intended to be interrupted via :exc:`KeyboardInterrupt`.
-        Accumulates results in :meth:`history`.
-        """
-        while True:
-            self._run_cycle()
-            time.sleep(self.interval)

@@ -145,11 +145,11 @@ def _empty_fields() -> dict[str, str | None]:
 def _lookup_fields(timeout_config: TimeoutConfig) -> dict[str, str | None]:
     """Query provider APIs and enrich the result with RIPE data."""
     payload = _fetch_json(_IPINFO_URL, timeout_config)
-    if payload is not None:
-        fields = _from_ipinfo(payload, "ipinfo.io")
-    else:
+    if payload is None:
         fallback = _fetch_json(_IPAPI_URL, timeout_config)
-        fields = _from_ipapi(fallback, "ipapi.co") if fallback is not None else _empty_fields()
+        fields = _empty_fields() if fallback is None else _from_ipapi(fallback, "ipapi.co")
+    else:
+        fields = _from_ipinfo(payload, "ipinfo.io")
     _enrich_with_ripe(fields, timeout_config)
     return fields
 
@@ -228,7 +228,8 @@ def detect_provider(*, timeout_config: TimeoutConfig | None = None) -> ProviderI
 
     location = ", ".join(value for value in (fields["city"], fields["region"], fields["country"]) if value)
     identity = " ".join(value for value in (fields["asn"], fields["organization"]) if value) or "unknown provider"
-    detail = f"{public_ip} ({identity})" + (f", {location}" if location else "")
+    location_suffix = f", {location}" if location else ""
+    detail = f"{public_ip} ({identity}){location_suffix}"
     layer = _layer("ok", "provider_detected", detail, "high", round((perf_counter() - start) * 1000, 2))
     return {
         "layer": layer,

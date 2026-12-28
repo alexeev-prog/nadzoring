@@ -33,6 +33,9 @@ from nadzoring.utils.timeout import (
 
 logger: Logger = get_logger(__name__)
 
+_QUIC_HEADER_MASK: int = 0x80
+_QUIC_RECV_SIZE: int = 2048
+
 
 def build_quic_probe() -> bytes:
     """Build a padded QUIC long-header probe with a reserved version.
@@ -59,9 +62,21 @@ def build_quic_probe() -> bytes:
 
 def _is_version_negotiation(payload: bytes) -> bool:
     """Return ``True`` when *payload* looks like a QUIC Version Negotiation packet."""
-    if len(payload) < 5 or not payload[0] & 0x80:
+    if len(payload) < 5 or not payload[0] & _QUIC_HEADER_MASK:
         return False
     return int.from_bytes(payload[1:5], "big") == 0
+
+
+def _send_quic_probe(
+    sock: socket.socket,
+    address: str,
+    port: int,
+    timeout_config: TimeoutConfig,
+) -> None:
+    """Configure a connected UDP socket and send the QUIC probe."""
+    configure_socket_with_timeouts(sock, timeout_config)
+    sock.connect((address, port))
+    sock.send(build_quic_probe())
 
 
 def _attempt(address: str, port: int, timeout_config: TimeoutConfig) -> QuicAttempt:
@@ -80,10 +95,8 @@ def _attempt(address: str, port: int, timeout_config: TimeoutConfig) -> QuicAtte
     sock: socket.socket | None = None
     try:
         sock = socket.socket(family, socket.SOCK_DGRAM)
-        configure_socket_with_timeouts(sock, timeout_config)
-        sock.connect((address, port))
-        sock.send(build_quic_probe())
-        payload = sock.recv(2048)
+        _send_quic_probe(sock, address, port, timeout_config)
+        payload = sock.recv(_QUIC_RECV_SIZE)
     except TimeoutError:
         return _attempt_result(address, port, "timeout", start, "No UDP response")
     except ConnectionRefusedError:
@@ -109,14 +122,16 @@ def _attempt_result(address: str, port: int, status: str, start: float, error: s
     }
 
 
+def _format_attempt(attempt: QuicAttempt) -> str:
+    """Format one QUIC attempt for a layer detail."""
+    suffix = f" ({attempt['error']})" if attempt["error"] else ""
+    return f"{attempt['address']}:{attempt['port']} {attempt['status']}{suffix}"
+
+
 def _classify(attempts: list[QuicAttempt]) -> LayerReport:
     """Infer QUIC reachability from UDP attempts."""
     statuses = {attempt["status"] for attempt in attempts}
-    details = "; ".join(
-        f"{attempt['address']}:{attempt['port']} {attempt['status']}"
-        + (f" ({attempt['error']})" if attempt["error"] else "")
-        for attempt in attempts
-    )
+    details = "; ".join(_format_attempt(attempt) for attempt in attempts)
 
     if statuses & {"version_negotiation", "udp_response"}:
         return _layer("ok", "quic_reachable", f"UDP/443 answered with QUIC traffic. {details}", "high")
@@ -177,7 +192,7 @@ def check_quic(
     """
     config = timeout_config or TimeoutConfig()
     start = perf_counter()
-    resolved = addresses if addresses is not None else resolve_addresses(target, port, config, max_addresses)
+    resolved = resolve_addresses(target, port, config, max_addresses) if addresses is None else addresses
     attempts: list[QuicAttempt] = []
 
     if not resolved:

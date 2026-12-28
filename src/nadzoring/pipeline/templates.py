@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from functools import partial
 from typing import Any
 
 from nadzoring._native import dispatch
@@ -37,14 +38,15 @@ def lookup(context: Any, raw_path: str) -> Any:
     return dispatch("lookup_template", _lookup_python, context, raw_path)
 
 
+def _replacement(match: re.Match[str], context: dict[str, Any]) -> str:
+    """Render one placeholder match against a template context."""
+    value = _lookup_python(context, match.group(1))
+    return "" if value is None else str(value)
+
+
 def _render_string_python(text: str, context: dict[str, Any]) -> str:
     """Render one template string with the pure-Python fallback."""
-
-    def replacement(match: re.Match[str]) -> str:
-        value = _lookup_python(context, match.group(1))
-        return "" if value is None else str(value)
-
-    return _TEMPLATE.sub(replacement, text)
+    return _TEMPLATE.sub(partial(_replacement, context=context), text)
 
 
 def render_string(text: str, context: dict[str, Any]) -> str:

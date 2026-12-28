@@ -15,6 +15,7 @@ from scapy.all import ARP, Ether, srp
 from nadzoring.arp.cache import ARPCache
 
 _MAX_HOSTS: int = 4096
+_MIN_PREFIXLEN: int = 20
 
 
 def _validate_subnet(subnet: str) -> ipaddress.IPv4Network | str:
@@ -25,7 +26,7 @@ def _validate_subnet(subnet: str) -> ipaddress.IPv4Network | str:
         return "Invalid IPv4 subnet"
     if network.version != 4:
         return "Only IPv4 subnets are supported"
-    if network.prefixlen < 20:
+    if network.prefixlen < _MIN_PREFIXLEN:
         return f"Subnet is too large ({network.num_addresses} addresses); use /20 or smaller"
     return network
 
@@ -85,13 +86,14 @@ def arp_scan(
             verbose=False,
         )
     except Exception as exc:
+        error_name = type(exc).__name__
         return [
             {
                 "subnet": str(network),
                 "ip": "—",
                 "mac": "—",
                 "interface": interface or "default",
-                "source": f"ARP scan failed: {exc.__class__.__name__} (raw sockets require root)",
+                "source": f"ARP scan failed: {error_name} (raw sockets require root)",
             },
         ]
 
@@ -108,8 +110,13 @@ def arp_scan(
     if include_cache:
         seen = {row["ip"] for row in rows}
         rows.extend(row for row in _cache_rows(network) if row["ip"] not in seen)
-    rows.sort(key=lambda row: ipaddress.ip_address(row["ip"]) if _is_ip(row["ip"]) else ipaddress.ip_address("0.0.0.0"))
+    rows.sort(key=_row_sort_key)
     return rows
+
+
+def _row_sort_key(row: dict[str, Any]) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """Return the IP address used to order a result row."""
+    return ipaddress.ip_address(row["ip"]) if _is_ip(row["ip"]) else ipaddress.ip_address("0.0.0.0")
 
 
 def _is_ip(value: str) -> bool:

@@ -9,6 +9,11 @@ from typing import Any
 from nadzoring._native import dispatch
 
 _MAC_HEX_RE = re.compile(r"^[0-9a-fA-F]{12}$")
+_IPV4_BROADCAST_PREFIX_LIMIT: int = 30
+_IPV4_POINT_TO_POINT_PREFIX: int = 31
+_MAC_DIGIT_COUNT: int = 12
+_HEX_BASE: int = 16
+_MAX_SPLIT_LIMIT: int = 10_000
 
 
 def subnet_info(cidr: str) -> dict[str, Any]:
@@ -21,11 +26,11 @@ def subnet_info(cidr: str) -> dict[str, Any]:
         raise ValueError(f"Invalid CIDR address: {cidr}") from exc
     if isinstance(network, ipaddress.IPv4Network):
         total = network.num_addresses
-        if network.prefixlen <= 30:
+        if network.prefixlen <= _IPV4_BROADCAST_PREFIX_LIMIT:
             usable = max(0, total - 2)
             first_host = str(network.network_address + 1)
             last_host = str(network.broadcast_address - 1)
-        elif network.prefixlen == 31:
+        elif network.prefixlen == _IPV4_POINT_TO_POINT_PREFIX:
             usable = 1
             first_host = str(network.network_address)
             last_host = str(network.broadcast_address)
@@ -37,7 +42,8 @@ def subnet_info(cidr: str) -> dict[str, Any]:
     else:
         total = network.num_addresses
         usable = total
-        first_host = str(network.network_address + (1 if total > 1 else 0))
+        host_offset = 1 if total > 1 else 0
+        first_host = str(network.network_address + host_offset)
         last_host = str(network.broadcast_address)
         broadcast = ""
     return {
@@ -63,17 +69,16 @@ def _parse_mac_python(address: str) -> tuple[str, str, bool, bool] | None:
     raw = address.strip()
     if not raw:
         return None
-    compact = raw.replace("-", ":").replace(".", "") if ":" in raw or "-" in raw else raw.replace(".", "")
-    hex_digits = compact.replace(":", "")
+    hex_digits = raw.replace(":", "").replace("-", "").replace(".", "")
     if not _MAC_HEX_RE.fullmatch(hex_digits):
         return None
-    octets = [hex_digits[index:index + 2].lower() for index in range(0, 12, 2)]
-    first = int(octets[0], 16)
+    octets = [hex_digits[index:index + 2].lower() for index in range(0, _MAC_DIGIT_COUNT, 2)]
+    first = int(octets[0], _HEX_BASE)
     return (
         ":".join(octets),
         ":".join(octets[:3]).upper(),
-        bool(first & 0x01),
-        bool(first & 0x02),
+        bool(first & 0x1),
+        bool(first & 0x2),
     )
 
 
@@ -127,7 +132,7 @@ def split_cidr(cidr: str, new_prefix: int, *, limit: int = 256) -> list[dict[str
         raise TypeError("new_prefix must be an integer")
     if isinstance(limit, bool) or not isinstance(limit, int):
         raise TypeError("limit must be an integer")
-    if not 1 <= limit <= 10_000:
+    if not 1 <= limit <= _MAX_SPLIT_LIMIT:
         raise ValueError("limit must be an integer from 1 to 10000")
     if not isinstance(cidr, str) or not cidr.strip():
         raise ValueError(f"Invalid CIDR address: {cidr}")
@@ -168,11 +173,16 @@ def format_mac(address: str, style: str = "colon") -> dict[str, Any]:
     """Format a MAC address in colon, hyphen, plain or Cisco dotted notation."""
     info = analyse_mac(address)
     compact = info["address"].replace(":", "")
+    cisco_parts = (
+        compact[:4],
+        compact[4:8],
+        compact[8:_MAC_DIGIT_COUNT],
+    )
     styles = {
         "colon": info["address"],
         "hyphen": info["address"].replace(":", "-").upper(),
         "plain": compact.upper(),
-        "cisco": f"{compact[0:4]}.{compact[4:8]}.{compact[8:12]}".upper(),
+        "cisco": ".".join(cisco_parts).upper(),
     }
     if style not in styles:
         raise ValueError(f"Unsupported MAC style: {style}")

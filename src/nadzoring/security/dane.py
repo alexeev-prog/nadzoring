@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Any
 
-import dns.exception
-import dns.resolver
+from dns.exception import DNSException, Timeout
+from dns.resolver import NXDOMAIN, NoAnswer
 
 from nadzoring.dns_lookup.utils import create_resolver
 from nadzoring.utils.timeout import TimeoutConfig
@@ -18,23 +20,23 @@ _DEFAULT_SERVICES: tuple[tuple[str, str, int], ...] = (
     ("https", "_443._tcp", 443),
 )
 
-_USAGE: dict[int, str] = {
+_USAGE: Mapping[int, str] = MappingProxyType({
     0: "PKIX-TA",
     1: "PKIX-EE",
     2: "DANE-TA",
     3: "DANE-EE",
-}
+})
 
-_SELECTOR: dict[int, str] = {
+_SELECTOR: Mapping[int, str] = MappingProxyType({
     0: "Cert",
     1: "SPKI",
-}
+})
 
-_MATCHING: dict[int, str] = {
+_MATCHING: Mapping[int, str] = MappingProxyType({
     0: "Full",
     1: "SHA-256",
     2: "SHA-512",
-}
+})
 
 
 def _format_tlsa(item: Any) -> dict[str, Any]:
@@ -90,16 +92,15 @@ def check_dane(
         name = f"{prefix}.{normalized}"
         try:
             answer = resolver.resolve(name, "TLSA")
-        except dns.resolver.NoAnswer:
-            continue
-        except dns.resolver.NXDOMAIN:
-            errors.append(f"{service}: name does not exist")
-            continue
-        except dns.exception.Timeout:
-            errors.append(f"{service}: query timeout")
-            continue
-        except dns.exception.DNSException:
-            errors.append(f"{service}: resolver error")
+        except DNSException as exc:
+            if isinstance(exc, NoAnswer):
+                continue
+            if isinstance(exc, NXDOMAIN):
+                errors.append(f"{service}: name does not exist")
+            elif isinstance(exc, Timeout):
+                errors.append(f"{service}: query timeout")
+            else:
+                errors.append(f"{service}: resolver error")
             continue
         for item in answer:
             row = _format_tlsa(item)

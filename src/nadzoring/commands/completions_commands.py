@@ -36,6 +36,59 @@ Register-ArgumentCompleter -Native -CommandName %(prog_name)s -ScriptBlock {
 }
 """
 
+_HINTS_BASH: str = """
+Bash Installation Hints:
+-----------------------
+Option 1 (recommended):
+    echo 'eval "$(nadzoring completion bash)"' >> ~/.bashrc
+    source ~/.bashrc
+
+Option 2 (persistent file):
+    nadzoring completion bash > ~/.nadzoring-complete.bash
+    echo 'source ~/.nadzoring-complete.bash' >> ~/.bashrc
+
+Note: On macOS, use ~/.bash_profile instead of ~/.bashrc
+        """
+
+_HINTS_ZSH: str = """
+Zsh Installation Hints:
+----------------------
+Option 1 (recommended):
+    echo 'eval "$(nadzoring completion zsh)"' >> ~/.zshrc
+    source ~/.zshrc
+
+Option 2 (using fpath):
+    nadzoring completion zsh > "${fpath[1]}/_nadzoring"
+    # Then add to ~/.zshrc:
+    echo 'autoload -U compinit && compinit' >> ~/.zshrc
+        """
+
+_HINTS_FISH: str = """
+Fish Installation Hints:
+-----------------------
+Option 1 (temporary):
+    nadzoring completion fish | source
+
+Option 2 (permanent):
+    nadzoring completion fish > ~/.config/fish/completions/nadzoring.fish
+    # Completions will be loaded automatically on shell startup
+        """
+
+_HINTS_POWERSHELL: str = """
+PowerShell Installation Hints:
+----------------------------
+Option 1 (current session):
+    nadzoring completion powershell | Invoke-Expression
+
+Option 2 (permanent - add to profile):
+    nadzoring completion powershell >> $PROFILE
+    # Reload profile:
+    . $PROFILE
+
+Note: $PROFILE path varies by PowerShell version and configuration.
+      Run '$PROFILE' to see your profile path.
+        """
+
 
 class PowerShellComplete(ShellComplete):
     """Click completion backend for PowerShell (pwsh / Windows PowerShell).
@@ -140,7 +193,8 @@ def _generate_completion_script(
     if completion_class is None:
         raise click.UsageError(f"Shell '{shell}' is not supported. Supported shells: bash, zsh, fish, powershell")
 
-    complete_var: str = f"_{prog_name.upper().replace('-', '_')}_COMPLETE"
+    normalized_name: str = prog_name.upper().replace("-", "_")
+    complete_var: str = f"_{normalized_name}_COMPLETE"
     completer_factory = cast(Callable[..., Any], completion_class)
     completer = completer_factory(cli, {}, prog_name, complete_var)
     return str(completer.source())
@@ -228,55 +282,10 @@ def completion_hints(shell: str) -> None:
         shell: The shell to show hints for (bash, zsh, fish, or powershell).
     """
     hints = {
-        "bash": """
-Bash Installation Hints:
------------------------
-Option 1 (recommended):
-    echo 'eval "$(nadzoring completion bash)"' >> ~/.bashrc
-    source ~/.bashrc
-
-Option 2 (persistent file):
-    nadzoring completion bash > ~/.nadzoring-complete.bash
-    echo 'source ~/.nadzoring-complete.bash' >> ~/.bashrc
-
-Note: On macOS, use ~/.bash_profile instead of ~/.bashrc
-        """,
-        "zsh": """
-Zsh Installation Hints:
-----------------------
-Option 1 (recommended):
-    echo 'eval "$(nadzoring completion zsh)"' >> ~/.zshrc
-    source ~/.zshrc
-
-Option 2 (using fpath):
-    nadzoring completion zsh > "${fpath[1]}/_nadzoring"
-    # Then add to ~/.zshrc:
-    echo 'autoload -U compinit && compinit' >> ~/.zshrc
-        """,
-        "fish": """
-Fish Installation Hints:
------------------------
-Option 1 (temporary):
-    nadzoring completion fish | source
-
-Option 2 (permanent):
-    nadzoring completion fish > ~/.config/fish/completions/nadzoring.fish
-    # Completions will be loaded automatically on shell startup
-        """,
-        "powershell": """
-PowerShell Installation Hints:
-----------------------------
-Option 1 (current session):
-    nadzoring completion powershell | Invoke-Expression
-
-Option 2 (permanent - add to profile):
-    nadzoring completion powershell >> $PROFILE
-    # Reload profile:
-    . $PROFILE
-
-Note: $PROFILE path varies by PowerShell version and configuration.
-      Run '$PROFILE' to see your profile path.
-        """,
+        "bash": _HINTS_BASH,
+        "zsh": _HINTS_ZSH,
+        "fish": _HINTS_FISH,
+        "powershell": _HINTS_POWERSHELL,
     }
 
     hint = hints.get(shell.lower(), "No hints available for this shell.")
