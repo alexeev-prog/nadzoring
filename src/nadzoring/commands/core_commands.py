@@ -9,6 +9,9 @@ from nadzoring.core.models import CheckResult, exit_code
 from nadzoring.utils.decorators import common_cli_options
 from nadzoring.utils.timeout import TimeoutConfig
 
+_MAX_HOSTNAME_LENGTH = 253
+_MAX_LABEL_LENGTH = 63
+
 
 @click.group(name="core")
 @click.option("--quiet", is_flag=True, help="Suppress diagnostic logging, not results.")
@@ -33,10 +36,10 @@ def _target(ctx: click.Context, param: click.Parameter, value: str) -> str:
         host = value.rstrip(".")
         if (
             not host
-            or len(host) > 253
+            or len(host) > _MAX_HOSTNAME_LENGTH
             or any(
                 not label
-                or len(label) > 63
+                or len(label) > _MAX_LABEL_LENGTH
                 or label.startswith("-")
                 or label.endswith("-")
                 or not all(char.isascii() and (char.isalnum() or char == "-") for char in label)
@@ -97,9 +100,15 @@ def changelog_command(release_version: str | None, timeout_config: TimeoutConfig
 @common_cli_options(format_alias=True, include_timeout=True)
 @click.option("--installer", type=click.Choice(["auto", "pip", "uv"]), default="auto", show_default=True)
 @click.option("--dry-run", is_flag=True, help="Report the installer command without executing it.")
-@click.option("--yes", is_flag=True, help="Confirm modification of this interpreter's installation.")
-def update_command(timeout_config: TimeoutConfig, installer: str, *, dry_run: bool, yes: bool) -> list[CheckResult]:
+@click.option("--yes", "confirmed", is_flag=True, help="Confirm modification of this interpreter's installation.")
+def update_command(
+    timeout_config: TimeoutConfig,
+    installer: str,
+    *,
+    dry_run: bool,
+    confirmed: bool,
+) -> list[CheckResult]:
     """Upgrade this installation with pip or uv (requires --yes or --dry-run)."""
-    if not dry_run and not yes:
+    if not dry_run and not confirmed:
         raise click.UsageError("Updating changes this installation; pass --yes or inspect --dry-run first.")
     return core.update(installer=installer, dry_run=dry_run, timeout_config=timeout_config)

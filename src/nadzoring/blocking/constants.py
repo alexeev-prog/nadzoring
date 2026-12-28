@@ -19,11 +19,13 @@ DEFAULT_CONTROL_RESOLVERS: tuple[str, ...] = ("1.1.1.1", "8.8.8.8", "9.9.9.9")
 DEFAULT_PROTOCOL_PORTS: tuple[int, ...] = (80, 443, 22, 25, 3389, 993, 853)
 """Common service ports probed by the ``protocols`` command."""
 
-BLOCK_PAGE_HOSTS: frozenset[str] = frozenset({
-    "blocked.rkn.gov.ru",
-    "eais.rkn.gov.ru",
-    "zapret-info.gov.ru",
-})
+BLOCK_PAGE_HOSTS: frozenset[str] = frozenset(
+    (
+        "blocked.rkn.gov.ru",
+        "eais.rkn.gov.ru",
+        "zapret-info.gov.ru",
+    ),
+)
 """Hostnames commonly used by Russian registry block pages."""
 
 BLOCK_PAGE_NETWORKS: tuple[str, ...] = (

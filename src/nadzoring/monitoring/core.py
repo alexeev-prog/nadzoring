@@ -6,6 +6,7 @@ import json
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from time import sleep
 from typing import Any
@@ -21,6 +22,8 @@ from nadzoring.utils.timeout import TimeoutConfig
 logger = get_logger(__name__)
 
 SUPPORTED_KINDS: tuple[str, ...] = ("http", "tcp", "cert")
+_DEFAULT_EXPECTED_STATUS: int = 200
+_DEFAULT_CERT_DAYS_BEFORE: int = 14
 
 
 @dataclass(frozen=True)
@@ -85,7 +88,7 @@ def send_webhook(url: str, payload: dict[str, Any], timeout_config: TimeoutConfi
     connector = WebhookConnector(
         target=url,
         payload=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        expected_status=200,
+        expected_status=_DEFAULT_EXPECTED_STATUS,
         timeout_config=timeout_config or TimeoutConfig(),
     )
     result = connector.probe()
@@ -172,6 +175,32 @@ def run_monitor(
     return _run_batch(lambda: [probe()], options, config)
 
 
+def _run_http_probe(target: MonitorTarget, expected: int, timeout_config: TimeoutConfig) -> ProbeOutcome:
+    """Probe the configured HTTP endpoint."""
+    return probe_http(target.target, expected_status=expected, timeout_config=timeout_config)
+
+
+def _run_tcp_probe(
+    target: MonitorTarget,
+    port: int | None,
+    timeout_config: TimeoutConfig,
+    *,
+    read_banner: bool,
+) -> ProbeOutcome:
+    """Probe the configured TCP port."""
+    return probe_tcp(target.target, port=port, timeout_config=timeout_config, read_banner=read_banner)
+
+
+def _run_cert_probe(target: MonitorTarget, days: int, timeout_config: TimeoutConfig) -> ProbeOutcome:
+    """Probe the configured certificate."""
+    return probe_cert(target.target, days_before=days, timeout_config=timeout_config)
+
+
+def _run_all_probes(probes: list[Callable[[], ProbeOutcome]]) -> list[ProbeOutcome]:
+    """Run every configured probe once."""
+    return [probe() for probe in probes]
+
+
 def build_probe(target: MonitorTarget, timeout_config: TimeoutConfig) -> Callable[[], ProbeOutcome]:
     """Create a probe callable from a suite target.
 
@@ -186,31 +215,16 @@ def build_probe(target: MonitorTarget, timeout_config: TimeoutConfig) -> Callabl
         ValueError: When the target kind is not supported.
     """
     if target.kind == "http":
-        expected = int(target.options.get("expected_status", 200))
-
-        def run_http() -> ProbeOutcome:
-            """Probe the configured HTTP endpoint."""
-            return probe_http(target.target, expected_status=expected, timeout_config=timeout_config)
-
-        return run_http
+        expected = int(target.options.get("expected_status", _DEFAULT_EXPECTED_STATUS))
+        return partial(_run_http_probe, target, expected, timeout_config)
     if target.kind == "tcp":
         port_value = target.options.get("port")
-        port = int(port_value) if port_value is not None else None
+        port = None if port_value is None else int(port_value)
         read_banner = bool(target.options.get("read_banner", True))
-
-        def run_tcp() -> ProbeOutcome:
-            """Probe the configured TCP port."""
-            return probe_tcp(target.target, port=port, timeout_config=timeout_config, read_banner=read_banner)
-
-        return run_tcp
+        return partial(_run_tcp_probe, target, port, timeout_config, read_banner=read_banner)
     if target.kind == "cert":
-        days = int(target.options.get("days_before", 14))
-
-        def run_cert() -> ProbeOutcome:
-            """Probe the configured certificate."""
-            return probe_cert(target.target, days_before=days, timeout_config=timeout_config)
-
-        return run_cert
+        days = int(target.options.get("days_before", _DEFAULT_CERT_DAYS_BEFORE))
+        return partial(_run_cert_probe, target, days, timeout_config)
     raise ValueError(f"Unsupported monitor target kind: {target.kind}")
 
 
@@ -231,12 +245,7 @@ def run_suite(
     """
     config = timeout_config or TimeoutConfig()
     probes = [build_probe(target, config) for target in targets]
-
-    def run_all() -> list[ProbeOutcome]:
-        """Run every configured probe once."""
-        return [probe() for probe in probes]
-
-    return _run_batch(run_all, options, config)
+    return _run_batch(partial(_run_all_probes, probes), options, config)
 
 
 def _load_mapping(path: Path) -> dict[str, Any]:

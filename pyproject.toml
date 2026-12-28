@@ -68,6 +68,7 @@ dev = [
     "import-linter[ui]>=2.11",
     "types-pysocks>=1.7.1.20260408",
     "sphinx-polyversion>=3.0.0",
+    "wemake-python-styleguide>=1.9.1",
 ]
 
 [tool.mypy]

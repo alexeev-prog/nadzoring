@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from functools import partial
 from logging import Logger
-from typing import Any, Never
+from typing import Any, Never, cast
 
 import click
-from click import Choice
 from tqdm import tqdm
 
 from nadzoring.config import active_config
@@ -65,14 +66,115 @@ def _nameserver(value: str | None) -> str | None:
     return servers[0] if servers else None
 
 
-_QUERYABLE_RECORD_TYPES: list[RecordType] = [t for t in RECORD_TYPES if t != "PTR"]  # type: ignore
+_QUERYABLE_RECORD_TYPES: tuple[RecordType, ...] = tuple(
+    cast(RecordType, record_type)
+    for record_type in RECORD_TYPES
+    if record_type != "PTR"
+)
 
 _DEFAULT_NAMESERVERS: tuple[str, str] = ("8.8.8.8", "1.1.1.1")
+_DEFAULT_MAX_RESPONSE_TIME_MS: float = 500.0
+_DEFAULT_MIN_SUCCESS_RATE: float = 0.95
+_MONITOR_ARG_NAMES: tuple[str, ...] = (
+    "domain",
+    "nameservers",
+    "interval",
+    "record_type",
+    "queries",
+    "max_rt",
+    "min_success",
+    "log_file",
+    "cycles",
+)
 
-_RECORD_TYPE_CHOICE: Choice = click.Choice(
+_RECORD_TYPE_CHOICE: click.Choice = click.Choice(
     ["A", "AAAA", "CNAME", "MX", "NS", "TXT", "ALL"],
     case_sensitive=False,
 )
+
+
+@dataclass(frozen=True)
+class _MonitorParams:
+    """Parsed CLI options for the DNS monitor command."""
+
+    domain: str
+    nameservers: tuple[str, ...]
+    interval: float
+    record_type: RecordType
+    queries: int
+    max_rt: float
+    min_success: float
+    log_file: str | None
+    cycles: int
+    timeout_config: TimeoutConfig
+
+    @classmethod
+    def from_cli(
+        cls,
+        args: tuple[Any, ...],
+        options: dict[str, Any],
+        timeout_config: TimeoutConfig | None,
+    ) -> _MonitorParams:
+        """Build monitor parameters from positional or keyword CLI arguments."""
+        values = args or (*tuple(options[name] for name in _MONITOR_ARG_NAMES), timeout_config)
+        return cls(
+            domain=values[0],
+            nameservers=values[1],
+            interval=values[2],
+            record_type=cast(RecordType, values[3]),
+            queries=values[4],
+            max_rt=values[5],
+            min_success=values[6],
+            log_file=values[7],
+            cycles=values[8],
+            timeout_config=values[9],
+        )
+
+
+def _echo_alert(alert: AlertEvent, *, quiet: bool) -> None:
+    """Print a monitor alert unless quiet."""
+    if not quiet:
+        alert_type = alert.alert_type.upper()
+        click.secho(f"  ⚠  [{alert_type}] {alert.message}", fg="red", err=True)
+
+
+def _on_progress(
+    progress_bar: tqdm[Never] | None,
+    first: Any = None,
+    second: Any = None,
+) -> None:
+    """Advance a progress bar with an optional benchmark label."""
+    if progress_bar:
+        if first is not None:
+            progress_bar.set_description(f"Benchmarking {first}")
+        progress_bar.update(1)
+
+
+def _aggregate_cycle(
+    cycle: dict[str, Any],
+    server_filter: str | None,
+    rts: dict[str, list[float]],
+    successes: dict[str, list[float]],
+    alert_counts: dict[str, int],
+) -> None:
+    """Accumulate one monitoring cycle into aggregated statistics."""
+    for sample in cycle.get("samples", []):
+        server: str = sample.get("server", "unknown")
+        if server_filter and server != server_filter:
+            continue
+        rts.setdefault(server, [])
+        successes.setdefault(server, [])
+        alert_counts.setdefault(server, 0)
+        response_time: float | None = sample.get("avg_response_time_ms")
+        if response_time is not None:
+            rts[server].append(response_time)
+        successes[server].append(sample.get("success_rate", 0))
+
+    for alert in cycle.get("alerts", []):
+        server = alert.get("server", "unknown")
+        if server_filter and server != server_filter:
+            continue
+        alert_counts[server] = alert_counts.get(server, 0) + 1
 
 
 def _expand_record_types(record_types: tuple[str, ...]) -> list[RecordType]:
@@ -90,10 +192,9 @@ def _expand_record_types(record_types: tuple[str, ...]) -> list[RecordType]:
 
     """
     if "ALL" in record_types:
-        return _QUERYABLE_RECORD_TYPES
+        return list(_QUERYABLE_RECORD_TYPES)
 
-    valid_types: list[str] = [t for t in record_types if t in _QUERYABLE_RECORD_TYPES]
-    return valid_types  # type: ignore[return-value]
+    return [record_type for record_type in record_types if record_type in _QUERYABLE_RECORD_TYPES]
 
 
 def _make_pbar(
@@ -131,7 +232,6 @@ def dns_group() -> None:
 @common_cli_options(include_quiet=True)
 def whois_command(domain: str, *, quiet: bool) -> list[dict[str, str]]:
     """Perform a WHOIS lookup for a domain."""
-    _ = quiet
     result = whois_domain_lookup(domain)
     if result and "error" in result[0]:
         raise click.ClickException(result[0]["error"])
@@ -175,14 +275,14 @@ def whois_command(domain: str, *, quiet: bool) -> list[dict[str, str]]:
 @click.option(
     "--max-rt",
     type=float,
-    default=500.0,
+    default=_DEFAULT_MAX_RESPONSE_TIME_MS,
     show_default=True,
     help="Alert threshold: max average response time (ms).",
 )
 @click.option(
     "--min-success",
     type=float,
-    default=0.95,
+    default=_DEFAULT_MIN_SUCCESS_RATE,
     show_default=True,
     help="Alert threshold: minimum success rate (0-1).",
 )
@@ -206,19 +306,11 @@ def whois_command(domain: str, *, quiet: bool) -> list[dict[str, str]]:
     help="Stop after N cycles (0 = run indefinitely).",
 )
 def monitor_command(
-    domain: str,
-    nameservers: tuple[str, ...],
-    interval: float,
-    record_type: str,
-    queries: int,
-    max_rt: float,
-    min_success: float,
-    log_file: str | None,
-    cycles: int,
-    timeout_config: TimeoutConfig,
-    *,
+    *args: Any,
     no_health: bool,
     quiet: bool,
+    timeout_config: TimeoutConfig | None = None,
+    **options: Any,
 ) -> list[dict[str, Any]]:
     r"""
     Continuously monitor DNS server health and performance over time.
@@ -229,18 +321,11 @@ def monitor_command(
     JSONL log file.
 
     Args:
-        domain: Domain name to query on every cycle.
-        nameservers: DNS server IPs to monitor.
-        interval: Seconds between monitoring cycles.
-        record_type: DNS record type to query.
-        queries: Queries sent to each server per cycle.
-        max_rt: Alert threshold for average response time in ms.
-        min_success: Alert threshold for success rate (0-1).
-        log_file: Path to JSONL log file, or ``None``.
-        cycles: Number of cycles to run (0 = indefinite).
+        *args: Positional CLI values in command declaration order.
         no_health: When ``True``, skip the DNS health check each cycle.
         quiet: When ``True``, suppress all console output.
         timeout_config: unified timeout configuration.
+        **options: Keyword CLI values supplied by Click.
 
     Returns:
         List of cycle-result dictionaries for ``--output`` formatting.
@@ -254,42 +339,34 @@ def monitor_command(
                 --log-file dns_monitor.jsonl
 
     """
-    servers = list(nameservers) if nameservers else list(_DEFAULT_NAMESERVERS)
-
-    def _alert_cb(alert: AlertEvent) -> None:
-        if not quiet:
-            click.secho(
-                f"  ⚠  [{alert.alert_type.upper()}] {alert.message}",
-                fg="red",
-                err=True,
-            )
-
-    record_type_literal: RecordType = record_type  # type: ignore
+    params = _MonitorParams.from_cli(args, options, timeout_config)
+    servers = list(params.nameservers) if params.nameservers else list(_DEFAULT_NAMESERVERS)
     config = MonitorConfig(
-        domain=domain,
+        domain=params.domain,
         nameservers=servers,
-        record_type=record_type_literal,
-        interval=interval,
-        queries_per_sample=queries,
-        max_response_time_ms=max_rt,
-        min_success_rate=min_success,
+        record_type=params.record_type,
+        interval=params.interval,
+        queries_per_sample=params.queries,
+        max_response_time_ms=params.max_rt,
+        min_success_rate=params.min_success,
         run_health_check=not no_health,
-        log_file=log_file,
-        alert_callback=_alert_cb,
-        timeout_config=timeout_config,
+        log_file=params.log_file,
+        alert_callback=partial(_echo_alert, quiet=quiet),
+        timeout_config=params.timeout_config,
     )
     monitor = DNSMonitor(config)
 
-    if cycles > 0:
-        results: list[CycleResult] = monitor.run_cycles(cycles)
+    if params.cycles > 0:
+        results: list[CycleResult] = monitor.run_cycles(params.cycles)
     else:
         monitor.run()
         results = monitor.history()
 
     if not quiet:
-        click.echo("\n" + monitor.report(), err=True)
+        report = monitor.report()
+        click.echo(f"\n{report}", err=True)
 
-    return [c.to_dict() for c in results]
+    return [cycle.to_dict() for cycle in results]
 
 
 @dns_group.command(name="monitor-report")
@@ -358,35 +435,21 @@ def _aggregate_log(
     alert_counts: dict[str, int] = {}
 
     for cycle in cycles:
-        for s in cycle.get("samples", []):
-            srv: str = s.get("server", "unknown")
-            if server_filter and srv != server_filter:
-                continue
-            rts.setdefault(srv, [])
-            successes.setdefault(srv, [])
-            alert_counts.setdefault(srv, 0)
-            rt: float | None = s.get("avg_response_time_ms")
-            if rt is not None:
-                rts[srv].append(rt)
-            successes[srv].append(s.get("success_rate", 0.0))
-
-        for alert in cycle.get("alerts", []):
-            srv = alert.get("server", "unknown")
-            if server_filter and srv != server_filter:
-                continue
-            alert_counts[srv] = alert_counts.get(srv, 0) + 1
+        _aggregate_cycle(cycle, server_filter, rts, successes, alert_counts)
 
     rows: list[dict[str, Any]] = []
-    for srv, rt_list in rts.items():
-        ok_list: list[float] = successes.get(srv, [])
+    for server, rt_list in rts.items():
+        ok_list: list[float] = successes.get(server, [])
+        avg_rt = sum(rt_list) / len(rt_list) if rt_list else 0
+        avg_success = sum(ok_list) / len(ok_list) * 100 if ok_list else 0
         rows.append({
-            "server": srv,
+            "server": server,
             "samples": len(rt_list),
-            "avg_rt_ms": f"{sum(rt_list) / len(rt_list):.2f}" if rt_list else "N/A",
+            "avg_rt_ms": f"{avg_rt:.2f}" if rt_list else "N/A",
             "min_rt_ms": f"{min(rt_list):.2f}" if rt_list else "N/A",
             "max_rt_ms": f"{max(rt_list):.2f}" if rt_list else "N/A",
-            "avg_success_pct": (f"{sum(ok_list) / len(ok_list) * 100:.1f}" if ok_list else "N/A"),
-            "total_alerts": alert_counts.get(srv, 0),
+            "avg_success_pct": f"{avg_success:.1f}" if ok_list else "N/A",
+            "total_alerts": alert_counts.get(server, 0),
         })
     return rows
 
@@ -564,17 +627,19 @@ def check_command(
         )
 
         row: dict[str, Any] = {"domain": domain}
+        records = result["records"]
+        errors = result["errors"]
 
-        for rtype in types_to_check:
-            if rtype in result["records"] and result["records"][rtype]:
-                if rtype == "MX":
-                    row[rtype] = "\n".join(f"Priority {r}" for r in result["records"][rtype])
+        for record_type in types_to_check:
+            record_values = records.get(record_type)
+            if record_values:
+                if record_type == "MX":
+                    row[record_type] = "\n".join(f"Priority {record}" for record in record_values)
                 else:
-                    row[rtype] = "\n".join(result["records"][rtype])
-            elif rtype in result["errors"]:
-                row[rtype] = f"[{result['errors'][rtype]}]"
+                    row[record_type] = "\n".join(record_values)
             else:
-                row[rtype] = "None"
+                error = errors.get(record_type)
+                row[record_type] = f"[{error}]" if error else "None"
 
         results.append(row)
 
@@ -641,16 +706,12 @@ def compare_command(
     total: int = len(servers) * len(types_to_query)
 
     pbar: tqdm[Never] | None = _make_pbar(total, "Comparing DNS servers", "query", quiet=quiet)
-
-    def progress_callback() -> None:
-        if pbar:
-            pbar.update(1)
-
+    progress_callback = None if quiet else partial(_on_progress, pbar)
     result: ServerComparisonResult = compare_dns_servers(
         domain,
         list(servers),
         types_to_query,
-        progress_callback=progress_callback if not quiet else None,
+        progress_callback=progress_callback,
     )
 
     if pbar:
@@ -737,20 +798,15 @@ def benchmark_command(
     total_servers: int = len(servers_list) if servers_list else 10
 
     pbar: tqdm[Never] | None = _make_pbar(total_servers, "Benchmarking servers", "server", quiet=quiet)
-
-    def progress_callback(server: str, _index: int) -> None:
-        if pbar:
-            pbar.set_description(f"Benchmarking {server}")
-            pbar.update(1)
-
-    record_type_literal: RecordType = record_type  # type: ignore
+    progress_callback = None if quiet else partial(_on_progress, pbar)
+    record_type_literal = cast(RecordType, record_type)
     results: list[BenchmarkResult] = benchmark_dns_servers(
         domain=domain,
         servers=servers_list,
         record_type=record_type_literal,
         queries=queries,
         parallel=parallel,
-        progress_callback=progress_callback if not quiet else None,
+        progress_callback=progress_callback,
         timeout_config=timeout_config,
     )
 
@@ -759,13 +815,13 @@ def benchmark_command(
 
     return [
         {
-            "server": r["server"],
-            "avg_ms": f"{r['avg_response_time']:.2f}",
-            "min_ms": f"{r['min_response_time']:.2f}",
-            "max_ms": f"{r['max_response_time']:.2f}",
-            "success_rate": f"{r['success_rate']}%",
+            "server": benchmark_result["server"],
+            "avg_ms": f"{benchmark_result['avg_response_time']:.2f}",
+            "min_ms": f"{benchmark_result['min_response_time']:.2f}",
+            "max_ms": f"{benchmark_result['max_response_time']:.2f}",
+            "success_rate": f"{benchmark_result['success_rate']}%",
         }
-        for r in results
+        for benchmark_result in results
     ]
 
 
@@ -898,6 +954,7 @@ def doh_command(
 @click.argument("emails", nargs=-1, required=True)
 def validate_email_format_command(emails: tuple[str, ...]) -> list[dict[str, Any]]:
     """Validate email address syntax offline (no DNS or SMTP checks)."""
+    reports = [validate_email_format(email) for email in emails]
     return [
         {
             "input": report["input"],
@@ -907,7 +964,7 @@ def validate_email_format_command(emails: tuple[str, ...]) -> list[dict[str, Any
             "ascii_domain": report["ascii_domain"] or "—",
             "issues": "; ".join(report["issues"]),
         }
-        for report in (validate_email_format(email) for email in emails)
+        for report in reports
     ]
 
 
@@ -916,6 +973,7 @@ def validate_email_format_command(emails: tuple[str, ...]) -> list[dict[str, Any
 @click.argument("names", nargs=-1, required=True)
 def idn_command(names: tuple[str, ...]) -> list[dict[str, Any]]:
     """Convert domain names between Unicode and Punycode."""
+    reports = [convert_idn(name) for name in names]
     return [
         {
             "input": report["input"],
@@ -924,5 +982,5 @@ def idn_command(names: tuple[str, ...]) -> list[dict[str, Any]]:
             "changed": "yes" if report["changed"] else "no",
             "error": report["error"] or "",
         }
-        for report in (convert_idn(name) for name in names)
+        for report in reports
     ]

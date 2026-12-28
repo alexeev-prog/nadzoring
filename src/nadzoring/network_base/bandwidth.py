@@ -12,6 +12,10 @@ from nadzoring.utils.timeout import TimeoutConfig
 
 _DEFAULT_MAX_BYTES: int = 5_000_000
 _DEFAULT_MAX_SECONDS: float = 10.0
+_ZERO_FLOAT: float = float(0)
+_MIN_ELAPSED_SECONDS: float = 1e-6
+_BYTES_PER_MEGABYTE: int = 1_000_000
+_READ_CHUNK_SIZE: int = 65536
 
 
 def _normalize_url(target: str) -> str:
@@ -52,9 +56,9 @@ def measure_download(
         "url": url,
         "host": host,
         "bytes": 0,
-        "seconds": 0.0,
-        "mbps": 0.0,
-        "mb_per_s": 0.0,
+        "seconds": _ZERO_FLOAT,
+        "mbps": _ZERO_FLOAT,
+        "mb_per_s": _ZERO_FLOAT,
         "status": "error",
         "error": None,
     }
@@ -65,15 +69,16 @@ def measure_download(
     try:
         received, elapsed = _stream_download(url, max_bytes, max_seconds, config, verify_ssl=verify_ssl)
     except requests.RequestException as exc:
-        report["error"] = f"Download failed: {exc.__class__.__name__}"
+        error_name = exc.__class__.__name__
+        report["error"] = f"Download failed: {error_name}"
         return report
 
-    elapsed = max(elapsed, 1e-6)
+    elapsed = max(elapsed, _MIN_ELAPSED_SECONDS)
     report.update({
         "bytes": received,
         "seconds": round(elapsed, 3),
-        "mbps": round(received * 8 / 1_000_000 / elapsed, 2),
-        "mb_per_s": round(received / 1_000_000 / elapsed, 2),
+        "mbps": round(received * 8 / _BYTES_PER_MEGABYTE / elapsed, 2),
+        "mb_per_s": round(received / _BYTES_PER_MEGABYTE / elapsed, 2),
         "status": "ok" if received else "empty",
     })
     if not received:
@@ -106,7 +111,7 @@ def _stream_download(
 def _consume(response: Any, start: float, max_bytes: int, max_seconds: float) -> int:
     """Consume chunks until a budget limit is reached."""
     received = 0
-    for chunk in response.iter_content(chunk_size=65536):
+    for chunk in response.iter_content(chunk_size=_READ_CHUNK_SIZE):
         if not chunk:
             continue
         received += len(chunk)

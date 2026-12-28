@@ -28,11 +28,8 @@ Typical usage:
 """
 
 from collections.abc import Mapping
-from typing import TypeVar
 
 from nadzoring.utils.errors import NadzoringError
-
-T = TypeVar("T")
 
 
 def is_success(result: Mapping[str, object]) -> bool:

@@ -4,10 +4,9 @@ import contextlib
 import socket
 from collections.abc import Sequence
 from logging import Logger
-from socket import AddressFamily, SocketKind
 from typing import Any
 
-import dns.resolver
+import dns
 from dns.resolver import Answer
 
 from nadzoring.logger import get_logger
@@ -16,7 +15,7 @@ from nadzoring.network_base.whois_lookup import whois_lookup
 
 logger: Logger = get_logger(__name__)
 
-type _AddrInfo = Sequence[tuple[AddressFamily, SocketKind, int, str, tuple[Any, ...]]]
+type _AddrInfo = Sequence[tuple[socket.AddressFamily, socket.SocketKind, int, str, tuple[Any, ...]]]
 
 
 def _resolve_domain(domain: str) -> dict[str, str | None]:
@@ -44,6 +43,17 @@ def _resolve_domain(domain: str) -> dict[str, str | None]:
     return result
 
 
+def _fallback_address_records(domain: str, family: socket.AddressFamily) -> list[str]:
+    """Resolve address records through the system resolver as a fallback."""
+    try:
+        info: _AddrInfo = socket.getaddrinfo(domain, None, family)
+    except socket.gaierror:
+        return []
+    if not info:
+        return []
+    return list({str(sockaddr[4][0]) for sockaddr in info})
+
+
 def _get_dns_records(domain: str) -> dict[str, list[str]]:
     """
     Retrieve basic DNS records for a domain.
@@ -65,25 +75,19 @@ def _get_dns_records(domain: str) -> dict[str, list[str]]:
     for rtype in ("A", "AAAA", "MX", "NS", "TXT"):
         try:
             answers: Answer = dns.resolver.resolve(domain, rtype, lifetime=5)
-            records[rtype] = [str(r) for r in answers]
+            records[rtype] = [str(record) for record in answers]
         except Exception:
             logger.exception("Raised exception when get dns records")
 
     if "A" not in records:
-        try:
-            a_records: _AddrInfo = socket.getaddrinfo(domain, None, socket.AF_INET)
-            if a_records:
-                records["A"] = list({str(s[4][0]) for s in a_records})
-        except socket.gaierror:
-            pass
+        a_records: list[str] = _fallback_address_records(domain, socket.AF_INET)
+        if a_records:
+            records["A"] = a_records
 
     if "AAAA" not in records:
-        try:
-            aaaa_records: _AddrInfo = socket.getaddrinfo(domain, None, socket.AF_INET6)
-            if aaaa_records:
-                records["AAAA"] = list({str(s[4][0]) for s in aaaa_records})
-        except socket.gaierror:
-            pass
+        aaaa_records: list[str] = _fallback_address_records(domain, socket.AF_INET6)
+        if aaaa_records:
+            records["AAAA"] = aaaa_records
 
     return records
 

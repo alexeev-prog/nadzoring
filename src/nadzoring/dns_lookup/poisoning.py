@@ -6,11 +6,12 @@ comparing responses from multiple resolvers across different geographic
 locations and providers.
 """
 
-import ipaddress
 from collections import Counter
-from ipaddress import IPv4Address, IPv6Address
+from collections.abc import Mapping
+from ipaddress import IPv4Address, IPv6Address, ip_address, ip_network
 from logging import Logger
-from typing import Literal, TypedDict
+from types import MappingProxyType
+from typing import Literal, TypedDict, cast
 
 from nadzoring.dns_lookup.types import DNSResult, PoisoningCheckResult, RecordType
 from nadzoring.dns_lookup.utils import get_public_dns_servers, resolve_with_timer
@@ -19,7 +20,15 @@ from nadzoring.utils.timeout import TimeoutConfig
 
 logger: Logger = get_logger(__name__)
 
-SERVER_NAMES: dict[str, str] = {
+_UNKNOWN: str = "Unknown"
+_ZERO_FLOAT: float = float(0)
+_CDN_PERCENTAGE_THRESHOLD: int = 50
+_TTL_MISMATCH_THRESHOLD: int = 3600
+_CRITICAL_CONFIDENCE_THRESHOLD: int = 80
+_HIGH_CONFIDENCE_THRESHOLD: int = 50
+_MEDIUM_CONFIDENCE_THRESHOLD: int = 20
+
+SERVER_NAMES: Mapping[str, str] = MappingProxyType({
     "8.8.8.8": "Google",
     "8.8.4.4": "Google",
     "1.1.1.1": "Cloudflare",
@@ -35,10 +44,10 @@ SERVER_NAMES: dict[str, str] = {
     "76.76.19.19": "ControlD",
     "94.140.14.14": "AdGuard",
     "94.140.15.15": "AdGuard",
-}
+})
 """Mapping of public DNS server IPs to their provider names."""
 
-SERVER_COUNTRIES: dict[str, str] = {
+SERVER_COUNTRIES: Mapping[str, str] = MappingProxyType({
     "8.8.8.8": "US",
     "8.8.4.4": "US",
     "1.1.1.1": "AU",
@@ -54,10 +63,10 @@ SERVER_COUNTRIES: dict[str, str] = {
     "76.76.19.19": "CA",
     "94.140.14.14": "CY",
     "94.140.15.15": "CY",
-}
+})
 """Mapping of public DNS server IPs to their country codes."""
 
-CDN_NETWORKS: dict[str, list[str]] = {
+CDN_NETWORKS: Mapping[str, list[str]] = MappingProxyType({
     "Google": [
         "8.8.8.0/24",
         "8.8.4.0/24",
@@ -231,7 +240,7 @@ CDN_NETWORKS: dict[str, list[str]] = {
         "185.86.176.0/22",
         "217.69.128.0/20",
     ],
-}
+})
 """Known CDN and cloud provider network ranges for IP ownership detection."""
 
 
@@ -375,16 +384,16 @@ def get_ip_owner(ip: str) -> str:
 
     """
     try:
-        ip_obj: IPv4Address | IPv6Address = ipaddress.ip_address(ip)
+        ip_obj: IPv4Address | IPv6Address = ip_address(ip)
         if ip_obj.version != 4:
-            return "Unknown"
+            return _UNKNOWN
         for owner, networks in CDN_NETWORKS.items():
             for network in networks:
-                if ip_obj in ipaddress.ip_network(network):
+                if ip_obj in ip_network(network):
                     return owner
     except Exception:
         logger.exception("Error determining IP owner for %s", ip)
-    return "Unknown"
+    return _UNKNOWN
 
 
 def is_likely_cdn(ips: list[str]) -> tuple[bool, str, float]:
@@ -407,16 +416,16 @@ def is_likely_cdn(ips: list[str]) -> tuple[bool, str, float]:
 
     """
     if not ips:
-        return False, "Unknown", 0.0
+        return False, _UNKNOWN, _ZERO_FLOAT
 
-    known_owners: list[str] = [get_ip_owner(ip) for ip in ips if get_ip_owner(ip) != "Unknown"]
+    known_owners: list[str] = [get_ip_owner(ip) for ip in ips if get_ip_owner(ip) != _UNKNOWN]
 
     if not known_owners:
-        return False, "Unknown", 0.0
+        return False, _UNKNOWN, _ZERO_FLOAT
 
     most_common_owner, most_common_count = Counter(known_owners).most_common(1)[0]
     percentage: float = (most_common_count / len(ips)) * 100
-    is_cdn: bool = percentage > 50 and most_common_owner != "Unknown"
+    is_cdn: bool = percentage > _CDN_PERCENTAGE_THRESHOLD and most_common_owner != _UNKNOWN
 
     return is_cdn, most_common_owner, percentage
 
@@ -448,7 +457,7 @@ def _analyze_ip_patterns(records: list[str]) -> IPAnalysisResult:
 
     for record in records:
         try:
-            ip: IPv4Address | IPv6Address = ipaddress.ip_address(record)
+            ip: IPv4Address | IPv6Address = ip_address(record)
         except ValueError:
             logger.debug("Skipping invalid IP in pattern analysis: %s", record)
             continue
@@ -472,7 +481,7 @@ def _analyze_ip_patterns(records: list[str]) -> IPAnalysisResult:
         elif record.startswith(("3.", "13.")):
             result["countries"].append("Asia")
         else:
-            result["countries"].append("Unknown")
+            result["countries"].append(_UNKNOWN)
 
     return result
 
@@ -498,20 +507,26 @@ def _compare_results(
         ``None`` when results are consistent.
 
     """
-    if test.get("error") != control.get("error"):
-        level: Literal["high", "medium"] = "high" if "NXDOMAIN" in str(test.get("error")) else "medium"
+    control_error = control.get("error")
+    test_error = test.get("error")
+    control_records = control.get("records", [])
+    test_records = test.get("records", [])
+    control_ttl = control.get("ttl")
+    test_ttl = test.get("ttl")
+
+    if test_error != control_error:
         return InconsistencyDetail(
             server=server,
-            server_name=SERVER_NAMES.get(server, "Unknown"),
-            server_country=SERVER_COUNTRIES.get(server, "Unknown"),
+            server_name=SERVER_NAMES.get(server, _UNKNOWN),
+            server_country=SERVER_COUNTRIES.get(server, _UNKNOWN),
             type="error_mismatch",
-            severity=level,
-            control_error=control.get("error"),
-            test_error=test.get("error"),
-            control_records=control.get("records", []),
-            test_records=test.get("records", []),
-            control_ttl=control.get("ttl"),
-            test_ttl=test.get("ttl"),
+            severity="high" if "NXDOMAIN" in str(test_error) else "medium",
+            control_error=control_error,
+            test_error=test_error,
+            control_records=control_records,
+            test_records=test_records,
+            control_ttl=control_ttl,
+            test_ttl=test_ttl,
             diff=None,
             common_records=[],
             control_analysis={},
@@ -521,80 +536,79 @@ def _compare_results(
             test_owner=None,
         )
 
-    if test.get("error") or control.get("error"):
+    if test_error or control_error:
         return None
 
-    control_analysis: IPAnalysisResult = _analyze_ip_patterns(control.get("records", []))
-    test_analysis: IPAnalysisResult = _analyze_ip_patterns(test.get("records", []))
+    control_analysis: IPAnalysisResult = _analyze_ip_patterns(control_records)
+    test_analysis: IPAnalysisResult = _analyze_ip_patterns(test_records)
 
     if test.get("records") != control.get("records"):
         control_owners: set[str] = set(control_analysis.get("owners", []))
         test_owners: set[str] = set(test_analysis.get("owners", []))
-        common: set[str] = set(control.get("records", [])).intersection(test.get("records", []))
+        common: set[str] = set(control_records).intersection(test_records)
 
         if control_owners and test_owners and control_owners == test_owners:
             return InconsistencyDetail(
                 server=server,
-                server_name=SERVER_NAMES.get(server, "Unknown"),
-                server_country=SERVER_COUNTRIES.get(server, "Unknown"),
+                server_name=SERVER_NAMES.get(server, _UNKNOWN),
+                server_country=SERVER_COUNTRIES.get(server, _UNKNOWN),
                 type="cdn_variation",
                 severity="info",
-                control_error=control.get("error"),
-                test_error=test.get("error"),
-                control_records=control.get("records", []),
-                test_records=test.get("records", []),
-                control_ttl=control.get("ttl"),
-                test_ttl=test.get("ttl"),
+                control_error=control_error,
+                test_error=test_error,
+                control_records=control_records,
+                test_records=test_records,
+                control_ttl=control_ttl,
+                test_ttl=test_ttl,
                 diff="cdn_nodes",
                 common_records=list(common),
                 control_analysis=control_analysis,
                 test_analysis=test_analysis,
-                owner=next(iter(control_owners), "Unknown"),
+                owner=next(iter(control_owners), _UNKNOWN),
                 control_owner=None,
                 test_owner=None,
             )
 
-        mismatch_severity: Literal["high", "medium"] = "medium" if common else "high"
         control_owners_list: list[str] = control_analysis.get("owners", [])
         test_owners_list: list[str] = test_analysis.get("owners", [])
 
         return InconsistencyDetail(
             server=server,
-            server_name=SERVER_NAMES.get(server, "Unknown"),
-            server_country=SERVER_COUNTRIES.get(server, "Unknown"),
+            server_name=SERVER_NAMES.get(server, _UNKNOWN),
+            server_country=SERVER_COUNTRIES.get(server, _UNKNOWN),
             type="record_mismatch",
-            severity=mismatch_severity,
-            control_error=control.get("error"),
-            test_error=test.get("error"),
-            control_records=control.get("records", []),
-            test_records=test.get("records", []),
-            control_ttl=control.get("ttl"),
-            test_ttl=test.get("ttl"),
+            severity="medium" if common else "high",
+            control_error=control_error,
+            test_error=test_error,
+            control_records=control_records,
+            test_records=test_records,
+            control_ttl=control_ttl,
+            test_ttl=test_ttl,
             diff="records_differ",
             common_records=list(common),
             control_analysis=control_analysis,
             test_analysis=test_analysis,
             owner=None,
-            control_owner=(control_owners_list[0] if control_owners_list else "Unknown"),
-            test_owner=test_owners_list[0] if test_owners_list else "Unknown",
+            control_owner=(control_owners_list[0] if control_owners_list else _UNKNOWN),
+            test_owner=test_owners_list[0] if test_owners_list else _UNKNOWN,
         )
 
-    ttl_diff: int = abs((test.get("ttl") or 0) - (control.get("ttl") or 0))
-    if ttl_diff > 3600:
+    ttl_diff: int = abs((test_ttl or 0) - (control_ttl or 0))
+    if ttl_diff > _TTL_MISMATCH_THRESHOLD:
         return InconsistencyDetail(
             server=server,
-            server_name=SERVER_NAMES.get(server, "Unknown"),
-            server_country=SERVER_COUNTRIES.get(server, "Unknown"),
+            server_name=SERVER_NAMES.get(server, _UNKNOWN),
+            server_country=SERVER_COUNTRIES.get(server, _UNKNOWN),
             type="ttl_mismatch",
             severity="low",
-            control_error=control.get("error"),
-            test_error=test.get("error"),
-            control_records=control.get("records", []),
-            test_records=test.get("records", []),
-            control_ttl=control.get("ttl"),
-            test_ttl=test.get("ttl"),
+            control_error=control_error,
+            test_error=test_error,
+            control_records=control_records,
+            test_records=test_records,
+            control_ttl=control_ttl,
+            test_ttl=test_ttl,
             diff=ttl_diff,
-            common_records=control.get("records", []),
+            common_records=control_records,
             control_analysis=control_analysis,
             test_analysis=test_analysis,
             owner=None,
@@ -648,7 +662,7 @@ def check_dns_poisoning(
     if test_servers is None:
         test_servers = get_public_dns_servers()
 
-    record_type_literal: RecordType = "A" if record_type == "A" else record_type  # type: ignore
+    record_type_literal: RecordType = cast(RecordType, record_type)
 
     control_result: DNSResult = resolve_with_timer(
         domain,
@@ -690,8 +704,6 @@ def check_dns_poisoning(
         test_results=test_results,
         additional_results=additional_results,
         inconsistencies=inconsistencies,
-        mismatches=mismatches,
-        cdn_variations=cdn_variations,
         metrics=metrics,
         poisoning_level=poisoning_level,
     )
@@ -816,20 +828,20 @@ def _calculate_metrics(
     is_cdn, cdn_owner, cdn_percentage = is_likely_cdn(all_ips)
 
     if is_cdn:
-        poisoned: bool = mismatches > 0 and cdn_percentage < 50
-        confidence: float = mismatches / total * 100 * (1 - cdn_percentage / 100) if total > 0 else 0.0
+        poisoned: bool = mismatches > 0 and cdn_percentage < _CDN_PERCENTAGE_THRESHOLD
+        confidence: float = mismatches / total * 100 * (1 - cdn_percentage / 100) if total > 0 else _ZERO_FLOAT
     else:
         poisoned = mismatches > 0
-        confidence = (mismatches / total * 100) if total > 0 else 0.0
+        confidence = (mismatches / total * 100) if total > 0 else _ZERO_FLOAT
 
     control_ips: set[str] = set(control_result.get("records", []))
     all_test_ips: set[str] = {ip for res in test_results.values() for ip in res.get("records", [])}
 
     ip_counter: Counter[str] = Counter(ip for res in test_results.values() for ip in res.get("records", []))
     top_consensus: list[tuple[str, int]] = ip_counter.most_common(3)
-    consensus_rate: float = (top_consensus[0][1] / total * 100) if top_consensus and total > 0 else 0.0
+    consensus_rate: float = (top_consensus[0][1] / total * 100) if top_consensus and total > 0 else _ZERO_FLOAT
 
-    geo_diversity: int = len({SERVER_COUNTRIES.get(s, "Unknown") for s in test_results})
+    geo_diversity: int = len({SERVER_COUNTRIES.get(server, _UNKNOWN) for server in test_results})
 
     return {
         "total_tested": total,
@@ -874,12 +886,12 @@ def _determine_poisoning_level(
     if not poisoned:
         return "NONE"
     if cdn_detected:
-        return "SUSPICIOUS" if confidence > 80 else "LOW"
-    if confidence > 80:
+        return "SUSPICIOUS" if confidence > _CRITICAL_CONFIDENCE_THRESHOLD else "LOW"
+    if confidence > _CRITICAL_CONFIDENCE_THRESHOLD:
         return "CRITICAL"
-    if confidence > 50:
+    if confidence > _HIGH_CONFIDENCE_THRESHOLD:
         return "HIGH"
-    if confidence > 20:
+    if confidence > _MEDIUM_CONFIDENCE_THRESHOLD:
         return "MEDIUM"
     return "LOW"
 
@@ -892,8 +904,6 @@ def _build_result(
     test_results: dict[str, DNSResult],
     additional_results: dict[str, DNSResult] | None,
     inconsistencies: list[InconsistencyDetail],
-    mismatches: int,
-    cdn_variations: int,
     metrics: MetricsResult,
     poisoning_level: str,
 ) -> PoisoningCheckResult:
@@ -908,8 +918,6 @@ def _build_result(
         test_results: Dict of test server results.
         additional_results: Optional supplementary record results.
         inconsistencies: Detected inconsistencies.
-        mismatches: Count of record mismatches.
-        cdn_variations: Count of CDN variations.
         metrics: Aggregated metrics from :func:`_calculate_metrics`.
         poisoning_level: Poisoning severity label.
 
@@ -924,7 +932,9 @@ def _build_result(
         {
             "ip": ip,
             "count": count,
-            "percentage": (round(count / metrics["total_tested"] * 100, 1) if metrics["total_tested"] > 0 else 0.0),
+            "percentage": (
+                round(count / metrics["total_tested"] * 100, 1) if metrics["total_tested"] > 0 else _ZERO_FLOAT
+            ),
             "owner": get_ip_owner(ip),
         }
         for ip, count in metrics["consensus_top"]
@@ -934,11 +944,11 @@ def _build_result(
         "domain": domain,
         "record_type": record_type,
         "control_server": control_server,
-        "control_name": SERVER_NAMES.get(control_server, "Unknown"),
-        "control_country": SERVER_COUNTRIES.get(control_server, "Unknown"),
+        "control_name": SERVER_NAMES.get(control_server, _UNKNOWN),
+        "control_country": SERVER_COUNTRIES.get(control_server, _UNKNOWN),
         "control_result": control_result,
         "control_analysis": dict(control_analysis),
-        "control_owner": control_owners[0] if control_owners else "Unknown",
+        "control_owner": control_owners[0] if control_owners else _UNKNOWN,
         "additional_records": additional_results,
         "test_results": test_results,
         "test_servers_count": metrics["total_tested"],
@@ -946,8 +956,8 @@ def _build_result(
         "poisoned": metrics["poisoned"],
         "poisoning_level": poisoning_level,
         "confidence": metrics["confidence"],
-        "mismatches": mismatches,
-        "cdn_variations": cdn_variations,
+        "mismatches": metrics["mismatches"],
+        "cdn_variations": metrics["cdn_variations"],
         "cdn_detected": metrics["cdn_detected"],
         "cdn_owner": metrics["cdn_owner"],
         "cdn_percentage": metrics["cdn_percentage"],

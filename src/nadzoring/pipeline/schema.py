@@ -27,6 +27,8 @@ MAX_MATRIX_AXES: int = 8
 MAX_MATRIX_VALUES: int = 50
 MAX_MATRIX_EXPANSIONS: int = 100
 _JSON_DEPTH_LIMIT: int = 10
+_CONTROL_CHAR_LIMIT: int = 32
+_NAME_FIELD: str = "name"
 
 _STEP_ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
 _INPUT_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
@@ -52,7 +54,8 @@ def _pipeline_runtime(raw: Any) -> str:
     if not value:
         return "auto"
     if value not in RUNTIMES:
-        raise ValueError(f"'runtime' must be one of: {', '.join(RUNTIMES)}")
+        options = ", ".join(RUNTIMES)
+        raise ValueError(f"'runtime' must be one of: {options}")
     return value
 
 
@@ -66,13 +69,14 @@ def _step_runtime(raw: Any, position: int) -> str | None:
     if not value:
         return None
     if value not in RUNTIMES:
-        raise ValueError(f"Step {position} runtime must be one of: {', '.join(RUNTIMES)}")
+        options = ", ".join(RUNTIMES)
+        raise ValueError(f"Step {position} runtime must be one of: {options}")
     return value
 
 
 def _validate_step_keys(entry: dict[str, Any], values: dict[str, Any], position: int) -> None:
     """Reject step values that do not name a visible command parameter."""
-    allowed = {str(param["name"]) for param in entry["params"] if not param["hidden"]}
+    allowed = {str(param[_NAME_FIELD]) for param in entry["params"] if not param["hidden"]}
     for key in values:
         if key not in allowed:
             raise ValueError(f"Step {position} has an unknown parameter: {key}")
@@ -138,13 +142,13 @@ def _normalise_stage(raw: Any, position: int) -> dict[str, str]:
     """Validate a stage metadata entry."""
     if not isinstance(raw, dict):
         raise TypeError(f"Stage {position} must be an object")
-    name = raw.get("name")
+    name = raw.get(_NAME_FIELD)
     if not isinstance(name, str) or not name.strip():
         raise ValueError(f"Stage {position} name is required")
     name = name.strip()
     if len(name) > STAGE_NAME_LIMIT:
         raise ValueError(f"Stage {position} name exceeds {STAGE_NAME_LIMIT} characters")
-    if any(ord(character) < 32 for character in name):
+    if any(ord(character) < _CONTROL_CHAR_LIMIT for character in name):
         raise ValueError(f"Stage {position} name contains control characters")
     description = raw.get("description")
     if description is None:
@@ -154,7 +158,7 @@ def _normalise_stage(raw: Any, position: int) -> dict[str, str]:
     description = description.strip()
     if len(description) > DESCRIPTION_LIMIT:
         raise ValueError(f"Stage {position} description exceeds {DESCRIPTION_LIMIT} characters")
-    return {"name": name, "description": description}
+    return {_NAME_FIELD: name, "description": description}
 
 
 def _stage_metadata(raw_stages: Any) -> list[dict[str, str]]:
@@ -167,9 +171,10 @@ def _stage_metadata(raw_stages: Any) -> list[dict[str, str]]:
     seen: set[str] = set()
     for position, raw in enumerate(raw_stages, start=1):
         stage = _normalise_stage(raw, position)
-        if stage["name"] in seen:
-            raise ValueError(f"Duplicate stage name: {stage['name']}")
-        seen.add(stage["name"])
+        stage_name = stage[_NAME_FIELD]
+        if stage_name in seen:
+            raise ValueError(f"Duplicate stage name: {stage_name}")
+        seen.add(stage_name)
         stages.append(stage)
     return stages
 
@@ -188,19 +193,20 @@ def _flatten_nested_stages(
         if not isinstance(raw_stage, dict):
             raise TypeError(f"Stage {position} must be an object")
         stage = _normalise_stage(raw_stage, position)
-        if stage["name"] in seen:
-            raise ValueError(f"Duplicate stage name: {stage['name']}")
-        seen.add(stage["name"])
+        stage_name = stage[_NAME_FIELD]
+        if stage_name in seen:
+            raise ValueError(f"Duplicate stage name: {stage_name}")
+        seen.add(stage_name)
         stages.append(stage)
         stage_steps = raw_stage.get("steps")
         if not isinstance(stage_steps, list) or not stage_steps:
-            raise ValueError(f"Stage '{stage['name']}' requires a non-empty 'steps' list")
+            raise ValueError(f"Stage '{stage_name}' requires a non-empty 'steps' list")
         for raw_step in stage_steps:
             if isinstance(raw_step, dict):
                 declared = raw_step.get("stage")
-                if declared not in {None, "", stage["name"]}:
-                    raise ValueError(f"Step stage '{declared}' conflicts with enclosing stage '{stage['name']}'")
-                flattened.append({**raw_step, "stage": stage["name"]})
+                if declared not in {None, "", stage_name}:
+                    raise ValueError(f"Step stage '{declared}' conflicts with enclosing stage '{stage_name}'")
+                flattened.append({**raw_step, "stage": stage_name})
             else:
                 flattened.append(raw_step)
     return stages, flattened
@@ -218,10 +224,11 @@ def _derived_stages(raw_steps: list[Any], default_stage: str) -> list[dict[str, 
         stripped = stage_name.strip()
         if not stripped:
             stripped = default_stage
-        stage = _normalise_stage({"name": stripped}, len(stages) + 1)
-        if stage["name"] not in seen:
+        stage = _normalise_stage({_NAME_FIELD: stripped}, len(stages) + 1)
+        stage_name = stage[_NAME_FIELD]
+        if stage_name not in seen:
             stages.append(stage)
-            seen.add(stage["name"])
+            seen.add(stage_name)
     if len(stages) > MAX_STAGES:
         raise ValueError(f"Pipeline supports at most {MAX_STAGES} stages")
     return stages
@@ -239,14 +246,14 @@ def _normalise_artifacts(raw_artifacts: Any, position: int, seen_names: set[str]
     for item in raw_artifacts:
         if not isinstance(item, dict):
             raise TypeError(f"Step {position} artifact must be an object")
-        name = item.get("name")
+        name = item.get(_NAME_FIELD)
         if not isinstance(name, str) or not _ARTIFACT_NAME_RE.fullmatch(name) or ".." in name:
             raise ValueError(f"Step {position} has an invalid artifact name: {name}")
         if name in seen_names:
             raise ValueError(f"Duplicate artifact name: {name}")
         seen_names.add(name)
         content = _json_value(item.get("content", ""), f"Step {position} artifact {name}")
-        artifacts.append({"name": name, "content": content})
+        artifacts.append({_NAME_FIELD: name, "content": content})
     return artifacts
 
 
@@ -301,8 +308,8 @@ def _step_stage(
     stage = value.strip()
     if not stage:
         return default_stage
-    _normalise_stage({"name": stage}, position)
-    if stage not in {item["name"] for item in stages}:
+    _normalise_stage({_NAME_FIELD: stage}, position)
+    if stage not in {item[_NAME_FIELD] for item in stages}:
         raise ValueError(f"Step {position} references an unknown stage: {stage}")
     return stage
 
@@ -319,11 +326,18 @@ def _matrix_axis_values(key: Any, values: Any, position: int) -> list[Any]:
         raise ValueError(f"Step {position} matrix axis {key} supports at most {MAX_MATRIX_VALUES} values")
     cleaned: list[Any] = []
     for item in values:
-        if item is None or isinstance(item, str | int | bool) or (isinstance(item, float) and math.isfinite(item)):
+        if _is_matrix_scalar(item):
             cleaned.append(item)
         else:
             raise TypeError(f"Step {position} matrix axis {key} values must be scalar")
     return cleaned
+
+
+def _is_matrix_scalar(item: Any) -> bool:
+    """Return whether a matrix value is a finite scalar."""
+    if item is None or isinstance(item, str | int | bool):
+        return True
+    return isinstance(item, float) and math.isfinite(item)
 
 
 def matrix_combinations(step: dict[str, Any]) -> list[dict[str, Any] | None]:
@@ -343,7 +357,7 @@ def matrix_combinations(step: dict[str, Any]) -> list[dict[str, Any] | None]:
 
 def _normalise_matrix(raw: Any, position: int) -> dict[str, list[Any]]:
     """Validate a step matrix mapping axes to scalar value lists."""
-    if raw is None or raw == {}:
+    if raw is None or (isinstance(raw, dict) and not raw):
         return {}
     if not isinstance(raw, dict):
         raise TypeError(f"Step {position} matrix must be an object")
@@ -432,7 +446,7 @@ def _normalise_stages_and_steps(
         raise ValueError(f"Pipeline supports at most {max_steps} steps")
     if not stages:
         stages = _derived_stages(raw_steps, "main")
-    default_stage = stages[0]["name"]
+    default_stage = stages[0][_NAME_FIELD]
 
     seen_ids: set[str] = set()
     seen_artifacts: set[str] = set()
@@ -477,7 +491,7 @@ def normalise_pipeline(
     version = payload.get("version", PIPELINE_VERSION)
     if isinstance(version, bool) or version not in {PIPELINE_VERSION, str(PIPELINE_VERSION)}:
         raise ValueError(f"Unsupported pipeline version: {version!r}")
-    name = str(payload.get("name") or "").strip()
+    name = str(payload.get(_NAME_FIELD) or "").strip()
     if not name:
         raise ValueError("Pipeline name is required")
     if len(name) > NAME_LIMIT:
@@ -493,7 +507,7 @@ def normalise_pipeline(
     runtime = _pipeline_runtime(payload.get("runtime"))
     normalised: dict[str, Any] = {
         "version": PIPELINE_VERSION,
-        "name": name,
+        _NAME_FIELD: name,
         "description": description,
         "stop_on_error": stop_on_error,
         "timeout": timeout,
@@ -543,16 +557,16 @@ def export_pipeline_document(pipeline: dict[str, Any]) -> dict[str, Any]:
     stage_meta: list[dict[str, str]] = []
     if isinstance(stages_raw, list):
         stage_meta.extend({
-            "name": item["name"],
+            _NAME_FIELD: item[_NAME_FIELD],
             "description": str(item.get("description") or ""),
-        } for item in stages_raw if isinstance(item, dict) and isinstance(item.get("name"), str))
-    known = {item["name"] for item in stage_meta}
+        } for item in stages_raw if isinstance(item, dict) and isinstance(item.get(_NAME_FIELD), str))
+    known = {item[_NAME_FIELD] for item in stage_meta}
     for step in steps:
         if not isinstance(step, dict):
             continue
         stage_name = str(step.get("stage") or "main")
         if stage_name not in known:
-            stage_meta.append({"name": stage_name, "description": ""})
+            stage_meta.append({_NAME_FIELD: stage_name, "description": ""})
             known.add(stage_name)
     steps_by_stage: dict[str, list[dict[str, Any]]] = {}
     for step in steps:
@@ -562,15 +576,15 @@ def export_pipeline_document(pipeline: dict[str, Any]) -> dict[str, Any]:
         steps_by_stage.setdefault(stage_name, []).append(_export_step(step))
     grouped: list[dict[str, Any]] = [
         {
-            "name": stage["name"],
+            _NAME_FIELD: stage[_NAME_FIELD],
             "description": stage["description"],
-            "steps": steps_by_stage.get(stage["name"], []),
+            "steps": steps_by_stage.get(stage[_NAME_FIELD], []),
         }
         for stage in stage_meta
     ]
     document: dict[str, Any] = {
         "version": PIPELINE_VERSION,
-        "name": pipeline.get("name", ""),
+        _NAME_FIELD: pipeline.get(_NAME_FIELD, ""),
         "description": pipeline.get("description", ""),
         "stop_on_error": bool(pipeline.get("stop_on_error", True)),
         "timeout": pipeline.get("timeout"),

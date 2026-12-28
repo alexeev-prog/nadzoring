@@ -23,6 +23,7 @@ from nadzoring.security.at_rest import (
 logger = get_logger(__name__)
 
 MAX_VERSIONS: int = 50
+_PRIVATE_FILE_MODE: int = 0o600
 _TOP_FIELDS: tuple[str, ...] = (
     "name",
     "description",
@@ -121,20 +122,21 @@ def _load(
         raw = load_storage_json_auto(destination, key=key, aad="pipeline-versions")
     except FileNotFoundError:
         return {}
-    except StorageDataError as exc:
-        if for_write:
+    except (StorageDataError, OSError, ValueError) as exc:
+        if isinstance(exc, StorageEncryptionError) and not isinstance(exc, StorageDataError):
             raise
-        logger.warning("Cannot read pipeline versions %s: %s", destination, exc)
-        return {}
-    except StorageEncryptionError:
-        raise
-    except (OSError, ValueError) as exc:
+        if isinstance(exc, StorageDataError) and for_write:
+            raise
         logger.warning("Cannot read pipeline versions %s: %s", destination, exc)
         return {}
     return _normalise_versions(raw)
 
 
-def _load_for_write(path: str | Path | None, *, key: bytes | None = None) -> dict[str, list[dict[str, Any]]]:
+def _load_for_write(
+    path: str | Path | None,
+    *,
+    key: bytes | None = None,
+) -> dict[str, list[dict[str, Any]]]:
     """Load versions for mutation, refusing to overwrite undecryptable data."""
     return _load(path, key=key, for_write=True)
 
@@ -152,7 +154,7 @@ def _save(
         key=key,
         encrypt=encrypt,
         aad="pipeline-versions",
-        mode=0o600,
+        mode=_PRIVATE_FILE_MODE,
     )
 
 
@@ -249,7 +251,7 @@ def delete_versions(
     store = _load_for_write(path, key=key)
     if pipeline_id not in store:
         return False
-    del store[pipeline_id]
+    store.pop(pipeline_id)
     _save(store, path, key=key, encrypt=encrypt)
     return True
 
@@ -290,7 +292,11 @@ def _diff_stages(left: dict[str, Any], right: dict[str, Any]) -> list[dict[str, 
     return changes
 
 
-def _diff_step_fields(step_id: str, before_step: dict[str, Any], after_step: dict[str, Any]) -> list[dict[str, Any]]:
+def _diff_step_fields(
+    step_id: str,
+    before_step: dict[str, Any],
+    after_step: dict[str, Any],
+) -> list[dict[str, Any]]:
     """Diff two versions of the same step."""
     changes: list[dict[str, Any]] = []
     before_stage = before_step.get("_stage")

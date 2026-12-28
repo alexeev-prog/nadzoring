@@ -13,6 +13,8 @@ from nadzoring.utils.timeout import (
     timeout_context,
 )
 
+_PRELOAD_MIN_MAX_AGE: int = 31536000
+
 
 def _normalize_url(url: str) -> str:
     """Ensure the URL has a scheme, defaulting to HTTPS."""
@@ -134,7 +136,10 @@ def check_hsts(
         })
         max_age = parsed["max_age"]
         report["preload_ready"] = bool(
-            isinstance(max_age, int) and max_age >= 31536000 and parsed["include_subdomains"] and parsed["preload"],
+            isinstance(max_age, int)
+            and max_age >= _PRELOAD_MIN_MAX_AGE
+            and parsed["include_subdomains"]
+            and parsed["preload"],
         )
         report["status"] = "ok" if isinstance(max_age, int) and max_age > 0 else "weak"
     else:
@@ -157,7 +162,7 @@ def hsts_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
         {"attribute": "status", "value": report.get("status", "error")},
         {"attribute": "status_code", "value": report.get("status_code") or "—"},
         {"attribute": "header", "value": report.get("header") or "—"},
-        {"attribute": "max_age", "value": report.get("max_age") if report.get("max_age") is not None else "—"},
+        {"attribute": "max_age", "value": "—" if report.get("max_age") is None else report.get("max_age")},
         {"attribute": "include_subdomains", "value": "yes" if report.get("include_subdomains") else "no"},
         {"attribute": "preload", "value": "yes" if report.get("preload") else "no"},
         {"attribute": "preload_ready", "value": "yes" if report.get("preload_ready") else "no"},

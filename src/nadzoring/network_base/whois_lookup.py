@@ -1,9 +1,11 @@
 """WHOIS information lookup for domains and IP addresses."""
 
+from collections.abc import Mapping
 from ipaddress import ip_address
 from logging import Logger
 from platform import system
 from subprocess import PIPE, CalledProcessError, TimeoutExpired, check_output
+from types import MappingProxyType
 from typing import Literal
 
 import whois
@@ -13,26 +15,27 @@ from nadzoring.utils.timeout import OperationTimeoutError
 
 logger: Logger = get_logger(__name__)
 
-_WHOIS_FIELD_MAP: dict[str, list[str]] = {
-    "registrar": ["Registrar:", "registrar:"],
-    "creation_date": ["Creation Date:", "created:", "Created:"],
-    "expiry_date": [
+_WHOIS_FIELD_MAP: Mapping[str, tuple[str, ...]] = MappingProxyType({
+    "registrar": ("Registrar:", "registrar:"),
+    "creation_date": ("Creation Date:", "created:", "Created:"),
+    "expiry_date": (
         "Registry Expiry Date:",
         "Expiry Date:",
         "expires:",
         "Expiration Date:",
-    ],
-    "updated_date": ["Updated Date:", "last-modified:", "Last Modified:"],
-    "name_servers": ["Name Server:", "nserver:"],
-    "status": ["Domain Status:", "status:"],
-    "registrant_org": ["Registrant Organization:", "org:", "Organisation:"],
-    "country": ["Registrant Country:", "country:"],
-    "abuse_email": ["Abuse Contact Email:", "abuse-mailbox:"],
-    "netrange": ["NetRange:", "inetnum:"],
-    "org_name": ["OrgName:", "org-name:", "OrgName:"],
-    "cidr": ["CIDR:"],
-    "asn": ["OriginAS:", "origin:"],
-}
+    ),
+    "updated_date": ("Updated Date:", "last-modified:", "Last Modified:"),
+    "name_servers": ("Name Server:", "nserver:"),
+    "status": ("Domain Status:", "status:"),
+    "registrant_org": ("Registrant Organization:", "org:", "Organisation:"),
+    "country": ("Registrant Country:", "country:"),
+    "abuse_email": ("Abuse Contact Email:", "abuse-mailbox:"),
+    "netrange": ("NetRange:", "inetnum:"),
+    "org_name": ("OrgName:", "org-name:", "OrgName:"),
+    "cidr": ("CIDR:",),
+    "asn": ("OriginAS:", "origin:"),
+})
+_WHOIS_TIMEOUT_SECONDS: int = 15
 
 
 def _is_ip(target: str) -> bool:
@@ -63,7 +66,7 @@ def _run_whois_command(target: str) -> str | None:
         return check_output(
             ["whois", target],
             stderr=PIPE,
-            timeout=15,
+            timeout=_WHOIS_TIMEOUT_SECONDS,
         ).decode(encoding, errors="replace")
     except (
         FileNotFoundError,
@@ -74,6 +77,17 @@ def _run_whois_command(target: str) -> str | None:
     ):
         logger.exception("WHOIS command failed for %s", target)
         return None
+
+
+def _extract_whois_field(line: str, prefixes: tuple[str, ...]) -> str | None:
+    """Return the value after a matching WHOIS prefix, if present."""
+    lowered = line.lower()
+    for prefix in prefixes:
+        if lowered.startswith(prefix.lower()):
+            value = line[len(prefix) :].strip()
+            if value:
+                return value
+    return None
 
 
 def _parse_whois_output(raw: str) -> dict[str, str | None]:
@@ -98,12 +112,9 @@ def _parse_whois_output(raw: str) -> dict[str, str | None]:
         for field_key, prefixes in _WHOIS_FIELD_MAP.items():
             if result[field_key] is not None:
                 continue
-            for prefix in prefixes:
-                if stripped.lower().startswith(prefix.lower()):
-                    value: str = stripped[len(prefix) :].strip()
-                    if value:
-                        result[field_key] = value
-                        break
+            value = _extract_whois_field(stripped, prefixes)
+            if value is not None:
+                result[field_key] = value
 
     return result
 
@@ -130,8 +141,8 @@ def whois_domain_lookup(domain: str) -> list[dict[str, str]]:
     """
     try:
         info = whois.whois(domain)
-    except Exception as e:
-        return [{"error": f"Error fetching WHOIS for {domain}: {e}"}]
+    except Exception as error:
+        return [{"error": f"Error fetching WHOIS for {domain}: {error}"}]
 
     return [{"Field": str(key), "Value": _format_whois_value(value)} for key, value in info.items()]
 
@@ -177,12 +188,12 @@ def whois_lookup(target: str) -> dict[str, str | None]:
                 "type": target_type,
                 "error": "No information found",
             }
-    except Exception as e:
+    except Exception as error:
         logger.exception("Unexpected error during WHOIS lookup for %s", target)
         return {
             "target": target,
             "type": target_type,
-            "error": f"Unexpected error: {e}",
+            "error": f"Unexpected error: {error}",
         }
 
     parsed: dict[str, str | None] = _parse_whois_output(raw)
@@ -190,7 +201,7 @@ def whois_lookup(target: str) -> dict[str, str | None]:
     parsed["type"] = target_type
     parsed["error"] = None
 
-    whois_fields: dict[str, str | None] = {k: parsed[k] for k in _WHOIS_FIELD_MAP}
+    whois_fields: dict[str, str | None] = {key: parsed[key] for key in _WHOIS_FIELD_MAP}
     if not any(whois_fields.values()):
         parsed["error"] = "No information found"
 

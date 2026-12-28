@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from logging import Logger
 from typing import Any
 
-import dns.resolver
+import dns
 from dns.resolver import Answer
 
 from nadzoring.logger import get_logger
@@ -117,6 +117,47 @@ def _join_txt_chunks(line: str) -> str:
     return "".join(parts) if parts else line.strip()
 
 
+def _query_dig(name: str) -> list[str] | None:
+    """Query TXT records with the system ``dig`` command."""
+    try:
+        output: str = subprocess.check_output(
+            ["dig", "+short", "TXT", name],
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            text=True,
+        )
+    except (
+        subprocess.CalledProcessError,
+        FileNotFoundError,
+        subprocess.TimeoutExpired,
+    ):
+        return None
+    return [_join_txt_chunks(line) for line in output.splitlines() if line.strip()]
+
+
+def _query_nslookup(name: str) -> list[str]:
+    """Query TXT records with the system ``nslookup`` command."""
+    try:
+        output = subprocess.check_output(
+            ["nslookup", "-type=TXT", name],
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            text=True,
+        )
+    except (
+        subprocess.CalledProcessError,
+        FileNotFoundError,
+        subprocess.TimeoutExpired,
+    ):
+        return []
+    records: list[str] = []
+    for line in output.splitlines():
+        if "text =" in line.lower():
+            raw: str = line.split("=", 1)[1].strip()
+            records.append(_join_txt_chunks(raw))
+    return records
+
+
 def _query_txt(name: str) -> list[str]:
     """
     Retrieve TXT records for a DNS name.
@@ -135,7 +176,7 @@ def _query_txt(name: str) -> list[str]:
     """
     try:
         answers: Answer = dns.resolver.resolve(name, "TXT", lifetime=5)
-        return [b"".join(r.strings).decode("utf-8", errors="replace") for r in answers]
+        return [b"".join(answer.strings).decode("utf-8", errors="replace") for answer in answers]
     except Exception:
         logger.debug(
             "dnspython TXT lookup failed for %s.\n"
@@ -144,41 +185,10 @@ def _query_txt(name: str) -> list[str]:
             name,
         )
 
-    try:
-        output: str = subprocess.check_output(
-            ["dig", "+short", "TXT", name],
-            stderr=subprocess.DEVNULL,
-            timeout=10,
-            text=True,
-        )
-        return [_join_txt_chunks(line) for line in output.splitlines() if line.strip()]
-    except (
-        subprocess.CalledProcessError,
-        FileNotFoundError,
-        subprocess.TimeoutExpired,
-    ):
-        pass
-
-    try:
-        output = subprocess.check_output(
-            ["nslookup", "-type=TXT", name],
-            stderr=subprocess.DEVNULL,
-            timeout=10,
-            text=True,
-        )
-        records: list[str] = []
-        for line in output.splitlines():
-            if "text =" in line.lower():
-                raw: str = line.split("=", 1)[1].strip()
-                records.append(_join_txt_chunks(raw))
-    except (
-        subprocess.CalledProcessError,
-        FileNotFoundError,
-        subprocess.TimeoutExpired,
-    ):
-        return []
-    else:
-        return records
+    dig_records = _query_dig(name)
+    if dig_records is not None:
+        return dig_records
+    return _query_nslookup(name)
 
 
 def _analyse_spf(domain: str) -> SpfResult:
@@ -194,7 +204,7 @@ def _analyse_spf(domain: str) -> SpfResult:
     """
     result = SpfResult()
     records: list[str] = _query_txt(domain)
-    spf_records: list[str] = [r for r in records if r.startswith("v=spf1")]
+    spf_records: list[str] = [record for record in records if record.startswith("v=spf1")]
 
     if not spf_records:
         result.issues.append("No SPF record found")
@@ -208,7 +218,7 @@ def _analyse_spf(domain: str) -> SpfResult:
     result.record = record
 
     parts: list[str] = record.split()
-    result.mechanisms = [p for p in parts[1:] if not p.startswith("all")]
+    result.mechanisms = [part for part in parts[1:] if not part.startswith("all")]
 
     for part in parts:
         if part in {"-all", "~all", "+all", "?all"} or part == "all":
@@ -220,7 +230,9 @@ def _analyse_spf(domain: str) -> SpfResult:
         result.issues.append("Missing 'all' mechanism")
 
     lookup_count: int = sum(
-        1 for m in result.mechanisms if any(m.startswith(p) for p in ("include:", "a", "mx", "ptr", "exists:"))
+        1
+        for mechanism in result.mechanisms
+        if any(mechanism.startswith(prefix) for prefix in ("include:", "a", "mx", "ptr", "exists:"))
     )
     if lookup_count > 10:
         result.issues.append(f"Exceeds 10 DNS lookup limit ({lookup_count} lookups)")
@@ -244,7 +256,7 @@ def _analyse_dkim(domain: str) -> DkimResult:
     for selector in _DKIM_SELECTORS:
         name: str = f"{selector}._domainkey.{domain}"
         records: list[str] = _query_txt(name)
-        dkim_records: list[str] = [r for r in records if "v=DKIM1" in r or "p=" in r]
+        dkim_records: list[str] = [record for record in records if "v=DKIM1" in record or "p=" in record]
         if dkim_records:
             result.found = True
             result.records[selector] = dkim_records[0]
@@ -312,7 +324,7 @@ def _analyse_dmarc(domain: str) -> DmarcResult:
     result = DmarcResult()
     name: str = f"_dmarc.{domain}"
     records: list[str] = _query_txt(name)
-    dmarc_records: list[str] = [r for r in records if r.startswith("v=DMARC1")]
+    dmarc_records: list[str] = [record for record in records if record.startswith("v=DMARC1")]
 
     if not dmarc_records:
         result.issues.append("No DMARC record found")

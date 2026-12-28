@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import xml.etree.ElementTree as ET
 from typing import Any
 from urllib.parse import urljoin
+from xml.etree import ElementTree as ET
 
 import requests
 
@@ -16,6 +16,7 @@ from nadzoring.utils.timeout import (
 
 _MAX_SITEMAP_BYTES: int = 2_000_000
 _MAX_SITEMAP_URLS: int = 50
+_HTTP_ERROR_THRESHOLD: int = 400
 
 
 def normalize_url(url: str) -> str:
@@ -197,7 +198,9 @@ def _probe_one_method(
         return method, -1, [exc.__class__.__name__]
     allow: list[str] = []
     if method == "OPTIONS":
-        allow = [item.strip().upper() for item in response.headers.get("Allow", "").split(",") if item.strip()]
+        allow_header = response.headers.get("Allow", "")
+        allow_tokens = allow_header.split(",")
+        allow = [token.strip().upper() for token in allow_tokens if token.strip()]
     return method, response.status_code, allow
 
 
@@ -227,7 +230,8 @@ def _xml_locs(text: str) -> tuple[list[str], list[str]]:
         return [], []
     namespace = ""
     if root.tag.startswith("{"):
-        namespace = root.tag.split("}", 1)[0] + "}"
+        prefix = root.tag.split("}", 1)[0]
+        namespace = f"{prefix}}}"
     urls: list[str] = []
     sitemaps: list[str] = []
     for element in root.iter():
@@ -316,7 +320,7 @@ def http_sitemap(
             "sitemap": sitemap_url,
             "url": page_url,
             "status": status,
-            "detail": "ok" if status < 400 else "http error",
+            "detail": "ok" if status < _HTTP_ERROR_THRESHOLD else "http error",
         })
     if not rows:
         rows.append({"sitemap": sitemap_url, "url": "—", "status": "empty", "detail": "no URLs found"})

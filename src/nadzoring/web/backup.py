@@ -84,6 +84,11 @@ _MAX_BACKUP_ARTIFACT_BYTES: int = 5 * 1024 * 1024
 _MAX_BACKUP_ARTIFACTS_BYTES: int = 100 * 1024 * 1024
 _MAX_BACKUP_TOKENS: int = 100
 _MAX_BACKUP_RUNS: int = 10_000
+_MAX_EXPORT_RUNS: int = 1_000_000
+_MAX_TIMESTAMP_LENGTH: int = 64
+_BASE64_SLACK: int = 64
+_DEFAULT_THIRDPARTY_TIMEOUT: float = 30.0
+_PRIVATE_FILE_MODE: int = 0o600
 
 
 def collect_backup(
@@ -120,7 +125,7 @@ def collect_backup(
         "preferences": preferences.to_dict(),
         "pipelines": load_pipelines(settings.pipelines_file),
         "pipeline_versions": load_version_store(settings.pipelines_file),
-        "pipeline_runs": load_runs(settings.pipelines_file, limit=1_000_000),
+        "pipeline_runs": load_runs(settings.pipelines_file, limit=_MAX_EXPORT_RUNS),
         "widgets": [widget.to_dict() for widget in widgets],
         "alerts": alerts,
         "notifications": notifications.public_dict(),
@@ -153,13 +158,9 @@ def _normalise_pipelines(
     for raw in payload:
         if not isinstance(raw, dict):
             raise TypeError("Backup pipeline entries must be objects")
-        if "document" in raw:
-            candidate = raw["document"]
-            if not isinstance(candidate, dict):
-                raise TypeError("Backup pipeline document must be an object")
-            source = candidate
-        else:
-            source = raw
+        source = raw.get("document", raw)
+        if not isinstance(source, dict):
+            raise TypeError("Backup pipeline document must be an object")
         normalised = normalise_pipeline(source, index)
         now = utc_now()
         raw_id = raw.get("id")
@@ -175,6 +176,27 @@ def _normalise_pipelines(
     return pipelines, id_map
 
 
+def _version_record_fields(
+    record: Any,
+    seen_versions: set[int],
+) -> tuple[int, str, dict[str, Any]]:
+    """Validate one stored pipeline version record."""
+    if not isinstance(record, dict):
+        raise TypeError("Backup pipeline version entries must be objects")
+    version = record.get("version")
+    created = record.get("created_at")
+    document = record.get("document")
+    if isinstance(version, bool) or not isinstance(version, int) or version <= 0:
+        raise ValueError("Backup pipeline version number must be a positive integer")
+    if version in seen_versions:
+        raise ValueError(f"Backup contains duplicate pipeline version: {version}")
+    if not isinstance(created, str) or not created.strip() or len(created) > _MAX_TIMESTAMP_LENGTH:
+        raise ValueError("Backup pipeline version created_at is invalid")
+    if not isinstance(document, dict):
+        raise TypeError("Backup pipeline version document must be an object")
+    return version, created.strip(), document
+
+
 def _normalise_version_records(
     records: Any,
     index: dict[str, dict[str, Any]],
@@ -186,23 +208,11 @@ def _normalise_version_records(
     clean_records: list[dict[str, Any]] = []
     seen_versions: set[int] = set()
     for record in records:
-        if not isinstance(record, dict):
-            raise TypeError("Backup pipeline version entries must be objects")
-        version = record.get("version")
-        created = record.get("created_at")
-        document = record.get("document")
-        if isinstance(version, bool) or not isinstance(version, int) or version <= 0:
-            raise ValueError("Backup pipeline version number must be a positive integer")
-        if version in seen_versions:
-            raise ValueError(f"Backup contains duplicate pipeline version: {version}")
-        if not isinstance(created, str) or not created.strip() or len(created) > 64:
-            raise ValueError("Backup pipeline version created_at is invalid")
-        if not isinstance(document, dict):
-            raise TypeError("Backup pipeline version document must be an object")
+        version, created, document = _version_record_fields(record, seen_versions)
         normalised = normalise_pipeline(document, index)
         clean_records.append({
             "version": version,
-            "created_at": created.strip(),
+            "created_at": created,
             "document": export_pipeline_document(normalised),
         })
         seen_versions.add(version)
@@ -294,6 +304,29 @@ def _normalise_runs(payload: Any) -> list[dict[str, Any]]:
     return runs
 
 
+def _valid_artifact_path(raw_path: str) -> bool:
+    """Check that an artifact path is a safe run-id/name pair."""
+    parts = raw_path.split("/")
+    return len(parts) == 2 and bool(
+        _RUN_ID_RE.fullmatch(parts[0]) and _ARTIFACT_NAME_RE.fullmatch(parts[1])
+    )
+
+
+def _decode_artifact(encoded: str, raw_path: str) -> bytes:
+    """Decode and validate one UTF-8 base64 artifact payload."""
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError(f"Backup artifact is not valid base64: {raw_path}") from exc
+    if len(data) > _MAX_BACKUP_ARTIFACT_BYTES:
+        raise ValueError(f"Backup artifact is too large: {raw_path}")
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"Backup artifact is not UTF-8 text: {raw_path}") from exc
+    return data
+
+
 def _normalise_artifacts(payload: Any) -> dict[str, bytes]:
     if not isinstance(payload, dict):
         raise TypeError("Backup artifacts must be an object")
@@ -302,24 +335,14 @@ def _normalise_artifacts(payload: Any) -> dict[str, bytes]:
     for raw_path, encoded in payload.items():
         if not isinstance(raw_path, str) or not isinstance(encoded, str):
             raise TypeError("Backup artifact entries must be path/text pairs")
-        if len(encoded) > (_MAX_BACKUP_ARTIFACT_BYTES * 4) // 3 + 64:
+        if len(encoded) > (_MAX_BACKUP_ARTIFACT_BYTES * 4) // 3 + _BASE64_SLACK:
             raise ValueError(f"Backup artifact is too large: {raw_path}")
-        parts = raw_path.split("/")
-        if len(parts) != 2 or not _RUN_ID_RE.fullmatch(parts[0]) or not _ARTIFACT_NAME_RE.fullmatch(parts[1]):
+        if not _valid_artifact_path(raw_path):
             raise ValueError(f"Backup contains an invalid artifact path: {raw_path}")
-        try:
-            data = base64.b64decode(encoded, validate=True)
-        except (binascii.Error, ValueError) as exc:
-            raise ValueError(f"Backup artifact is not valid base64: {raw_path}") from exc
-        if len(data) > _MAX_BACKUP_ARTIFACT_BYTES:
-            raise ValueError(f"Backup artifact is too large: {raw_path}")
+        data = _decode_artifact(encoded, raw_path)
         total_bytes += len(data)
         if total_bytes > _MAX_BACKUP_ARTIFACTS_BYTES:
             raise ValueError("Backup artifacts exceed the total size limit")
-        try:
-            data.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise ValueError(f"Backup artifact is not UTF-8 text: {raw_path}") from exc
         files[raw_path] = data
     return files
 
@@ -346,6 +369,29 @@ def _normalise_notifications(
     return update_notification_config(NotificationConfig(), notification_input)
 
 
+def _normalise_alerts(alerts_raw: Any) -> list[dict[str, Any]]:
+    """Validate and construct alert records from a backup payload."""
+    if not isinstance(alerts_raw, list):
+        raise TypeError("Backup alerts must be a list")
+    if len(alerts_raw) > MAX_ALERTS:
+        raise ValueError(f"Backup contains more than {MAX_ALERTS} alerts")
+    alerts: list[dict[str, Any]] = []
+    for raw in alerts_raw:
+        if not isinstance(raw, dict):
+            raise TypeError("Backup alert entries must be objects")
+        migrated = migrate_legacy_alert(raw) or raw
+        clean = {
+            key: migrated[key]
+            for key in (
+                "name", "kind", "target", "threshold", "enabled", "notify_telegram",
+                "cooldown_seconds", "severity", "operator", "description",
+            )
+            if key in migrated
+        }
+        alerts.append(create_alert(clean, alerts))
+    return alerts
+
+
 def validate_backup(
     payload: Any,
     *,
@@ -365,35 +411,17 @@ def validate_backup(
         default_preferences(run_timeout=settings.run_timeout),
         migrate_preferences_payload(preferences_raw),
     )
-    alerts_raw = payload.get("alerts", [])
-    if not isinstance(alerts_raw, list):
-        raise TypeError("Backup alerts must be a list")
-    if len(alerts_raw) > MAX_ALERTS:
-        raise ValueError(f"Backup contains more than {MAX_ALERTS} alerts")
-    alerts: list[dict[str, Any]] = []
-    for raw in alerts_raw:
-        if not isinstance(raw, dict):
-            raise TypeError("Backup alert entries must be objects")
-        migrated = migrate_legacy_alert(raw) or raw
-        clean = {
-            key: migrated[key]
-            for key in (
-                "name", "kind", "target", "threshold", "enabled", "notify_telegram",
-                "cooldown_seconds", "severity", "operator", "description",
-            )
-            if key in migrated
-        }
-        alerts.append(create_alert(clean, alerts))
+    alerts = _normalise_alerts(payload.get("alerts", []))
     notifications = _normalise_notifications(
         payload.get("notifications", {}),
         current_notifications,
     )
-    thirdparty_raw = payload.get("thirdparty", {"tools": [], "default_timeout": 30.0})
+    thirdparty_raw = payload.get("thirdparty", {"tools": [], "default_timeout": _DEFAULT_THIRDPARTY_TIMEOUT})
     if not isinstance(thirdparty_raw, dict):
         raise TypeError("Backup thirdparty must be an object")
     thirdparty_tools, thirdparty_timeout = validate_editor_payload({
         "tools": thirdparty_raw.get("tools", []),
-        "default_timeout": thirdparty_raw.get("default_timeout", 30.0),
+        "default_timeout": thirdparty_raw.get("default_timeout", _DEFAULT_THIRDPARTY_TIMEOUT),
     })
     pipelines, id_map = _normalise_pipelines(payload.get("pipelines", []), entries)
     return {
@@ -441,7 +469,7 @@ def _restore_snapshot(path: Path, content: bytes | None) -> None:
     if content is None:
         path.unlink(missing_ok=True)
         return
-    atomic_write_text(path, content.decode("utf-8"), mode=0o600)
+    atomic_write_text(path, content.decode("utf-8"), mode=_PRIVATE_FILE_MODE)
 
 
 def _read_artifacts_snapshot(root: Path) -> dict[str, bytes]:
@@ -460,7 +488,7 @@ def _restore_artifacts_snapshot(root: Path, snapshot: dict[str, bytes]) -> None:
     if root.exists():
         shutil.rmtree(root)
     for relative, content in snapshot.items():
-        atomic_write_text(root / relative, content.decode("utf-8"), mode=0o600)
+        atomic_write_text(root / relative, content.decode("utf-8"), mode=_PRIVATE_FILE_MODE)
 
 
 def _write_backup_state(
@@ -493,7 +521,7 @@ def _write_backup_state(
             aad=f"artifact:{run_id}:{name}",
             encrypted=encrypt,
         )
-        atomic_write_text(root / run_id / name, encoded.decode("utf-8"), mode=0o600)
+        atomic_write_text(root / run_id / name, encoded.decode("utf-8"), mode=_PRIVATE_FILE_MODE)
 
 
 def persist_backup(validated: dict[str, Any], *, settings: Any, config_file: str | Path | None = None) -> None:

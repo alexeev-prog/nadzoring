@@ -1,11 +1,12 @@
 """HTTP security header analysis."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from logging import Logger
+from types import MappingProxyType
 from typing import Any
 
 import requests
-from requests import Response
 
 from nadzoring.logger import get_logger
 from nadzoring.security.errors import HTTPHeaderError
@@ -17,7 +18,7 @@ from nadzoring.utils.timeout import (
 
 logger: Logger = get_logger(__name__)
 
-_SECURITY_HEADERS: dict[str, str] = {
+_SECURITY_HEADERS: Mapping[str, str] = MappingProxyType({
     "Strict-Transport-Security": "hsts",
     "Content-Security-Policy": "csp",
     "X-Content-Type-Options": "x_content_type_options",
@@ -29,20 +30,20 @@ _SECURITY_HEADERS: dict[str, str] = {
     "Cross-Origin-Opener-Policy": "coop",
     "Cross-Origin-Resource-Policy": "corp",
     "Cache-Control": "cache_control",
-}
-
-_DEPRECATED_HEADERS: frozenset[str] = frozenset({
-    "X-XSS-Protection",
-    "Expect-CT",
 })
 
-_LEAK_HEADERS: frozenset[str] = frozenset({
+_DEPRECATED_HEADERS: frozenset[str] = frozenset((
+    "X-XSS-Protection",
+    "Expect-CT",
+))
+
+_LEAK_HEADERS: frozenset[str] = frozenset((
     "Server",
     "X-Powered-By",
     "X-AspNet-Version",
     "X-AspNetMvc-Version",
     "X-Generator",
-})
+))
 
 
 @dataclass
@@ -90,7 +91,20 @@ def _score_headers(present: dict[str, str], missing: list[str]) -> int:
     return round((len(present) / total) * 100)
 
 
-def _analyse_response(url: str, response: Response) -> HeaderAnalysis:
+def _request_error(exc: requests.exceptions.RequestException) -> HTTPHeaderError:
+    """Map a requests exception to a stable error message."""
+    if isinstance(exc, requests.exceptions.Timeout):
+        return "Request timeout"
+    if isinstance(exc, requests.exceptions.SSLError):
+        return "SSL verification failed"
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        return "Connection refused"
+    if isinstance(exc, requests.exceptions.TooManyRedirects):
+        return "Too many redirects"
+    return "Invalid URL"
+
+
+def _analyse_response(url: str, response: requests.Response) -> HeaderAnalysis:
     """Parse a ``requests`` response object into a ``HeaderAnalysis``.
 
     Args:
@@ -100,21 +114,27 @@ def _analyse_response(url: str, response: Response) -> HeaderAnalysis:
     Returns:
         Populated ``HeaderAnalysis`` instance.
     """
-    headers_lower: dict[str, str] = {k.lower(): v for k, v in response.headers.items()}
+    headers_lower: dict[str, str] = {key.lower(): value for key, value in response.headers.items()}
 
     present: dict[str, str] = {}
     missing: list[str] = []
 
-    for header in _SECURITY_HEADERS:
-        value: str | None = headers_lower.get(header.lower())
-        if value is not None:
-            present[header] = value
+    for security_header in _SECURITY_HEADERS:
+        value: str | None = headers_lower.get(security_header.lower())
+        if value is None:
+            missing.append(security_header)
         else:
-            missing.append(header)
+            present[security_header] = value
 
-    deprecated: list[str] = [h for h in _DEPRECATED_HEADERS if h.lower() in headers_lower]
+    deprecated: list[str] = [
+        deprecated_header for deprecated_header in _DEPRECATED_HEADERS if deprecated_header.lower() in headers_lower
+    ]
 
-    leaking: dict[str, str] = {h: headers_lower[h.lower()] for h in _LEAK_HEADERS if h.lower() in headers_lower}
+    leaking: dict[str, str] = {
+        leak_header: headers_lower[leak_header.lower()]
+        for leak_header in _LEAK_HEADERS
+        if leak_header.lower() in headers_lower
+    }
 
     score: int = _score_headers(present, missing)
 
@@ -180,7 +200,7 @@ def check_http_security_headers(
     try:
         # Wrap the network call with lifetime timeout
         with timeout_context(timeout_config):
-            response: Response = requests.get(
+            response: requests.Response = requests.get(
                 url,
                 timeout=(timeout_config.connect, timeout_config.read),
                 verify=verify_ssl,
@@ -190,21 +210,13 @@ def check_http_security_headers(
     except OperationTimeoutError:
         logger.warning("Operation lifetime timeout exceeded for %s", url)
         analysis = HeaderAnalysis(url=url, error="Operation lifetime timeout")
-    except requests.exceptions.Timeout:
-        logger.warning("Request timeout for %s", url)
-        analysis = HeaderAnalysis(url=url, error="Request timeout")
-    except requests.exceptions.SSLError:
-        logger.warning("SSL verification failed for %s", url)
-        analysis = HeaderAnalysis(url=url, error="SSL verification failed")
-    except requests.exceptions.ConnectionError:
-        logger.warning("Connection refused for %s", url)
-        analysis = HeaderAnalysis(url=url, error="Connection refused")
-    except requests.exceptions.TooManyRedirects:
-        logger.warning("Too many redirects for %s", url)
-        analysis = HeaderAnalysis(url=url, error="Too many redirects")
     except requests.exceptions.RequestException as exc:
-        logger.warning("Request failed for %s: %s", url, exc)
-        analysis = HeaderAnalysis(url=url, error="Invalid URL")
+        error = _request_error(exc)
+        if error == "Invalid URL":
+            logger.warning("Request failed for %s: %s", url, exc)
+        else:
+            logger.warning("%s for %s", error, url)
+        analysis = HeaderAnalysis(url=url, error=error)
 
     return {
         "url": analysis.url,

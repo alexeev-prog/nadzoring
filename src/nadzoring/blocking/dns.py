@@ -7,13 +7,16 @@ when the system path returns a known sinkhole address.
 """
 
 import ipaddress
+from collections.abc import Mapping
 from logging import Logger
 from time import perf_counter
+from types import MappingProxyType
 from typing import Any
 
-import dns.exception
-import dns.resolver
+import dns
 import requests
+from dns import exception as dns_exception
+from dns import resolver as dns_resolver
 
 from nadzoring.blocking.constants import (
     _BLOCK_PAGE_NETWORKS,
@@ -37,23 +40,34 @@ from nadzoring.utils.timeout import (
 
 logger: Logger = get_logger(__name__)
 
-_BLOCK_NETWORKS_BY_VERSION: dict[int, tuple[Any, ...]] = {
+_BLOCK_NETWORKS_BY_VERSION: Mapping[int, tuple[Any, ...]] = MappingProxyType({
     4: tuple(network for network in (*_SINKHOLE_NETWORKS, *_BLOCK_PAGE_NETWORKS) if network.version == 4),
     6: tuple(network for network in (*_SINKHOLE_NETWORKS, *_BLOCK_PAGE_NETWORKS) if network.version == 6),
-}
+})
 
 _DOH_TIMEOUT_FALLBACK: float = 10.0
 
 
-def _empty_probe(source: str) -> DnsProbe:
-    """Return an empty failed probe placeholder."""
+def _probe_result(
+    source: str,
+    records: list[str],
+    status: str,
+    error: str | None,
+    duration_ms: float | None,
+) -> DnsProbe:
+    """Build a structured DNS probe result."""
     return {
         "source": source,
-        "records": [],
-        "status": "error",
-        "error": None,
-        "duration_ms": None,
+        "records": records,
+        "status": status,
+        "error": error,
+        "duration_ms": duration_ms,
     }
+
+
+def _empty_probe(source: str) -> DnsProbe:
+    """Return an empty failed probe placeholder."""
+    return _probe_result(source, [], "error", None, None)
 
 
 def _deduplicate(values: list[str]) -> list[str]:
@@ -79,6 +93,18 @@ def is_sinkhole_ip(value: str) -> bool:
     return any(address in network for network in networks)
 
 
+def _query_failure(domain: str, record_type: str, exc: Exception) -> tuple[list[str], str]:
+    """Classify a dnspython failure into a structured token."""
+    if isinstance(exc, dns_resolver.NXDOMAIN):
+        return [], "nxdomain"
+    if isinstance(exc, dns_resolver.NoAnswer):
+        return [], "no_records"
+    if isinstance(exc, dns_exception.Timeout):
+        return [], "timeout"
+    logger.debug("DNS query failed for %s/%s: %s", domain, record_type, exc)
+    return [], "error"
+
+
 def _query_type(resolver: Any, domain: str, record_type: str, lifetime: float) -> tuple[list[str], str | None]:
     """Query one record type and classify the failure.
 
@@ -94,15 +120,8 @@ def _query_type(resolver: Any, domain: str, record_type: str, lifetime: float) -
     """
     try:
         answer = resolver.resolve(domain, record_type, lifetime=lifetime)
-    except dns.resolver.NXDOMAIN:
-        return [], "nxdomain"
-    except dns.resolver.NoAnswer:
-        return [], "no_records"
-    except dns.exception.Timeout:
-        return [], "timeout"
-    except dns.exception.DNSException as exc:
-        logger.debug("DNS query failed for %s/%s: %s", domain, record_type, exc)
-        return [], "error"
+    except dns_exception.DNSException as exc:
+        return _query_failure(domain, record_type, exc)
     return [str(item).rstrip(".") for item in answer], None
 
 
@@ -136,21 +155,9 @@ def _probe_with_resolver(
             failure = error
     duration = round((perf_counter() - start) * 1000, 2)
     if records:
-        return {
-            "source": source,
-            "records": _deduplicate(records),
-            "status": "ok",
-            "error": None,
-            "duration_ms": duration,
-        }
+        return _probe_result(source, _deduplicate(records), "ok", None, duration)
     status = failure or "no_records"
-    return {
-        "source": source,
-        "records": [],
-        "status": status,
-        "error": status,
-        "duration_ms": duration,
-    }
+    return _probe_result(source, [], status, status, duration)
 
 
 def _system_resolver(nameserver: str | None) -> Any:
@@ -190,7 +197,7 @@ def _query_udp(domain: str, resolvers: tuple[str, ...], timeout_config: TimeoutC
     """
     last: DnsProbe = _empty_probe("udp:none")
     for nameserver in resolvers:
-        resolver = dns.resolver.Resolver(configure=False)
+        resolver = dns_resolver.Resolver(configure=False)
         resolver.nameservers = [nameserver]
         resolver.timeout = timeout_config.read
         resolver.lifetime = timeout_config.lifetime
@@ -269,7 +276,7 @@ def _query_doh(domain: str, timeout_config: TimeoutConfig, endpoint: str) -> Dns
     start = perf_counter()
     records: list[str] = []
     failure: str | None = None
-    endpoints = (endpoint, FALLBACK_DOH_URL) if endpoint != FALLBACK_DOH_URL else (endpoint,)
+    endpoints = (endpoint,) if endpoint == FALLBACK_DOH_URL else (endpoint, FALLBACK_DOH_URL)
     for candidate in endpoints:
         records = []
         failure = None
@@ -285,21 +292,9 @@ def _query_doh(domain: str, timeout_config: TimeoutConfig, endpoint: str) -> Dns
             break
     duration = round((perf_counter() - start) * 1000, 2)
     if records:
-        return {
-            "source": "doh",
-            "records": _deduplicate(records),
-            "status": "ok",
-            "error": None,
-            "duration_ms": duration,
-        }
+        return _probe_result("doh", _deduplicate(records), "ok", None, duration)
     status = failure or "no_records"
-    return {
-        "source": "doh",
-        "records": [],
-        "status": status,
-        "error": status,
-        "duration_ms": duration,
-    }
+    return _probe_result("doh", [], status, status, duration)
 
 
 def _classify_dns(system: DnsProbe, control: DnsProbe, doh: DnsProbe) -> LayerReport:
@@ -313,15 +308,19 @@ def _classify_dns(system: DnsProbe, control: DnsProbe, doh: DnsProbe) -> LayerRe
     Returns:
         Layer report with the inferred DNS status.
     """
+    system_status = system["status"]
     control_probe = doh if doh["status"] == "ok" else control
+    control_status = control_probe["status"]
     control_records = control_probe["records"]
-    sinkholes = [record for record in system["records"] if is_sinkhole_ip(record)]
-    shared = sorted(set(system["records"]) & set(control_records))
+    system_records = system["records"]
+    system_text = ", ".join(system_records)
+    control_text = ", ".join(control_records)
+    sinkholes = [record for record in system_records if is_sinkhole_ip(record)]
+    shared = sorted(set(system_records) & set(control_records))
 
-    if system["status"] == "ok" and control_probe["status"] == "ok":
+    if system_status == "ok" and control_status == "ok":
         if sinkholes and any(not is_sinkhole_ip(record) for record in control_records):
             sinkhole_text = ", ".join(sinkholes)
-            control_text = ", ".join(control_records)
             return _layer(
                 "blocked",
                 "dns_sinkhole",
@@ -329,8 +328,6 @@ def _classify_dns(system: DnsProbe, control: DnsProbe, doh: DnsProbe) -> LayerRe
                 "high",
             )
         if not shared:
-            system_text = ", ".join(system["records"])
-            control_text = ", ".join(control_records)
             return _layer(
                 "suspicious",
                 "dns_divergent",
@@ -338,28 +335,29 @@ def _classify_dns(system: DnsProbe, control: DnsProbe, doh: DnsProbe) -> LayerRe
                 "Geolocation or CDN routing may explain the difference.",
                 "low",
             )
-        return _layer("ok", "dns_consistent", f"System and control DNS agree on {', '.join(shared)}.", "high")
+        shared_text = ", ".join(shared)
+        return _layer("ok", "dns_consistent", f"System and control DNS agree on {shared_text}.", "high")
 
-    if system["status"] != "ok" and control_probe["status"] == "ok":
+    if system_status != "ok" and control_status == "ok":
         return _layer(
             "blocked",
             "dns_blocked",
-            f"System DNS failed with {system['status']}; control DNS returned {', '.join(control_records)}.",
+            f"System DNS failed with {system_status}; control DNS returned {control_text}.",
             "high",
         )
 
-    if system["status"] == "ok":
+    if system_status == "ok":
         return _layer(
             "inconclusive",
             "dns_unverified",
-            f"System DNS returned {', '.join(system['records'])}, but no control resolver answered.",
+            f"System DNS returned {system_text}, but no control resolver answered.",
             "low",
         )
 
     return _layer(
         "inconclusive",
         "dns_unresolvable",
-        f"Neither system DNS nor control DNS resolved the name (system: {system['status']}).",
+        f"Neither system DNS nor control DNS resolved the name (system: {system_status}).",
         "low",
     )
 
@@ -410,7 +408,7 @@ def check_dns(
     empty = _empty_probe("none")
 
     if not domain:
-        layer = _layer("error", "dns_invalid", "Domain name is empty.", "high", 0.0)
+        layer = _layer("error", "dns_invalid", "Domain name is empty.", "high", float(0))
         return {
             "layer": layer,
             "domain": domain,
@@ -423,14 +421,14 @@ def check_dns(
         }
 
     if is_ip_address(domain):
-        literal: DnsProbe = {
-            "source": "literal",
-            "records": [domain],
-            "status": "ok",
-            "error": None,
-            "duration_ms": 0.0,
-        }
-        layer = _layer("ok", "dns_literal", f"{domain} is an IP literal; DNS lookup is not required.", "high", 0.0)
+        literal: DnsProbe = _probe_result("literal", [domain], "ok", None, float(0))
+        layer = _layer(
+            "ok",
+            "dns_literal",
+            f"{domain} is an IP literal; DNS lookup is not required.",
+            "high",
+            float(0),
+        )
         return {
             "layer": layer,
             "domain": domain,
@@ -466,8 +464,9 @@ def check_dns(
     sinkholes = [record for record in system["records"] if is_sinkhole_ip(record)]
     shared = sorted(set(system["records"]) & set(doh["records"] or control["records"]))
     control_records = doh["records"] if doh["status"] == "ok" else control["records"]
+    system_records = system["records"] if system["status"] == "ok" else []
     transport = _deduplicate(
-        [record for record in (system["records"] if system["status"] == "ok" else []) if not is_sinkhole_ip(record)]
+        [record for record in system_records if not is_sinkhole_ip(record)]
         or [record for record in control_records if not is_sinkhole_ip(record)]
     )
     return {

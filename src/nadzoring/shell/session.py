@@ -46,16 +46,17 @@ class ShellSession:
         """Handle shell built-ins or invoke Click without terminating the process."""
         if not args:
             return True
-        if args[0] in {"exit", "quit", "clear"}:
+        first = args[0]
+        if first in {"exit", "quit", "clear"}:
             if len(args) != 1:
-                raise click.UsageError(f"{args[0]} does not accept arguments.")
-            if args[0] == "clear":
+                raise click.UsageError(f"{first} does not accept arguments.")
+            if first == "clear":
                 click.clear()
                 return True
             return False
-        if args[0] == "set":
+        if first == "set":
             return self._set_output(args)
-        if args[0] == "help":
+        if first == "help":
             args = [*args[1:], "--help"]
         if any(arg in {"-i", "--interactive"} for arg in args[:1]):
             raise click.UsageError("Already in an interactive shell.")
@@ -72,7 +73,8 @@ class ShellSession:
         """Validate output using the same choices as the CLI."""
         choices = _output_choices(self.command)
         if len(args) != 3 or args[1] != "output" or args[2] not in choices:
-            raise click.UsageError(f"Usage: set output {{{'|'.join(choices)}}}")
+            joined_choices = "|".join(choices)
+            raise click.UsageError(f"Usage: set output {{{joined_choices}}}")
         self.output = args[2]
         return True
 

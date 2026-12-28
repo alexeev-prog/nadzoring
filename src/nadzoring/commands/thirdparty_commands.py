@@ -11,6 +11,8 @@ from nadzoring.thirdparty.core import run_tool, tool_status
 from nadzoring.thirdparty.models import MAX_THIRD_PARTY_TIMEOUT, ToolDefinition, find_tool
 from nadzoring.utils.decorators import common_cli_options
 
+_MIN_TIMEOUT: float = 0.01
+
 
 @click.group(name="thirdparty")
 def thirdparty_group() -> None:
@@ -65,11 +67,12 @@ def show_tool(tool_name: str) -> list[dict[str, Any]]:
 @click.argument("tool_name", required=False)
 def check_tools(tool_name: str | None) -> list[dict[str, Any]]:
     """Check whether configured external executables are available."""
-    if tool_name is not None:
-        tool, default_timeout = _require_tool(tool_name)
-        selected: tuple[ToolDefinition, ...] = (tool,)
-    else:
+    selected: tuple[ToolDefinition, ...]
+    if tool_name is None:
         selected, default_timeout = _active_tools()
+    else:
+        tool, default_timeout = _require_tool(tool_name)
+        selected = (tool,)
     rows: list[dict[str, Any]] = []
     for tool in selected:
         status = tool_status(tool, default_timeout=default_timeout)
@@ -92,7 +95,7 @@ def check_tools(tool_name: str | None) -> list[dict[str, Any]]:
 @click.option("--preset", default=None, help="Named argument preset from the tool configuration.")
 @click.option(
     "--timeout",
-    type=click.FloatRange(0.01, MAX_THIRD_PARTY_TIMEOUT),
+    type=click.FloatRange(_MIN_TIMEOUT, MAX_THIRD_PARTY_TIMEOUT),
     default=None,
     help=f"Execution timeout in seconds (default: tool config or 30, max {MAX_THIRD_PARTY_TIMEOUT:g}).",
 )

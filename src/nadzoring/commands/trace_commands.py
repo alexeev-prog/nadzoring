@@ -10,6 +10,8 @@ from nadzoring.network_base.site_trace import trace_site
 from nadzoring.utils.decorators import common_cli_options
 from nadzoring.utils.timeout import TimeoutConfig
 
+_DEFAULT_MAX_HOPS = 20
+
 
 @click.group(name="trace")
 def trace_group() -> None:
@@ -19,7 +21,7 @@ def trace_group() -> None:
 @trace_group.command(name="site")
 @common_cli_options(include_quiet=True, include_timeout=True)
 @click.argument("targets", nargs=-1, required=True)
-@click.option("--max-hops", type=int, default=20, show_default=True)
+@click.option("--max-hops", type=int, default=_DEFAULT_MAX_HOPS, show_default=True)
 @click.option("--per-hop-timeout", type=float, default=1.0, show_default=True)
 @click.option("--sudo", "use_sudo", is_flag=True, help="Run traceroute with sudo on Linux.")
 def trace_site_command(

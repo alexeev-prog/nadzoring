@@ -9,7 +9,10 @@ import os
 import re
 import signal
 import sys
+from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
+from functools import partial
 from time import perf_counter
 from typing import Any
 
@@ -20,12 +23,12 @@ _MAX_OUTPUT: int = 2_000_000
 _MIN_TIMEOUT: float = 1.0
 _MAX_TIMEOUT: float = 600.0
 _DEFAULT_TIMEOUT: float = 120.0
-_CYCLE_SAFE_COMMANDS: frozenset[str] = frozenset({
+_CYCLE_SAFE_COMMANDS: frozenset[str] = frozenset((
     "block status",
     "core version",
     "core changelog",
-})
-_IGNORED_PARAMS: frozenset[str] = frozenset({
+))
+_IGNORED_PARAMS: frozenset[str] = frozenset((
     "watch",
     "output",
     "save",
@@ -33,9 +36,10 @@ _IGNORED_PARAMS: frozenset[str] = frozenset({
     "proxy",
     "quiet",
     "verbose",
-})
+))
 _INT_TEXT = re.compile(r"^[+-]?\d+$")
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_ANSI_SUB: Callable[[str], str] = partial(_ANSI_ESCAPE.sub, "")
 _JSON_START = re.compile(r"^[{\[]", re.MULTILINE)
 _PROGRESS_MARKERS = ("%|", "it/s", "url/s", "target/s", "domain/s", "query/s", "port/s", "host/s", "ip/s")
 _ERROR_SUMMARY_LIMIT: int = 400
@@ -169,32 +173,24 @@ def _append_cycles(argv: list[str], param: dict[str, Any], value: Any, *, safe: 
 
 def _validate_choice(param: dict[str, Any], raw: Any) -> str:
     """Validate a Click choice value."""
+    name = str(param["name"])
     choices = [str(choice) for choice in param["type"].get("choices", [])]
+    options = ", ".join(choices)
     text = str(raw)
     if param["type"].get("case_sensitive", True):
         if text in choices:
             return text
-        raise ValueError(f"{param['name']} must be one of: {', '.join(choices)}")
+        raise ValueError(f"{name} must be one of: {options}")
     lowered = text.lower()
     match = next((choice for choice in choices if choice.lower() == lowered), None)
     if match is None:
-        raise ValueError(f"{param['name']} must be one of: {', '.join(choices)}")
+        raise ValueError(f"{name} must be one of: {options}")
     return match
-
-
-def _check_bounds(param: dict[str, Any], value: int | float) -> None:
-    """Validate a numeric value against optional Click range bounds."""
-    minimum = param["type"].get("min")
-    maximum = param["type"].get("max")
-    if minimum is not None and value < minimum:
-        raise ValueError(f"{param['name']} must be at least {minimum}")
-    if maximum is not None and value > maximum:
-        raise ValueError(f"{param['name']} must be at most {maximum}")
 
 
 def _parse_int(param: dict[str, Any], raw: Any) -> int:
     """Validate and coerce one integer value."""
-    name = param["name"]
+    name = str(param["name"])
     if isinstance(raw, bool | dict | list):
         raise TypeError(f"{name} must be an integer")
     if isinstance(raw, int):
@@ -205,13 +201,18 @@ def _parse_int(param: dict[str, Any], raw: Any) -> int:
         value = int(raw.strip())
     else:
         raise ValueError(f"{name} must be an integer")
-    _check_bounds(param, value)
+    minimum = param["type"].get("min")
+    maximum = param["type"].get("max")
+    if minimum is not None and value < minimum:
+        raise ValueError(f"{name} must be at least {minimum}")
+    if maximum is not None and value > maximum:
+        raise ValueError(f"{name} must be at most {maximum}")
     return value
 
 
 def _parse_float(param: dict[str, Any], raw: Any) -> float:
     """Validate and coerce one float value."""
-    name = param["name"]
+    name = str(param["name"])
     if isinstance(raw, bool | dict | list):
         raise TypeError(f"{name} must be a number")
     if isinstance(raw, int | float):
@@ -225,12 +226,18 @@ def _parse_float(param: dict[str, Any], raw: Any) -> float:
         raise TypeError(f"{name} must be a number")
     if not math.isfinite(value):
         raise ValueError(f"{name} must be a finite number")
-    _check_bounds(param, value)
+    minimum = param["type"].get("min")
+    maximum = param["type"].get("max")
+    if minimum is not None and value < minimum:
+        raise ValueError(f"{name} must be at least {minimum}")
+    if maximum is not None and value > maximum:
+        raise ValueError(f"{name} must be at most {maximum}")
     return value
 
 
 def _validate_scalar(param: dict[str, Any], raw: Any) -> Any:
     """Validate and coerce one scalar value for a Click parameter."""
+    name = str(param["name"])
     kind = param["type"]["kind"]
     if kind == "choice":
         return _validate_choice(param, raw)
@@ -246,9 +253,9 @@ def _validate_scalar(param: dict[str, Any], raw: Any) -> Any:
             return True
         if text in {"0", "false", "no", "off"}:
             return False
-        raise ValueError(f"{param['name']} must be a boolean")
+        raise ValueError(f"{name} must be a boolean")
     if isinstance(raw, dict | list | tuple):
-        raise TypeError(f"{param['name']} must be a string")
+        raise TypeError(f"{name} must be a string")
     return str(raw).strip()
 
 
@@ -280,7 +287,9 @@ def _normalise_param(param: dict[str, Any], raw: Any) -> tuple[bool, Any]:
     name = str(param["name"])
     if param["is_flag"]:
         return True, _is_flag_value(raw)
-    if raw is None or (isinstance(raw, str) and not raw.strip()) or (isinstance(raw, list | tuple) and not raw):
+    is_blank_string = isinstance(raw, str) and not raw.strip()
+    is_empty_collection = isinstance(raw, list | tuple) and not raw
+    if raw is None or is_blank_string or is_empty_collection:
         if param["required"]:
             raise ValueError(f"Missing required parameter: {name}")
         return False, None
@@ -323,8 +332,7 @@ def validate_values(entry: dict[str, Any], values: dict[str, Any] | None) -> dic
         if key not in known:
             raise ValueError(f"Unknown parameter for {entry['id']}: {key}")
     normalised: dict[str, Any] = {}
-    for param in entry["params"]:
-        name = str(param["name"])
+    for name, param in known.items():
         if param.get("hidden") or name in _IGNORED_PARAMS:
             continue
         present, value = _normalise_param(param, raw_values.get(name))
@@ -359,9 +367,9 @@ def build_argv(
     """
     form = values or {}
     argv = [python_executable or sys.executable, "-m", "nadzoring", *entry["path"]]
+    params = {str(param["name"]): param for param in entry["params"]}
 
-    for param in entry["params"]:
-        name = str(param["name"])
+    for name, param in params.items():
         if name in _IGNORED_PARAMS or param.get("hidden"):
             continue
         value = form.get(name)
@@ -380,34 +388,22 @@ def build_argv(
         if not entry.get("supports_save"):
             raise ValueError(f"Command {entry['id']} cannot save output")
         argv.extend(["--save", str(save_path)])
-    _append_common_flags(argv, entry)
+    common_flags = (("quiet", "--quiet"), ("no_color", "--no-color"))
+    argv.extend(flag for flag_name, flag in common_flags if flag_name in params)
     return argv
-
-
-def _append_common_flags(argv: list[str], entry: dict[str, Any]) -> None:
-    """Append hidden web-safe flags supported by the command."""
-    names = {param["name"] for param in entry["params"]}
-    if "quiet" in names:
-        argv.append("--quiet")
-    if "no_color" in names:
-        argv.append("--no-color")
 
 
 def _trim(text: str, limit: int = _MAX_OUTPUT) -> str:
     """Bound captured output size."""
     if len(text) <= limit:
         return text
-    return text[:limit] + "\n... output truncated ..."
-
-
-def _strip_ansi_python(text: str) -> str:
-    """Remove ANSI escape sequences with the pure-Python fallback."""
-    return _ANSI_ESCAPE.sub("", text)
+    truncated = text[:limit]
+    return f"{truncated}\n... output truncated ..."
 
 
 def _strip_ansi(text: str) -> str:
     """Remove ANSI escape sequences using the native helper when available."""
-    return dispatch("strip_ansi", _strip_ansi_python, text)
+    return dispatch("strip_ansi", _ANSI_SUB, text)
 
 
 def _error_summary(stderr: str, exit_code: int | None) -> str:
@@ -416,10 +412,11 @@ def _error_summary(stderr: str, exit_code: int | None) -> str:
     lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
     meaningful = [line for line in lines if not any(marker in line for marker in _PROGRESS_MARKERS)]
     if not meaningful:
-        return f"Exited with code {exit_code}" if exit_code is not None else "Command failed"
+        return "Command failed" if exit_code is None else f"Exited with code {exit_code}"
     summary = meaningful[-1]
     if len(summary) > _ERROR_SUMMARY_LIMIT:
-        summary = summary[:_ERROR_SUMMARY_LIMIT].rstrip() + "…"
+        trimmed = summary[:_ERROR_SUMMARY_LIMIT].rstrip()
+        summary = f"{trimmed}…"
     return summary
 
 
@@ -428,10 +425,8 @@ def _parse_json(text: str) -> Any:
     stripped = text.strip()
     if not stripped:
         return None
-    try:
+    with suppress(json.JSONDecodeError):
         return json.loads(stripped)
-    except json.JSONDecodeError:
-        pass
     decoder = json.JSONDecoder()
     for match in _JSON_START.finditer(text):
         index = match.start()
@@ -455,7 +450,7 @@ def _is_failure(command_id: str, exit_code: int) -> bool:
 def _timeout_value(value: Any) -> float:
     """Clamp a requested timeout into the supported range."""
     try:
-        requested = float(value) if value is not None else _DEFAULT_TIMEOUT
+        requested = _DEFAULT_TIMEOUT if value is None else float(value)
     except (TypeError, ValueError):
         requested = _DEFAULT_TIMEOUT
     return min(_MAX_TIMEOUT, max(_MIN_TIMEOUT, requested))
@@ -473,6 +468,26 @@ def _kill_process(process: Any) -> None:
             return
     else:
         process.kill()
+
+
+async def _wait_process(
+    process: Any,
+    timeout: float | None,
+) -> tuple[str, str, int | None, bool]:
+    """Wait for a process, killing it on timeout and returning trimmed output."""
+    timed_out = False
+    try:
+        stdout_bytes, stderr_bytes = await asyncio.wait_for(
+            process.communicate(),
+            timeout=_timeout_value(timeout),
+        )
+    except TimeoutError:
+        timed_out = True
+        _kill_process(process)
+        stdout_bytes, stderr_bytes = await process.communicate()
+    stdout = _trim(stdout_bytes.decode("utf-8", errors="replace"))
+    stderr = _trim(stderr_bytes.decode("utf-8", errors="replace"))
+    return stdout, stderr, process.returncode, timed_out
 
 
 async def run_command(
@@ -505,7 +520,7 @@ async def run_command(
         ValueError: When form values or the runtime mode are invalid.
     """
     if runtime is not None and runtime not in RUNTIMES:
-        raise ValueError(f"runtime must be one of: {', '.join(RUNTIMES)}")
+        raise ValueError("runtime must be one of: {}".format(", ".join(RUNTIMES)))
     selected_runtime = runtime or "auto"
     index = catalog_index(entries)
     entry = index.get(command_id)
@@ -514,7 +529,7 @@ async def run_command(
             command=command_id,
             ok=False,
             exit_code=None,
-            duration_ms=0.0,
+            duration_ms=float(0),
             error=f"Unknown command: {command_id}",
             values=values or {},
             runtime=selected_runtime,
@@ -526,7 +541,7 @@ async def run_command(
             command=command_id,
             ok=False,
             exit_code=None,
-            duration_ms=0.0,
+            duration_ms=float(0),
             error=(
                 "Rust native acceleration is not installed; install the nadzoring-native "
                 "package (or build native/ with maturin) or select the Python runtime"
@@ -562,21 +577,7 @@ async def run_command(
             runtime=selected_runtime,
         )
 
-    timed_out = False
-    try:
-        stdout_bytes, stderr_bytes = await asyncio.wait_for(
-            process.communicate(),
-            timeout=_timeout_value(timeout),
-        )
-    except TimeoutError:
-        timed_out = True
-        _kill_process(process)
-        stdout_bytes, stderr_bytes = await process.communicate()
-
-    duration = round((perf_counter() - start) * 1000, 2)
-    stdout = _trim(stdout_bytes.decode("utf-8", errors="replace"))
-    stderr = _trim(stderr_bytes.decode("utf-8", errors="replace"))
-    exit_code = process.returncode
+    stdout, stderr, exit_code, timed_out = await _wait_process(process, timeout)
     ok = exit_code is not None and not _is_failure(command_id, exit_code)
     error: str | None = None
     if timed_out:
@@ -590,7 +591,7 @@ async def run_command(
         command=command_id,
         ok=ok,
         exit_code=exit_code,
-        duration_ms=duration,
+        duration_ms=round((perf_counter() - start) * 1000, 2),
         stdout=stdout,
         stderr=stderr,
         data=_parse_json(stdout),

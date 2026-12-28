@@ -15,6 +15,26 @@ from nadzoring.network_base.service_on_port import get_service_on_port
 from nadzoring.utils.timeout import TimeoutConfig
 
 
+def _resolve_service(
+    host: str,
+    port: int,
+    config: TimeoutConfig,
+    *,
+    grab_banner: bool,
+    service: str,
+    banner: str,
+) -> tuple[str, str, str]:
+    """Resolve service name, banner and detection method for an open port."""
+    method = "port"
+    if grab_banner:
+        detection = detect_service_on_host(host, port, timeout_config=config, send_probe=False)
+        if detection.method == "banner":
+            service = detection.detected_service or detection.guessed_service
+            banner = detection.banner or ""
+            method = "banner"
+    return service, banner, method
+
+
 def check_open_ports(
     host: str,
     *,
@@ -55,20 +75,22 @@ def check_open_ports(
                 continue
             service = get_service_on_port(port)
             banner = port_result.banner or ""
-            method = "port"
-            if grab_banner:
-                detection = detect_service_on_host(host, port, timeout_config=config, send_probe=False)
-                if detection.method == "banner":
-                    service = detection.detected_service or detection.guessed_service
-                    banner = detection.banner or ""
-                    method = "banner"
+            service, banner, method = _resolve_service(
+                host,
+                port,
+                config,
+                grab_banner=grab_banner,
+                service=service,
+                banner=banner,
+            )
+            response_time = "—" if port_result.response_time is None else port_result.response_time
             rows.append({
                 "target": host,
                 "ip": result.target_ip,
                 "port": port,
                 "service": service,
                 "banner": banner,
-                "response_time_ms": port_result.response_time if port_result.response_time is not None else "—",
+                "response_time_ms": response_time,
                 "method": method,
             })
     return rows

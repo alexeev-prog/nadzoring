@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from nadzoring.config import default_history_path
@@ -19,15 +20,17 @@ from nadzoring.web.storage import atomic_write_json
 logger = get_logger(__name__)
 
 _REPORT_ID = re.compile(r"^[a-f0-9]{12}$")
-_EXTENSIONS: dict[str, str] = {
+_EXTENSIONS: Mapping[str, str] = MappingProxyType({
     "html": "html",
     "html_table": "html",
     "json": "json",
     "csv": "csv",
     "markdown": "md",
-}
+})
 _ALLOWED_EXTENSIONS: frozenset[str] = frozenset(_EXTENSIONS.values())
 _TITLE_LIMIT: int = 120
+_REPORT_ID_LENGTH: int = 12
+_CONTROL_CHAR_LIMIT: int = 32
 
 
 class ReportError(ValueError):
@@ -106,7 +109,7 @@ def _valid_record(raw: object) -> dict[str, Any] | None:
         "filename": filename,
         "created": str(raw.get("created") or ""),
         "size": size,
-        "duration_ms": raw.get("duration_ms") or 0.0,
+        "duration_ms": raw.get("duration_ms") or float(0),
         "exit_code": raw.get("exit_code"),
         "ok": bool(raw.get("ok", True)),
     }
@@ -183,6 +186,35 @@ def report_file(report: dict[str, Any], reports_dir: str | Path) -> Path:
     return Path(reports_dir).expanduser() / str(filename)
 
 
+def _validate_report_request(
+    command_id: str,
+    values: dict[str, Any] | None,
+    fmt: str,
+    entries: list[dict[str, Any]] | None,
+) -> None:
+    """Validate report request fields before running a command."""
+    if values is not None and not isinstance(values, dict):
+        raise TypeError("'values' must be an object")
+    if fmt not in REPORT_FORMATS:
+        raise ValueError(f"Unsupported report format: {fmt}")
+    index = catalog_index(entries)
+    entry = index.get(command_id)
+    if entry is None:
+        raise ValueError(f"Unknown command: {command_id}")
+    if not entry.get("supports_output") or fmt not in entry.get("output_formats", []):
+        raise ValueError(f"Command {command_id} does not support {fmt} reports")
+    if not entry.get("supports_save"):
+        raise ValueError(f"Command {command_id} cannot save reports")
+
+
+def _clean_title(raw_title: str) -> str:
+    """Remove control characters and bound a report title."""
+    cleaned = "".join(
+        ch for ch in raw_title if ord(ch) >= _CONTROL_CHAR_LIMIT and ch != "\x7f"
+    )
+    return cleaned[:_TITLE_LIMIT]
+
+
 async def generate_report(
     command_id: str,
     values: dict[str, Any] | None,
@@ -215,26 +247,15 @@ async def generate_report(
         ValueError: For unknown commands or unsupported formats.
         ReportError: When the command fails or does not create a file.
     """
-    if values is not None and not isinstance(values, dict):
-        raise TypeError("'values' must be an object")
-    if fmt not in REPORT_FORMATS:
-        raise ValueError(f"Unsupported report format: {fmt}")
-    index = catalog_index(entries)
-    entry = index.get(command_id)
-    if entry is None:
-        raise ValueError(f"Unknown command: {command_id}")
-    if not entry.get("supports_output") or fmt not in entry.get("output_formats", []):
-        raise ValueError(f"Command {command_id} does not support {fmt} reports")
-    if not entry.get("supports_save"):
-        raise ValueError(f"Command {command_id} cannot save reports")
+    _validate_report_request(command_id, values, fmt, entries)
 
     directory = Path(reports_dir).expanduser()
     directory.mkdir(parents=True, exist_ok=True)
-    report_id = uuid.uuid4().hex[:12]
+    report_id = uuid.uuid4().hex[:_REPORT_ID_LENGTH]
     filename = f"{report_id}.{_EXTENSIONS[fmt]}"
     destination = directory / filename
     raw_title = title.strip() or f"{command_id} report"
-    clean_title = "".join(ch for ch in raw_title if ord(ch) >= 32 and ch != "\x7f")[:_TITLE_LIMIT]
+    clean_title = _clean_title(raw_title)
     runner_fn = runner or run_command
     result = await runner_fn(
         command_id,

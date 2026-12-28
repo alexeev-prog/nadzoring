@@ -47,14 +47,20 @@ from __future__ import annotations
 
 import json
 import time
-import urllib.error
-import urllib.request
+import urllib
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
+from urllib import error as urllib_error
+from urllib import request as urllib_request
 
 from nadzoring.plugins.base import ConnectorBase, ConnectorCategory, ConnectorMeta
 from nadzoring.plugins.result import ProbeResult
 from nadzoring.utils.timeout import TimeoutConfig
+
+_OK: Literal["ok"] = "ok"
+_HTTP_STATUS = "http_status"
+_HTTP_OK: int = 200
+_HTTP_ERROR_MIN: int = 400
 
 # ---------------------------------------------------------------------------
 # Internal helpers
@@ -76,7 +82,7 @@ def _request(
         urllib.error.URLError: On network-level failures.
         OSError: On socket errors.
     """
-    req = urllib.request.Request(url, headers=headers or {}, data=data, method=method)
+    req = urllib_request.Request(url, headers=headers or {}, data=data, method=method)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.status, resp.read().decode(errors="replace")
 
@@ -88,6 +94,49 @@ def _json(body: str) -> dict[str, Any]:
         return {}
 
 
+def _join_url(base_url: str, path: str) -> str:
+    """Join an application base URL with an endpoint path."""
+    return base_url.rstrip("/") + path
+
+
+def _health_details(
+    details: dict[str, Any],
+    http_status: int,
+    latency_ms: float | None = None,
+) -> dict[str, Any]:
+    """Store and return the common health check result fields."""
+    health: dict[str, Any] = {_HTTP_STATUS: http_status}
+    if latency_ms is not None:
+        health["latency_ms"] = round(latency_ms, 2)
+    details["health"] = health
+    return health
+
+
+def _unreachable_result(exc: BaseException, details: dict[str, Any]) -> ProbeResult:
+    """Build an unreachable probe result from a transport exception."""
+    return ProbeResult(status="unreachable", error=str(exc), details=details)
+
+
+def _check_metrics(
+    base_url: str,
+    metrics_path: str,
+    timeout: float,
+    details: dict[str, Any],
+) -> None:
+    """Probe the Prometheus metrics endpoint and store its result."""
+    metrics_url = _join_url(base_url, metrics_path)
+    try:
+        metrics_status, metrics_body = _request(metrics_url, timeout=timeout)
+    except (urllib_error.HTTPError, urllib_error.URLError, OSError) as exc:
+        code = exc.code if isinstance(exc, urllib_error.HTTPError) else None
+        details["metrics"] = {_HTTP_STATUS: code, "error": str(exc)}
+        return
+    details["metrics"] = {
+        _HTTP_STATUS: metrics_status,
+        "non_empty": bool(metrics_body.strip()),
+    }
+
+
 def _check_extra(
     checks: list[str],
     base_url: str,
@@ -96,15 +145,145 @@ def _check_extra(
     """Probe each path in *checks* and return a list of result dicts."""
     results = []
     for path in checks:
-        url = base_url.rstrip("/") + path
+        url = _join_url(base_url, path)
         try:
             status, _ = _request(url, timeout=timeout)
-            results.append({"path": path, "http_status": status, "ok": status < 400})
-        except urllib.error.HTTPError as exc:
-            results.append({"path": path, "http_status": exc.code, "ok": False})
-        except (urllib.error.URLError, OSError) as exc:
-            results.append({"path": path, "http_status": None, "ok": False, "error": str(exc)})
+            results.append({"path": path, _HTTP_STATUS: status, _OK: status < _HTTP_ERROR_MIN})
+        except urllib_error.HTTPError as exc:
+            results.append({"path": path, _HTTP_STATUS: exc.code, _OK: False})
+        except (urllib_error.URLError, OSError) as exc:
+            results.append({"path": path, _HTTP_STATUS: None, _OK: False, "error": str(exc)})
     return results
+
+
+def _extra_checks_result(
+    checks: list[str],
+    base_url: str,
+    timeout: float,
+    latency_ms: float,
+    details: dict[str, Any],
+) -> ProbeResult | None:
+    """Run extra checks and return a degraded result when any fail."""
+    extra = _check_extra(checks, base_url, timeout)
+    details["extra_checks"] = extra
+    failed_extra = [item for item in extra if not item[_OK]]
+    if failed_extra:
+        paths = ", ".join(item["path"] for item in failed_extra)
+        return ProbeResult(
+            status="degraded",
+            latency_ms=latency_ms,
+            error=f"Extra checks failed: {paths}",
+            details=details,
+        )
+    return None
+
+
+def _check_admin(
+    base_url: str,
+    admin_path: str,
+    timeout: float,
+    details: dict[str, Any],
+) -> None:
+    """Probe the Django admin endpoint and store its result."""
+    admin_url = _join_url(base_url, admin_path)
+    try:
+        admin_status, _ = _request(admin_url, timeout=timeout)
+    except urllib_error.HTTPError as exc:
+        details["admin"] = {_HTTP_STATUS: exc.code, _OK: False}
+        return
+    except (urllib_error.URLError, OSError) as exc:
+        details["admin"] = {_OK: False, "error": str(exc)}
+        return
+    details["admin"] = {_HTTP_STATUS: admin_status, _OK: admin_status in {_HTTP_OK, 302}}
+
+
+def _check_static(
+    base_url: str,
+    static_check_path: str,
+    timeout: float,
+    details: dict[str, Any],
+) -> None:
+    """Probe a static file endpoint and store its result."""
+    static_url = _join_url(base_url, static_check_path)
+    try:
+        static_status, _ = _request(static_url, timeout=timeout)
+    except urllib_error.HTTPError as exc:
+        details["static"] = {_HTTP_STATUS: exc.code, _OK: False}
+        return
+    except (urllib_error.URLError, OSError) as exc:
+        details["static"] = {_OK: False, "error": str(exc)}
+        return
+    details["static"] = {_HTTP_STATUS: static_status, _OK: static_status == _HTTP_OK}
+
+
+def _check_openapi(
+    base_url: str,
+    openapi_path: str,
+    timeout: float,
+    details: dict[str, Any],
+) -> None:
+    """Probe the OpenAPI schema endpoint and store its result."""
+    schema_url = _join_url(base_url, openapi_path)
+    try:
+        schema_status, schema_body = _request(schema_url, timeout=timeout)
+    except urllib_error.HTTPError as exc:
+        details["openapi"] = {_HTTP_STATUS: exc.code, _OK: False}
+        return
+    except (urllib_error.URLError, OSError) as exc:
+        details["openapi"] = {_OK: False, "error": str(exc)}
+        return
+    schema_data = _json(schema_body)
+    info = schema_data.get("info", {})
+    details["openapi"] = {
+        _HTTP_STATUS: schema_status,
+        _OK: schema_status == _HTTP_OK,
+        "title": info.get("title"),
+        "version": info.get("version"),
+        "routes": len(schema_data.get("paths", {})),
+    }
+
+
+def _health_checks_result(
+    body: str,
+    health: dict[str, Any],
+    details: dict[str, Any],
+    *,
+    status: Literal["degraded", "error"],
+    latency_ms: float,
+) -> ProbeResult | None:
+    """Parse Django health checks and build a failure result when needed."""
+    data = _json(body)
+    failed = {key: value for key, value in data.items() if value != "working"}
+    health["checks"] = data
+    if failed:
+        failed_text = ", ".join(failed)
+        return ProbeResult(
+            status=status,
+            latency_ms=latency_ms,
+            error=f"Failing health checks: {failed_text}",
+            details=details,
+        )
+    return None
+
+
+def _fastapi_health_result(
+    body: str,
+    latency_ms: float,
+    health: dict[str, Any],
+    details: dict[str, Any],
+) -> ProbeResult | None:
+    """Parse FastAPI health JSON and build a failure result when needed."""
+    data = _json(body)
+    body_status = str(data.get("status", "")).lower()
+    health["body_status"] = body_status
+    if body_status and body_status not in {_OK, "healthy"}:
+        return ProbeResult(
+            status="degraded",
+            latency_ms=latency_ms,
+            error=f"FastAPI reported status '{body_status}'",
+            details=details,
+        )
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -149,34 +328,19 @@ class FlaskConnector(ConnectorBase):
     extra_checks: list[str] = field(default_factory=list)
     timeout_config: TimeoutConfig = field(default_factory=TimeoutConfig)
 
-    def _health_status(self, body: str, latency_ms: float, details: dict[str, Any]) -> ProbeResult | None:
-        """Validate the optional Flask JSON health status."""
-        if self.check_json:
-            data = _json(body)
-            body_status = str(data.get("status", "")).lower()
-            details["health"]["body_status"] = body_status
-            if body_status not in {"ok", "healthy", ""}:
-                return ProbeResult(
-                    status="degraded",
-                    latency_ms=latency_ms,
-                    error=f"Flask reported status '{body_status}'",
-                    details=details,
-                )
-        return None
-
     def probe(self) -> ProbeResult:
-        t = self.timeout_config.read
+        timeout = self.timeout_config.read
         details: dict[str, Any] = {}
         start = time.perf_counter()
 
         # --- 1. Liveness ---
-        health_url = self.base_url.rstrip("/") + self.health_path
+        health_url = _join_url(self.base_url, self.health_path)
 
         try:
-            http_status, body = _request(health_url, timeout=t)
-        except urllib.error.HTTPError as exc:
+            http_status, body = _request(health_url, timeout=timeout)
+        except urllib_error.HTTPError as exc:
             latency_ms = (time.perf_counter() - start) * 1000
-            details["health"] = {"http_status": exc.code}
+            _health_details(details, exc.code)
             return ProbeResult(
                 status="error",
                 latency_ms=latency_ms,
@@ -185,43 +349,47 @@ class FlaskConnector(ConnectorBase):
             )
         except TimeoutError:
             return ProbeResult(status="unreachable", error="Flask health check timed out", details=details)
-        except (urllib.error.URLError, OSError) as exc:
-            return ProbeResult(status="unreachable", error=str(exc), details=details)
-        else:
-            latency_ms = (time.perf_counter() - start) * 1000
-            details["health"] = {"http_status": http_status, "latency_ms": round(latency_ms, 2)}
-            health_result = self._health_status(body, latency_ms, details)
-            if health_result is not None:
-                return health_result
+        except (urllib_error.URLError, OSError) as exc:
+            return _unreachable_result(exc, details)
+
+        latency_ms = (time.perf_counter() - start) * 1000
+        health = _health_details(details, http_status, latency_ms)
+        health_result = self._health_status(body, latency_ms, health, details)
+        if health_result is not None:
+            return health_result
 
         # --- 2. Metrics (optional) ---
         if self.check_metrics:
-            metrics_url = self.base_url.rstrip("/") + self.metrics_path
-            try:
-                m_status, m_body = _request(metrics_url, timeout=t)
-                details["metrics"] = {
-                    "http_status": m_status,
-                    "non_empty": bool(m_body.strip()),
-                }
-            except (urllib.error.HTTPError, urllib.error.URLError, OSError) as exc:
-                code = exc.code if isinstance(exc, urllib.error.HTTPError) else None
-                details["metrics"] = {"http_status": code, "error": str(exc)}
+            _check_metrics(self.base_url, self.metrics_path, timeout, details)
 
         # --- 3. Extra checks ---
         if self.extra_checks:
-            extra = _check_extra(self.extra_checks, self.base_url, t)
-            details["extra_checks"] = extra
-            failed_extra = [e for e in extra if not e["ok"]]
-            if failed_extra:
-                paths = ", ".join(e["path"] for e in failed_extra)
+            extra_result = _extra_checks_result(self.extra_checks, self.base_url, timeout, latency_ms, details)
+            if extra_result is not None:
+                return extra_result
+
+        return ProbeResult(status=_OK, latency_ms=latency_ms, details=details)
+
+    def _health_status(
+        self,
+        body: str,
+        latency_ms: float,
+        health: dict[str, Any],
+        details: dict[str, Any],
+    ) -> ProbeResult | None:
+        """Validate the optional Flask JSON health status."""
+        if self.check_json:
+            data = _json(body)
+            body_status = str(data.get("status", "")).lower()
+            health["body_status"] = body_status
+            if body_status not in {_OK, "healthy", ""}:
                 return ProbeResult(
                     status="degraded",
                     latency_ms=latency_ms,
-                    error=f"Extra checks failed: {paths}",
+                    error=f"Flask reported status '{body_status}'",
                     details=details,
                 )
-
-        return ProbeResult(status="ok", latency_ms=latency_ms, details=details)
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -271,57 +439,29 @@ class DjangoConnector(ConnectorBase):
     timeout_config: TimeoutConfig = field(default_factory=TimeoutConfig)
 
     def probe(self) -> ProbeResult:  # ruff: ignore[complex-structure] - linear sequence of independent checks
-        t = self.timeout_config.read
+        timeout = self.timeout_config.read
         details: dict[str, Any] = {}
         start = time.perf_counter()
 
         # --- 1. Health ---
-        health_url = self.base_url.rstrip("/") + self.health_path
-        latency_ms = 0.0
+        health_url = _join_url(self.base_url, self.health_path)
 
-        def check_health() -> ProbeResult | None:
-            """Read Django health and validate its optional JSON checks."""
-            nonlocal latency_ms
+        try:
             http_status, body = _request(
                 health_url,
                 headers={"Accept": "application/json"},
-                timeout=t,
+                timeout=timeout,
             )
+        except urllib_error.HTTPError as exc:
             latency_ms = (time.perf_counter() - start) * 1000
-            details["health"] = {"http_status": http_status, "latency_ms": round(latency_ms, 2)}
-
-            if self.check_json:
-                data = _json(body)
-                failed = {k: v for k, v in data.items() if v != "working"}
-                details["health"]["checks"] = data
-                if failed:
-                    return ProbeResult(
-                        status="degraded",
-                        latency_ms=latency_ms,
-                        error=f"Failing health checks: {', '.join(failed)}",
-                        details=details,
-                    )
-            return None
-
-        try:
-            health_result = check_health()
-            if health_result is not None:
-                return health_result
-        except urllib.error.HTTPError as exc:
-            latency_ms = (time.perf_counter() - start) * 1000
+            health = _health_details(details, exc.code)
             body_text = exc.read().decode(errors="replace") if exc.fp else ""
-            details["health"] = {"http_status": exc.code}
             if self.check_json:
-                data = _json(body_text)
-                failed = {k: v for k, v in data.items() if v != "working"}
-                details["health"]["checks"] = data
-                if failed:
-                    return ProbeResult(
-                        status="error",
-                        latency_ms=latency_ms,
-                        error=f"Failing health checks: {', '.join(failed)}",
-                        details=details,
-                    )
+                health_result = _health_checks_result(
+                    body_text, health, details, status="error", latency_ms=latency_ms
+                )
+                if health_result is not None:
+                    return health_result
             return ProbeResult(
                 status="error",
                 latency_ms=latency_ms,
@@ -330,47 +470,31 @@ class DjangoConnector(ConnectorBase):
             )
         except TimeoutError:
             return ProbeResult(status="unreachable", error="Django health check timed out", details=details)
-        except (urllib.error.URLError, OSError) as exc:
-            return ProbeResult(status="unreachable", error=str(exc), details=details)
+        except (urllib_error.URLError, OSError) as exc:
+            return _unreachable_result(exc, details)
+
+        latency_ms = (time.perf_counter() - start) * 1000
+        health = _health_details(details, http_status, latency_ms)
+        if self.check_json:
+            health_result = _health_checks_result(body, health, details, status="degraded", latency_ms=latency_ms)
+            if health_result is not None:
+                return health_result
 
         # --- 2. Admin (optional) ---
         if self.check_admin:
-            admin_url = self.base_url.rstrip("/") + self.admin_path
-            try:
-                admin_status, _ = _request(admin_url, timeout=t)
-                # 200 = login page served; 302 = redirect to login (also fine)
-                details["admin"] = {"http_status": admin_status, "ok": admin_status in {200, 302}}
-            except urllib.error.HTTPError as exc:
-                details["admin"] = {"http_status": exc.code, "ok": False}
-            except (urllib.error.URLError, OSError) as exc:
-                details["admin"] = {"ok": False, "error": str(exc)}
+            _check_admin(self.base_url, self.admin_path, timeout, details)
 
         # --- 3. Static file (optional) ---
         if self.static_check_path:
-            static_url = self.base_url.rstrip("/") + self.static_check_path
-            try:
-                s_status, _ = _request(static_url, timeout=t)
-                details["static"] = {"http_status": s_status, "ok": s_status == 200}
-            except urllib.error.HTTPError as exc:
-                details["static"] = {"http_status": exc.code, "ok": False}
-            except (urllib.error.URLError, OSError) as exc:
-                details["static"] = {"ok": False, "error": str(exc)}
+            _check_static(self.base_url, self.static_check_path, timeout, details)
 
         # --- 4. Extra checks ---
         if self.extra_checks:
-            extra = _check_extra(self.extra_checks, self.base_url, t)
-            details["extra_checks"] = extra
-            failed_extra = [e for e in extra if not e["ok"]]
-            if failed_extra:
-                paths = ", ".join(e["path"] for e in failed_extra)
-                return ProbeResult(
-                    status="degraded",
-                    latency_ms=latency_ms,
-                    error=f"Extra checks failed: {paths}",
-                    details=details,
-                )
+            extra_result = _extra_checks_result(self.extra_checks, self.base_url, timeout, latency_ms, details)
+            if extra_result is not None:
+                return extra_result
 
-        return ProbeResult(status="ok", latency_ms=latency_ms, details=details)
+        return ProbeResult(status=_OK, latency_ms=latency_ms, details=details)
 
 
 # ---------------------------------------------------------------------------
@@ -418,47 +542,23 @@ class FastAPIConnector(ConnectorBase):
     extra_checks: list[str] = field(default_factory=list)
     timeout_config: TimeoutConfig = field(default_factory=TimeoutConfig)
 
-    def probe(self) -> ProbeResult:  # ruff: ignore[complex-structure] - linear sequence of independent checks
-        t = self.timeout_config.read
+    def probe(self) -> ProbeResult:
+        timeout = self.timeout_config.read
         details: dict[str, Any] = {}
         start = time.perf_counter()
 
         # --- 1. Liveness ---
-        health_url = self.base_url.rstrip("/") + self.health_path
-
-        latency_ms = 0.0
-
-        def check_health() -> ProbeResult | None:
-            """Read FastAPI health and validate its JSON status."""
-            nonlocal latency_ms
-            http_status, body = _request(health_url, timeout=t)
-            latency_ms = (time.perf_counter() - start) * 1000
-            data = _json(body)
-            body_status = str(data.get("status", "")).lower()
-            details["health"] = {
-                "http_status": http_status,
-                "body_status": body_status,
-                "latency_ms": round(latency_ms, 2),
-            }
-            if body_status and body_status not in {"ok", "healthy"}:
-                return ProbeResult(
-                    status="degraded",
-                    latency_ms=latency_ms,
-                    error=f"FastAPI reported status '{body_status}'",
-                    details=details,
-                )
-            return None
+        health_url = _join_url(self.base_url, self.health_path)
 
         try:
-            health_result = check_health()
-            if health_result is not None:
-                return health_result
-        except urllib.error.HTTPError as exc:
+            http_status, body = _request(health_url, timeout=timeout)
+        except urllib_error.HTTPError as exc:
             latency_ms = (time.perf_counter() - start) * 1000
             body_text = exc.read().decode(errors="replace") if exc.fp else ""
             data = _json(body_text)
             body_status = str(data.get("status", "")).lower()
-            details["health"] = {"http_status": exc.code, "body_status": body_status}
+            health = _health_details(details, exc.code)
+            health["body_status"] = body_status
             return ProbeResult(
                 status="error",
                 latency_ms=latency_ms,
@@ -467,52 +567,27 @@ class FastAPIConnector(ConnectorBase):
             )
         except TimeoutError:
             return ProbeResult(status="unreachable", error="FastAPI health check timed out", details=details)
-        except (urllib.error.URLError, OSError) as exc:
-            return ProbeResult(status="unreachable", error=str(exc), details=details)
+        except (urllib_error.URLError, OSError) as exc:
+            return _unreachable_result(exc, details)
+
+        latency_ms = (time.perf_counter() - start) * 1000
+        health = _health_details(details, http_status, latency_ms)
+        health_result = _fastapi_health_result(body, latency_ms, health, details)
+        if health_result is not None:
+            return health_result
 
         # --- 2. OpenAPI schema ---
         if self.openapi_path:
-            schema_url = self.base_url.rstrip("/") + self.openapi_path
-            try:
-                s_status, s_body = _request(schema_url, timeout=t)
-                schema_data = _json(s_body)
-                details["openapi"] = {
-                    "http_status": s_status,
-                    "ok": s_status == 200,
-                    "title": schema_data.get("info", {}).get("title"),
-                    "version": schema_data.get("info", {}).get("version"),
-                    "routes": len(schema_data.get("paths", {})),
-                }
-            except urllib.error.HTTPError as exc:
-                details["openapi"] = {"http_status": exc.code, "ok": False}
-            except (urllib.error.URLError, OSError) as exc:
-                details["openapi"] = {"ok": False, "error": str(exc)}
+            _check_openapi(self.base_url, self.openapi_path, timeout, details)
 
         # --- 3. Metrics (optional) ---
         if self.check_metrics:
-            metrics_url = self.base_url.rstrip("/") + self.metrics_path
-            try:
-                m_status, m_body = _request(metrics_url, timeout=t)
-                details["metrics"] = {
-                    "http_status": m_status,
-                    "non_empty": bool(m_body.strip()),
-                }
-            except (urllib.error.HTTPError, urllib.error.URLError, OSError) as exc:
-                code = exc.code if isinstance(exc, urllib.error.HTTPError) else None
-                details["metrics"] = {"http_status": code, "error": str(exc)}
+            _check_metrics(self.base_url, self.metrics_path, timeout, details)
 
         # --- 4. Extra checks ---
         if self.extra_checks:
-            extra = _check_extra(self.extra_checks, self.base_url, t)
-            details["extra_checks"] = extra
-            failed_extra = [e for e in extra if not e["ok"]]
-            if failed_extra:
-                paths = ", ".join(e["path"] for e in failed_extra)
-                return ProbeResult(
-                    status="degraded",
-                    latency_ms=latency_ms,
-                    error=f"Extra checks failed: {paths}",
-                    details=details,
-                )
+            extra_result = _extra_checks_result(self.extra_checks, self.base_url, timeout, latency_ms, details)
+            if extra_result is not None:
+                return extra_result
 
-        return ProbeResult(status="ok", latency_ms=latency_ms, details=details)
+        return ProbeResult(status=_OK, latency_ms=latency_ms, details=details)

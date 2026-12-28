@@ -23,6 +23,22 @@ class RouteEntry:
     flags: str | None
 
 
+def _route_options(parts: list[str]) -> tuple[str, str | None, str | None]:
+    """Extract gateway, interface and metric options from a route line."""
+    gateway = "0.0.0.0"
+    interface: str | None = None
+    metric: str | None = None
+    for index, part in enumerate(parts):
+        next_index = index + 1
+        if part == "via" and next_index < len(parts):
+            gateway = parts[next_index]
+        elif part == "dev" and next_index < len(parts):
+            interface = parts[next_index]
+        elif part == "metric" and next_index < len(parts):
+            metric = parts[next_index]
+    return gateway, interface, metric
+
+
 def _parse_linux_ip_route(raw: str) -> list[RouteEntry]:
     """
     Parse the output of 'ip route' on Linux.
@@ -45,17 +61,7 @@ def _parse_linux_ip_route(raw: str) -> list[RouteEntry]:
             continue
 
         destination = parts[0]
-        gateway: str = "0.0.0.0"
-        interface: str | None = None
-        metric: str | None = None
-
-        for i, part in enumerate(parts):
-            if part == "via" and i + 1 < len(parts):
-                gateway = parts[i + 1]
-            elif part == "dev" and i + 1 < len(parts):
-                interface = parts[i + 1]
-            elif part == "metric" and i + 1 < len(parts):
-                metric = parts[i + 1]
+        gateway, interface, metric = _route_options(parts)
 
         entries.append(
             RouteEntry(

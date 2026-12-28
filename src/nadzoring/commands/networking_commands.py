@@ -19,6 +19,10 @@ from nadzoring.network_base.router_ip import get_ip_from_host
 from nadzoring.network_base.service_on_port import get_service_on_port
 from nadzoring.utils.decorators import common_cli_options
 
+_MAX_PREFIX_LENGTH: int = 128
+_MAX_SUBNET_LIMIT: int = 10_000
+_DEFAULT_SUBNET_LIMIT: int = 256
+
 
 @click.group(name="networking")
 def networking_group() -> None:
@@ -82,8 +86,20 @@ def ip_info_command(address: str) -> list[dict[str, Any]]:
 
 @networking_group.command(name="subnet-split")
 @common_cli_options()
-@click.option("--prefix", "new_prefix", type=click.IntRange(0, 128), required=True, help="Target prefix length.")
-@click.option("--limit", type=click.IntRange(1, 10_000), default=256, show_default=True, help="Maximum subnets.")
+@click.option(
+    "--prefix",
+    "new_prefix",
+    type=click.IntRange(0, _MAX_PREFIX_LENGTH),
+    required=True,
+    help="Target prefix length.",
+)
+@click.option(
+    "--limit",
+    type=click.IntRange(1, _MAX_SUBNET_LIMIT),
+    default=_DEFAULT_SUBNET_LIMIT,
+    show_default=True,
+    help="Maximum subnets.",
+)
 @click.argument("cidr")
 def subnet_split_command(cidr: str, new_prefix: int, limit: int) -> list[dict[str, Any]]:
     """Split a CIDR block into smaller subnets."""

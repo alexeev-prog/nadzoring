@@ -11,20 +11,27 @@ from nadzoring.utils.timeout import TimeoutConfig
 
 logger: Logger = get_logger(__name__)
 
-SERVICE_SIGNATURES: dict[str, list[bytes]] = {
-    "SSH": [b"SSH-", b"OpenSSH"],
-    "HTTP": [b"HTTP/", b"<!DOCTYPE", b"<html"],
-    "HTTPS": [b"HTTP/", b"<!DOCTYPE"],
-    "SMTP": [b"220 ", b"ESMTP"],
-    "POP3": [b"+OK", b"-ERR"],
-    "IMAP": [b"* OK", b"IMAP"],
-    "FTP": [b"220 ", b"FTP"],
-    "MySQL": [b"mysql", b"MariaDB"],
-    "PostgreSQL": [b"PostgreSQL"],
-    "Redis": [b"+OK", b"-ERR", b"redis"],
-    "MongoDB": [b"mongodb"],
-    "Telnet": [b"Telnet", b"login:"],
-}
+
+def _build_service_signatures() -> dict[str, list[bytes]]:
+    """Build the mapping of known service banner signatures."""
+    return {
+        "SSH": [b"SSH-", b"OpenSSH"],
+        "HTTP": [b"HTTP/", b"<!DOCTYPE", b"<html"],
+        "HTTPS": [b"HTTP/", b"<!DOCTYPE"],
+        "SMTP": [b"220 ", b"ESMTP"],
+        "POP3": [b"+OK", b"-ERR"],
+        "IMAP": [b"* OK", b"IMAP"],
+        "FTP": [b"220 ", b"FTP"],
+        "MySQL": [b"mysql", b"MariaDB"],
+        "PostgreSQL": [b"PostgreSQL"],
+        "Redis": [b"+OK", b"-ERR", b"redis"],
+        "MongoDB": [b"mongodb"],
+        "Telnet": [b"Telnet", b"login:"],
+    }
+
+
+SERVICE_SIGNATURES: dict[str, list[bytes]] = _build_service_signatures()
+_BANNER_LIMIT = 200
 
 
 @dataclass
@@ -48,6 +55,36 @@ class ServiceDetectionResult:
     banner: str | None
     method: Literal["banner", "static", "failed"]
     error: str | None = None
+
+
+def _probe_connection(
+    sock: socket.socket,
+    host: str,
+    port: int,
+    timeout_config: TimeoutConfig,
+    guessed: str,
+    *,
+    send_probe: bool,
+) -> ServiceDetectionResult:
+    """Exchange a service probe over a socket and interpret the banner."""
+    sock.settimeout(timeout_config.connect)
+    sock.connect((host, port))
+
+    if send_probe:
+        probe_data: bytes | None = _get_probe_for_port(port)
+        if probe_data:
+            sock.send(probe_data)
+
+    banner_data: bytes = sock.recv(1024)
+    banner: str = banner_data.decode("utf-8", errors="ignore").strip()
+    detected: str | None = _analyze_banner(banner, port)
+    return ServiceDetectionResult(
+        port=port,
+        detected_service=detected,
+        guessed_service=guessed,
+        banner=banner[:_BANNER_LIMIT],
+        method="banner",
+    )
 
 
 def detect_service_on_host(
@@ -103,36 +140,11 @@ def detect_service_on_host(
         timeout_config = TimeoutConfig()
 
     guessed: str = get_service_on_port(port)
-
-    sock = None
-
-    def probe() -> ServiceDetectionResult:
-        """Exchange a service probe and interpret the banner."""
-        nonlocal sock
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(timeout_config.connect)
-        sock.connect((host, port))
-
-        if send_probe:
-            probe: bytes | None = _get_probe_for_port(port)
-            if probe:
-                sock.send(probe)
-
-        banner_data: bytes = sock.recv(1024)
-        banner: str = banner_data.decode("utf-8", errors="ignore").strip()
-
-        detected: str | None = _analyze_banner(banner, port)
-
-        return ServiceDetectionResult(
-            port=port,
-            detected_service=detected,
-            guessed_service=guessed,
-            banner=banner[:200],
-            method="banner",
-        )
+    sock: socket.socket | None = None
 
     try:
-        return probe()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        return _probe_connection(sock, host, port, timeout_config, guessed, send_probe=send_probe)
     except ConnectionRefusedError:
         return ServiceDetectionResult(
             port=port,
@@ -151,15 +163,15 @@ def detect_service_on_host(
             method="failed",
             error="Connection timeout",
         )
-    except Exception as e:
-        logger.debug("Service detection failed for %s:%d: %s", host, port, e)
+    except Exception as exc:
+        logger.debug("Service detection failed for %s:%d: %s", host, port, exc)
         return ServiceDetectionResult(
             port=port,
             detected_service=None,
             guessed_service=guessed,
             banner=None,
             method="failed",
-            error=str(e),
+            error=str(exc),
         )
     finally:
         if sock:

@@ -7,12 +7,11 @@ It does not contact the domain and does not verify that the mailbox exists.
 from __future__ import annotations
 
 import re
-from re import Pattern
 from typing import Any
 
 from nadzoring.utils.validators import validate_domain
 
-_LOCAL_PATTERN: Pattern[str] = re.compile(r"^[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]+$")
+_LOCAL_PATTERN: re.Pattern[str] = re.compile(r"^[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]+$")
 _MAX_LOCAL_LENGTH: int = 64
 _MAX_ADDRESS_LENGTH: int = 254
 

@@ -13,8 +13,8 @@ from nadzoring.dns_lookup.validation import (
 )
 from nadzoring.utils.timeout import TimeoutConfig
 
-_HEALTH_RECORD_TYPES: list[RecordType] = ["A", "AAAA", "MX", "NS", "TXT", "CNAME"]
-_DEFAULT_CHECK_TYPES: list[RecordType] = ["A", "AAAA", "MX", "NS", "TXT", "CNAME"]
+_HEALTH_RECORD_TYPES: tuple[RecordType, ...] = ("A", "AAAA", "MX", "NS", "TXT", "CNAME")
+_DEFAULT_CHECK_TYPES: tuple[RecordType, ...] = ("A", "AAAA", "MX", "NS", "TXT", "CNAME")
 
 
 class HealthCheckResult(UserDict[str, Any]):
@@ -135,6 +135,46 @@ def health_check_dns(
     return HealthCheckResult(result_dict)
 
 
+def _store_validation(
+    results_dict: dict[str, Any],
+    record_type: RecordType,
+    records: list[str],
+    *,
+    validate_mx: bool,
+    validate_txt: bool,
+) -> None:
+    """Store optional MX or TXT validation results."""
+    if validate_mx and record_type == "MX":
+        results_dict["validations"]["mx"] = validate_mx_records(records)
+    elif validate_txt and record_type == "TXT":
+        results_dict["validations"]["txt"] = validate_txt_records(records)
+
+
+def _store_record_result(
+    results_dict: dict[str, Any],
+    record_type: RecordType,
+    record_result: DNSResult,
+    *,
+    validate_mx: bool,
+    validate_txt: bool,
+) -> None:
+    """Store one record resolution outcome in the detailed check result."""
+    records = record_result.get("records")
+    if records:
+        results_dict["records"][record_type] = records
+        results_dict["response_times"][record_type] = record_result["response_time"]
+        _store_validation(
+            results_dict,
+            record_type,
+            records,
+            validate_mx=validate_mx,
+            validate_txt=validate_txt,
+        )
+    error = record_result.get("error")
+    if error:
+        results_dict["errors"][record_type] = error
+
+
 def check_dns(
     domain: str,
     nameserver: str | None = None,
@@ -195,21 +235,12 @@ def check_dns(
             nameserver,
             timeout_config=timeout_config,
         )
-
-        if record_result.get("records"):
-            results_dict["records"][record_type] = record_result["records"]
-            results_dict["response_times"][record_type] = record_result["response_time"]
-
-            if validate_mx and record_type == "MX":
-                results_dict["validations"]["mx"] = validate_mx_records(
-                    record_result["records"],
-                )
-            elif validate_txt and record_type == "TXT":
-                results_dict["validations"]["txt"] = validate_txt_records(
-                    record_result["records"],
-                )
-
-        if record_result.get("error"):
-            results_dict["errors"][record_type] = record_result["error"]
+        _store_record_result(
+            results_dict,
+            record_type,
+            record_result,
+            validate_mx=validate_mx,
+            validate_txt=validate_txt,
+        )
 
     return DetailedCheckResult(results_dict)

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, cast
 
 from nadzoring.config import (
@@ -51,7 +53,7 @@ LANGUAGE_CHOICES: tuple[str, ...] = ("en", "ru")
 _HEX_ACCENT_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 _MAX_UI_STATE_BYTES: int = 65_536
 _MAX_UI_STATE_KEYS: int = 200
-_LEGACY_KEYS: frozenset[str] = frozenset({
+_LEGACY_KEYS: frozenset[str] = frozenset((
     "retention_runs",
     "retention_artifact_days",
     "retention_report_days",
@@ -59,13 +61,20 @@ _LEGACY_KEYS: frozenset[str] = frozenset({
     "telegram_bot_token",
     "telegram_chat_id",
     "telegram_events",
-})
-_LEGACY_VIEW_MAP: dict[str, str] = {"alerts": "automation", "thirdparty": "tools"}
-_LEGACY_TELEGRAM_EVENTS: dict[str, str] = {
+))
+_LEGACY_VIEW_MAP: Mapping[str, str] = MappingProxyType({"alerts": "automation", "thirdparty": "tools"})
+_LEGACY_TELEGRAM_EVENTS: Mapping[str, str] = MappingProxyType({
     "pipeline_failed": "pipeline_failure",
     "command_failed": "command_failure",
     "alert_triggered": "alert",
-}
+})
+_MAX_RETENTION_DAYS: int = 3650
+_MAX_RUN_TIMEOUT_SECONDS: int = 600
+_MAX_REFRESH_SECONDS: int = 300
+_MAX_MONITORING_HOURS: int = 168
+_MAX_ARTIFACT_MB: int = 10240
+_MAX_KEY_BITS: int = 16384
+_FILE_MODE: int = 0o600
 
 
 @dataclass(frozen=True)
@@ -252,7 +261,7 @@ def migrate_preferences_payload(payload: Any) -> Any:
         and isinstance(artifact_days, int)
         and not isinstance(artifact_days, bool)
     ):
-        migrated["retention_days"] = max(0, min(3650, artifact_days))
+        migrated["retention_days"] = max(0, min(_MAX_RETENTION_DAYS, artifact_days))
     return migrated
 
 
@@ -295,7 +304,8 @@ def _choice_value(payload: dict[str, Any], key: str, current: str, allowed: tupl
         return current
     value = payload[key]
     if not isinstance(value, str) or value not in allowed:
-        raise ValueError(f"{key} must be one of: {', '.join(allowed)}")
+        allowed_text = ", ".join(allowed)
+        raise ValueError(f"{key} must be one of: {allowed_text}")
     return value
 
 
@@ -349,7 +359,11 @@ def _timeout_value(payload: dict[str, Any], current: float) -> float:
     if "run_timeout" not in payload:
         return current
     value = payload["run_timeout"]
-    if isinstance(value, bool) or not isinstance(value, int | float) or not 1 <= float(value) <= 600:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int | float)
+        or not 1 <= float(value) <= _MAX_RUN_TIMEOUT_SECONDS
+    ):
         raise ValueError("run_timeout must be a number from 1 to 600 seconds")
     return float(value)
 
@@ -359,7 +373,7 @@ def _auto_refresh_value(payload: dict[str, Any], current: int) -> int:
     if "auto_refresh_seconds" not in payload:
         return current
     value = payload["auto_refresh_seconds"]
-    if isinstance(value, bool) or not isinstance(value, int) or not (value == 0 or 5 <= value <= 300):
+    if isinstance(value, bool) or not isinstance(value, int) or not (value == 0 or 5 <= value <= _MAX_REFRESH_SECONDS):
         raise ValueError("auto_refresh_seconds must be 0 (disabled) or an integer from 5 to 300")
     return value
 
@@ -375,7 +389,8 @@ def _int_choice_value(
         return current
     value = payload[key]
     if isinstance(value, bool) or not isinstance(value, int) or value not in choices:
-        raise ValueError(f"{key} must be one of: {', '.join(str(item) for item in choices)}")
+        choices_text = ", ".join(str(item) for item in choices)
+        raise ValueError(f"{key} must be one of: {choices_text}")
     return value
 
 
@@ -408,7 +423,7 @@ def _monitoring_hours_value(payload: dict[str, Any], current: int) -> int:
     if "monitoring_history_hours" not in payload:
         return current
     value = payload["monitoring_history_hours"]
-    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 168:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= _MAX_MONITORING_HOURS:
         raise ValueError("monitoring_history_hours must be an integer from 1 to 168")
     return value
 
@@ -437,7 +452,7 @@ def _monitoring_refresh_value(payload: dict[str, Any], current: int) -> int:
     if "monitoring_refresh_seconds" not in payload:
         return current
     value = payload["monitoring_refresh_seconds"]
-    if isinstance(value, bool) or not isinstance(value, int) or not (value == 0 or 5 <= value <= 300):
+    if isinstance(value, bool) or not isinstance(value, int) or not (value == 0 or 5 <= value <= _MAX_REFRESH_SECONDS):
         raise ValueError("monitoring_refresh_seconds must be 0 (disabled) or an integer from 5 to 300")
     return value
 
@@ -501,7 +516,13 @@ def update_preferences(current: DashboardPreferences, payload: Any) -> Dashboard
         confirm_destructive=_bool_value(payload, "confirm_destructive", current=current.confirm_destructive),
         chart_points=_int_choice_value(payload, "chart_points", current.chart_points, CHART_POINT_CHOICES),
         reduce_motion=_bool_value(payload, "reduce_motion", current=current.reduce_motion),
-        retention_days=_int_range_value(payload, "retention_days", current.retention_days, minimum=0, maximum=3650),
+        retention_days=_int_range_value(
+            payload,
+            "retention_days",
+            current.retention_days,
+            minimum=0,
+            maximum=_MAX_RETENTION_DAYS,
+        ),
         max_pipeline_runs=_int_range_value(
             payload,
             "max_pipeline_runs",
@@ -514,7 +535,7 @@ def update_preferences(current: DashboardPreferences, payload: Any) -> Dashboard
             "max_artifact_mb",
             current.max_artifact_mb,
             minimum=1,
-            maximum=10240,
+            maximum=_MAX_ARTIFACT_MB,
         ),
         crypto_mode=_bool_value(payload, "crypto_mode", current=current.crypto_mode),
         crypto_symmetric_cipher=_choice_value(
@@ -542,7 +563,7 @@ def update_preferences(current: DashboardPreferences, payload: Any) -> Dashboard
             "crypto_cert_days",
             current.crypto_cert_days,
             minimum=1,
-            maximum=3650,
+            maximum=_MAX_RETENTION_DAYS,
         ),
         crypto_tls_min_version=_choice_value(
             payload,
@@ -556,7 +577,7 @@ def update_preferences(current: DashboardPreferences, payload: Any) -> Dashboard
             "crypto_min_key_bits",
             current.crypto_min_key_bits,
             minimum=1024,
-            maximum=16384,
+            maximum=_MAX_KEY_BITS,
         ),
         crypto_allowed_hashes=_hash_list_value(payload, current.crypto_allowed_hashes),
         crypto_ssh_algorithm=_choice_value(
@@ -612,4 +633,4 @@ def save_preferences(preferences: DashboardPreferences, path: str | Path) -> Pat
     Returns:
         Written path.
     """
-    return atomic_write_json(Path(path).expanduser(), preferences.to_dict(), mode=0o600)
+    return atomic_write_json(Path(path).expanduser(), preferences.to_dict(), mode=_FILE_MODE)

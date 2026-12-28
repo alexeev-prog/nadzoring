@@ -60,7 +60,8 @@ def _write_cache(path: Path, data: dict[str, Any]) -> None:
 
 
 def _fetch_json(url: str, config: TimeoutConfig) -> dict[str, Any]:
-    path = application_dirs()["cache"] / f"{hashlib.sha256(url.encode()).hexdigest()}.json"
+    digest = hashlib.sha256(url.encode()).hexdigest()
+    path = application_dirs()["cache"] / f"{digest}.json"
     cached = _read_cache(path)
     if cached is not None:
         return cached
@@ -105,6 +106,31 @@ def _changelog_section(text: str, version: str) -> str:
     raise ValueError(f"No changelog entry for {version}")
 
 
+def _release_body(normalized: str, config: TimeoutConfig) -> str | None:
+    """Return the GitHub release body for a normalized version, if present."""
+    tag = quote(f"v{normalized}", safe="")
+    with suppress(requests.RequestException, ValueError, TypeError):
+        release = _fetch_json(
+            f"https://api.github.com/repos/{_REPOSITORY}/releases/tags/{tag}",
+            config,
+        )
+        body = release.get("body")
+        if isinstance(body, str) and body.strip():
+            return body
+    return None
+
+
+def _fetch_changelog(requested: str, config: TimeoutConfig) -> list[CheckResult]:
+    """Fetch release notes, falling back to the repository changelog."""
+    normalized = str(Version(requested.removeprefix("v")))
+    with timeout_context(config):
+        body = _release_body(normalized, config)
+        if body:
+            return [result("changelog", body)]
+        data = _fetch_json(f"https://api.github.com/repos/{_REPOSITORY}/contents/CHANGELOG.md", config)
+        return [result("changelog", _decode_changelog(data, normalized))]
+
+
 def changelog(version: str | None = None, *, timeout_config: TimeoutConfig | None = None) -> list[CheckResult]:
     """Fetch GitHub release notes, falling back to the repository changelog section.
 
@@ -117,27 +143,8 @@ def changelog(version: str | None = None, *, timeout_config: TimeoutConfig | Non
     """
     config = timeout_config or TimeoutConfig()
     requested = version or current_version()
-
-    def fetch() -> list[CheckResult]:
-        """Fetch release notes, falling back to the repository changelog."""
-        normalized = str(Version(requested.removeprefix("v")))
-        with timeout_context(config):
-            try:
-                release = _fetch_json(
-                    f"https://api.github.com/repos/{_REPOSITORY}/releases/tags/{quote('v' + normalized, safe='')}",
-                    config,
-                )
-                body = release.get("body")
-                if isinstance(body, str) and body.strip():
-                    return [result("changelog", body)]
-            except (requests.RequestException, ValueError, TypeError):
-                # Missing releases and rate limits can still use the changelog.
-                pass
-            data = _fetch_json(f"https://api.github.com/repos/{_REPOSITORY}/contents/CHANGELOG.md", config)
-            return [result("changelog", _decode_changelog(data, normalized))]
-
     try:
-        return fetch()
+        return _fetch_changelog(requested, config)
     except (requests.RequestException, OperationTimeoutError, ValueError, KeyError, TypeError) as exc:
         return [result("changelog", str(exc), "error")]
 

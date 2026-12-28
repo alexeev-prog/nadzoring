@@ -53,10 +53,12 @@ class PluginRegistry:
             )
 
         name = connector_cls.meta.name
-        if name in self._connectors:
+        existing = self._connectors.get(name)
+        if existing is not None:
+            existing_name = existing.__name__
             raise ConnectorRegistrationError(
                 f"A connector named '{name}' is already registered "
-                f"({self._connectors[name].__name__}). "
+                f"({existing_name}). "
                 "Use a unique name or unregister the existing one first."
             )
 
@@ -71,9 +73,8 @@ class PluginRegistry:
         Raises:
             ConnectorNotFoundError: If no connector with that name exists.
         """
-        if name not in self._connectors:
+        if self._connectors.pop(name, None) is None:
             raise ConnectorNotFoundError(f"No connector named '{name}' is registered.")
-        del self._connectors[name]
 
     # ------------------------------------------------------------------
     # Instantiation
@@ -105,8 +106,8 @@ class PluginRegistry:
     def list_all(self) -> list[ConnectorMeta]:
         """Return metadata for every registered connector, sorted by name."""
         return sorted(
-            (cls.meta for cls in self._connectors.values()),
-            key=lambda m: m.name,
+            (connector.meta for connector in self._connectors.values()),
+            key=lambda connector: connector.name,
         )
 
     def list_by_category(self, category: ConnectorCategory) -> list[ConnectorMeta]:
@@ -119,8 +120,8 @@ class PluginRegistry:
             Alphabetically sorted list of matching :class:`ConnectorMeta`.
         """
         return sorted(
-            (cls.meta for cls in self._connectors.values() if cls.meta.category == category),
-            key=lambda m: m.name,
+            (connector.meta for connector in self._connectors.values() if connector.meta.category == category),
+            key=lambda connector: connector.name,
         )
 
     def list_by_tag(self, tag: str) -> list[ConnectorMeta]:
@@ -133,8 +134,8 @@ class PluginRegistry:
             Alphabetically sorted list of matching :class:`ConnectorMeta`.
         """
         return sorted(
-            (cls.meta for cls in self._connectors.values() if tag in cls.meta.tags),
-            key=lambda m: m.name,
+            (connector.meta for connector in self._connectors.values() if tag in connector.meta.tags),
+            key=lambda connector: connector.name,
         )
 
     def __contains__(self, name: str) -> bool:

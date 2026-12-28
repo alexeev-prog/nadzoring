@@ -4,6 +4,9 @@ import ipaddress
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
+_HTTP_PORT: int = 80
+_HTTPS_PORT: int = 443
+
 
 @dataclass(frozen=True)
 class NormalizedTarget:
@@ -93,7 +96,8 @@ def normalize_target(target: str, default_port: int | None = None) -> Normalized
         raise ValueError(msg) from exc
 
     if port is None:
-        port = default_port if default_port is not None else (80 if scheme == "http" else 443)
+        fallback_port = _HTTP_PORT if scheme == "http" else _HTTPS_PORT
+        port = fallback_port if default_port is None else default_port
 
     path = parsed.path or "/"
 
@@ -119,7 +123,7 @@ def build_url(target: NormalizedTarget, *, scheme: str | None = None, port: int 
         URL string without a fragment.
     """
     selected_scheme = scheme or target.scheme
-    selected_port = port if port is not None else target.port
-    default_port = 80 if selected_scheme == "http" else 443
+    selected_port = target.port if port is None else port
+    default_port = _HTTP_PORT if selected_scheme == "http" else _HTTPS_PORT
     authority = target.display_host if selected_port == default_port else f"{target.display_host}:{selected_port}"
     return f"{selected_scheme}://{authority}{target.path}"

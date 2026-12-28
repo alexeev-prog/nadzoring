@@ -1,6 +1,5 @@
 """Output formatting utilities for CLI commands."""
 
-import csv
 import json
 import shutil
 from collections.abc import Sequence
@@ -33,10 +32,14 @@ _HTML_STYLES = """\
     .medium { color: orange; }
     .low { color: green; }"""
 
-_CRITICAL_TERMS: set[str] = {"CRITICAL", "HIGH", "POISONED", "ERROR", "NXDOMAIN"}
-_WARNING_TERMS: set[str] = {"MEDIUM", "WARNING", "MISMATCH", "TTL_DIFF"}
-_INFO_TERMS: set[str] = {"LOW", "INFO", "REFERENCE", "CLEAN"}
-_POSITIVE_TERMS: set[str] = {"yes", "up", "passed", "good", "healthy"}
+_CRITICAL_TERMS: frozenset[str] = frozenset(("CRITICAL", "HIGH", "POISONED", "ERROR", "NXDOMAIN"))
+_WARNING_TERMS: frozenset[str] = frozenset(("MEDIUM", "WARNING", "MISMATCH", "TTL_DIFF"))
+_INFO_TERMS: frozenset[str] = frozenset(("LOW", "INFO", "REFERENCE", "CLEAN"))
+_POSITIVE_TERMS: frozenset[str] = frozenset(("yes", "up", "passed", "good", "healthy"))
+_MAX_COLUMN_WIDTH: int = 80
+_YAML_WIDTH: int = 120
+_HEALTH_GOOD_SCORE: int = 80
+_HEALTH_WARN_SCORE: int = 50
 
 
 def get_terminal_width() -> int:
@@ -53,15 +56,15 @@ def get_terminal_width() -> int:
     return shutil.get_terminal_size().columns
 
 
-def truncate_string(s: str, max_width: int, placeholder: str = "...") -> str:
+def truncate_string(text: str, max_width: int, placeholder: str = "...") -> str:
     """
-    Truncate *s* to fit within *max_width* characters.
+    Truncate *text* to fit within *max_width* characters.
 
-    If *s* is already within the limit it is returned unchanged. Otherwise
+    If *text* is already within the limit it is returned unchanged. Otherwise
     it is shortened and *placeholder* is appended to signal truncation.
 
     Args:
-        s: The string to truncate.
+        text: The string to truncate.
         max_width: Maximum allowed length in characters.
         placeholder: Suffix appended to truncated strings. Defaults to
             ``"..."``.
@@ -75,9 +78,9 @@ def truncate_string(s: str, max_width: int, placeholder: str = "...") -> str:
         'very lo...'
 
     """
-    if len(s) <= max_width:
-        return s
-    return s[: max_width - len(placeholder)] + placeholder
+    if len(text) <= max_width:
+        return text
+    return text[: max_width - len(placeholder)] + placeholder
 
 
 def colorize_value(value: Any, *, no_color: bool = False) -> str:
@@ -150,12 +153,8 @@ def print_results_table(
     if not no_color:
         data = [{key: colorize_value(value) for key, value in row.items()} for row in data]
 
-    term_width: int = get_terminal_width()
     headers: list[str] = list(data[0].keys())
-
-    min_widths: dict[str, int] = {h: len(h) for h in headers}
-    max_widths: dict[str, int] = dict.fromkeys(headers, 80)
-
+    min_widths: dict[str, int] = {header: len(header) for header in headers}
     special_limits: dict[str, int] = {
         "TXT": 60,
         "AAAA": 40,
@@ -164,22 +163,25 @@ def print_results_table(
         "NS": 40,
         "SOA": 60,
     }
-    for h, w in special_limits.items():
-        if h in max_widths:
-            max_widths[h] = w
-
+    max_widths: dict[str, int] = {
+        header: special_limits.get(header, _MAX_COLUMN_WIDTH)
+        for header in headers
+    }
     borders: int = len(headers) * 3 + 1
-    available: int = term_width - borders
+    available: int = get_terminal_width() - borders
 
     widths: list[int] = (
-        [min_widths[h] for h in headers]
+        [min_widths[header] for header in headers]
         if available <= 0
         else _calculate_column_widths(headers, min_widths, max_widths, available)
     )
 
     truncated: list[dict[str, Any]] = [
         {
-            header: "\n".join(truncate_string(line, widths[index]) for line in str(row.get(header, "")).split("\n"))
+            header: "\n".join(
+                truncate_string(line, widths[index])
+                for line in str(row.get(header, "")).split("\n")
+            )
             for index, header in enumerate(headers)
         }
         for row in data
@@ -226,12 +228,15 @@ def _calculate_column_widths(
     total_min: int = sum(min_widths.values())
 
     if total_min >= available:
-        return [min_widths[h] for h in headers]
+        return [min_widths[header] for header in headers]
 
     extra: float = (available - total_min) / len(headers)
-    col_widths: dict[str, int] = {h: min(int(min_widths[h] + extra), max_widths[h]) for h in headers}
+    col_widths: dict[str, int] = {
+        header: min(int(min_widths[header] + extra), max_widths[header])
+        for header in headers
+    }
 
-    return [col_widths[h] for h in headers]
+    return [col_widths[header] for header in headers]
 
 
 def print_csv_table(data: Sequence[dict[str, Any]]) -> None:
@@ -253,7 +258,7 @@ def print_csv_table(data: Sequence[dict[str, Any]]) -> None:
         return
 
     output = StringIO()
-    writer: DictWriter[str] = csv.DictWriter(output, fieldnames=data[0].keys())
+    writer: DictWriter[str] = DictWriter(output, fieldnames=data[0].keys())
     writer.writeheader()
     writer.writerows(data)
     click.echo(output.getvalue())
@@ -304,10 +309,16 @@ def print_html_table(data: Sequence[dict[str, Any]], *, full_page: bool = False)
 
     html_table: str = tabulate.tabulate(data, headers="keys", tablefmt="html")
 
-    if not full_page:
-        click.echo(html_table)
-    else:
+    if full_page:
         click.echo(_build_html_page("Nadzoring Results", html_table))
+    else:
+        click.echo(html_table)
+
+
+def _markdown_cell(value: Any) -> str:
+    """Render one Markdown table cell."""
+    text = str(value).replace("|", r"\|").replace("\n", "<br>")
+    return text or " "
 
 
 def print_markdown_table(data: Sequence[dict[str, Any]]) -> None:
@@ -333,15 +344,44 @@ def print_markdown_table(data: Sequence[dict[str, Any]]) -> None:
 
     headers: list[str] = list(data[0].keys())
 
-    def _cell(value: Any) -> str:
-        """Render one Markdown table cell."""
-        text = str(value).replace("|", "\\|").replace("\n", "<br>")
-        return text or " "
-
-    click.echo("| " + " | ".join(headers) + " |")
-    click.echo("| " + " | ".join("---" for _ in headers) + " |")
+    click.echo("| {} |".format(" | ".join(headers)))
+    click.echo("| {} |".format(" | ".join("---" for _ in headers)))
     for row in data:
-        click.echo("| " + " | ".join(_cell(row.get(header, "")) for header in headers) + " |")
+        cells = " | ".join(_markdown_cell(row.get(header, "")) for header in headers)
+        click.echo(f"| {cells} |")
+
+
+def _write_structured_results(data: Any, file_path: Path, fileformat: str) -> None:
+    """Write CSV, HTML or Markdown output to *file_path*."""
+    if fileformat == "csv":
+        with file_path.open("w", encoding="utf-8", newline="") as file_handle:
+            if data:
+                writer = DictWriter(file_handle, fieldnames=data[0].keys())
+                writer.writeheader()
+                writer.writerows(data)
+    elif fileformat == "html":
+        html_table = tabulate.tabulate(data, headers="keys", tablefmt="html")
+        file_path.write_text(
+            _build_html_page("Nadzoring Analysis Results", html_table),
+            encoding="utf-8",
+        )
+    elif fileformat == "html_table":
+        file_path.write_text(
+            tabulate.tabulate(data, headers="keys", tablefmt="html"),
+            encoding="utf-8",
+        )
+    else:
+        headers = list(data[0].keys()) if data else []
+        header_row = "| {} |".format(" | ".join(headers))
+        separator_row = "| {} |".format(" | ".join("---" for _ in headers))
+        lines = [header_row, separator_row]
+        for row in data:
+            rendered_cells: list[str] = []
+            for header in headers:
+                cell_value = str(row.get(header, "")).replace("|", r"\|").replace("\n", "<br>")
+                rendered_cells.append(cell_value)
+            lines.append("| {} |".format(" | ".join(rendered_cells)))
+        file_path.write_text("{}\n".format("\n".join(lines)), encoding="utf-8")
 
 
 def _write_results(data: Any, filename: str, fileformat: str) -> None:
@@ -350,52 +390,21 @@ def _write_results(data: Any, filename: str, fileformat: str) -> None:
     file_path.parent.mkdir(parents=True, exist_ok=True)
 
     if fileformat == "json":
-        with file_path.open("w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False, default=str)
-
+        with file_path.open("w", encoding="utf-8") as file_handle:
+            json.dump(data, file_handle, indent=2, ensure_ascii=False, default=str)
     elif fileformat == "yaml":
-        with file_path.open("w", encoding="utf-8") as f:
+        with file_path.open("w", encoding="utf-8") as file_handle:
             yaml.dump(
                 data,
-                f,
+                file_handle,
                 allow_unicode=True,
                 default_flow_style=False,
                 sort_keys=False,
                 indent=2,
-                width=120,
+                width=_YAML_WIDTH,
             )
-
-    elif fileformat == "csv":
-        with file_path.open("w", encoding="utf-8", newline="") as f:
-            if data:
-                writer = csv.DictWriter(f, fieldnames=data[0].keys())
-                writer.writeheader()
-                writer.writerows(data)
-
-    elif fileformat == "html":
-        html_table = tabulate.tabulate(data, headers="keys", tablefmt="html")
-        file_path.write_text(
-            _build_html_page("Nadzoring Analysis Results", html_table),
-            encoding="utf-8",
-        )
-
-    elif fileformat == "html_table":
-        file_path.write_text(
-            tabulate.tabulate(data, headers="keys", tablefmt="html"),
-            encoding="utf-8",
-        )
-
-    elif fileformat == "markdown":
-        headers = list(data[0].keys()) if data else []
-        lines = ["| " + " | ".join(headers) + " |", "| " + " | ".join("---" for _ in headers) + " |"]
-        lines.extend(
-            "| "
-            + " | ".join(str(row.get(header, "")).replace("|", "\\|").replace("\n", "<br>") for header in headers)
-            + " |"
-            for row in data
-        )
-        file_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
+    elif fileformat in {"csv", "html", "html_table", "markdown"}:
+        _write_structured_results(data, file_path, fileformat)
     else:
         file_path.write_text(
             tabulate.tabulate(data, headers="keys", tablefmt="grid"),
@@ -466,12 +475,15 @@ def format_dns_record(
 
     """
     if style == "short":
-        return [
-            {"domain": result["domain"], "type": rtype, "value": record}
-            for result in results
-            for rtype, rdata in result["records"].items()
-            for record in rdata.get("records", [])
-        ]
+        short_rows: list[dict[str, Any]] = []
+        for short_result in results:
+            for record_type, record_data in short_result["records"].items():
+                short_rows.extend({
+                    "domain": short_result["domain"],
+                    "type": record_type,
+                    "value": short_record,
+                } for short_record in record_data.get("records", []))
+        return short_rows
 
     formatted: list[dict[str, Any]] = []
 
@@ -481,7 +493,9 @@ def format_dns_record(
         for rtype, data in result["records"].items():
             if data.get("records"):
                 if show_ttl and data.get("ttl"):
-                    values: list[str] = [f"{r} (TTL: {data['ttl']}s)" for r in data["records"]]
+                    values: list[str] = [
+                        f"{ttl_record} (TTL: {data['ttl']}s)" for ttl_record in data["records"]
+                    ]
                 else:
                     values = data["records"]
                 row[rtype] = "\n".join(values)
@@ -579,7 +593,7 @@ def format_dns_trace(trace_result: dict[str, Any]) -> list[dict[str, Any]]:
     formatted: list[dict[str, Any]] = []
     hops: list[dict[str, Any]] = trace_result.get("hops", [])
 
-    for i, hop in enumerate(hops):
+    for hop_index, hop in enumerate(hops):
         response_time_value: Any | None = hop.get("response_time")
 
         if response_time_value is None:
@@ -590,10 +604,14 @@ def format_dns_trace(trace_result: dict[str, Any]) -> list[dict[str, Any]]:
             time_str = str(response_time_value)
 
         records = hop.get("records", [])
-        records_str: str = "\n".join(str(r) for r in records) if records else hop.get("error", "No records")
+        records_str: str = (
+            "\n".join(str(record_value) for record_value in records)
+            if records
+            else hop.get("error", "No records")
+        )
 
         formatted.append({
-            "hop": i,
+            "hop": hop_index,
             "nameserver": hop.get("nameserver", "N/A"),
             "response_time": time_str,
             "records": records_str,
@@ -610,7 +628,7 @@ def format_dns_trace(trace_result: dict[str, Any]) -> list[dict[str, Any]]:
             "hop": len(hops),
             "nameserver": final.get("nameserver", "N/A"),
             "response_time": time_str_final,
-            "records": "\n".join(str(r) for r in final_records),
+            "records": "\n".join(str(record_value) for record_value in final_records),
             "next": "Complete",
         })
 
@@ -684,9 +702,13 @@ def format_dns_health(health_result: dict[str, Any]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = [summary]
 
     for record_type, record_score in health_result.get("record_scores", {}).items():
-        status: Literal["BAD", "GOOD", "WARN"] = (
-            "GOOD" if record_score >= 80 else "WARN" if record_score >= 50 else "BAD"
-        )
+        status: Literal["BAD", "GOOD", "WARN"]
+        if record_score >= _HEALTH_GOOD_SCORE:
+            status = "GOOD"
+        elif record_score >= _HEALTH_WARN_SCORE:
+            status = "WARN"
+        else:
+            status = "BAD"
         rows.append({
             "domain": f"  {record_type}:",
             "overall_score": f"{record_score}/100",
@@ -712,7 +734,171 @@ def _inconsistency_note(inc: dict[str, Any]) -> str:
     return f"TTL diff: {inc['diff']}s"
 
 
-def format_dns_poisoning(  # ruff: ignore[complex-structure] - sectioned report builder
+def _poisoning_overview_rows(poisoning_result: dict[str, Any]) -> list[dict[str, str]]:
+    """Build overview rows for a DNS poisoning report."""
+    cdn_detected = poisoning_result.get("cdn_detected", False)
+    status_text: Literal["CDN DETECTED", "POISONING CHECK"] = "CDN DETECTED" if cdn_detected else "POISONING CHECK"
+    control_records = poisoning_result.get("control_result", {}).get("records", [])
+    rows: list[dict[str, str]] = [
+        {
+            "section": "DNS ANALYSIS",
+            "detail": f"{poisoning_result.get('domain', '')} ({poisoning_result.get('record_type', 'A')})",
+            "value": (
+                f"{poisoning_result.get('poisoning_level', 'UNKNOWN')} "
+                f"(confidence: {poisoning_result.get('confidence', 0)}%)"
+            ),
+            "note": status_text,
+        },
+        {
+            "section": "CONTROL SERVER",
+            "detail": (
+                f"{poisoning_result.get('control_server', '')} "
+                f"({poisoning_result.get('control_name', 'Unknown')}, "
+                f"{poisoning_result.get('control_country', 'Unknown')})"
+            ),
+            "value": f"{len(control_records)} IPs",
+            "note": f"Owner: {poisoning_result.get('control_owner', 'Unknown')}",
+        },
+    ]
+    control_analysis = poisoning_result.get("control_analysis", {})
+    if control_analysis:
+        owners: set[str] = set(control_analysis.get("owners", []))
+        owner_str: str = ", ".join(owners) if owners else "Unknown"
+        rows.append({
+            "section": "CONTROL IP ANALYSIS",
+            "detail": (
+                f"Unique: {control_analysis.get('unique', 0)} | "
+                f"IPv4: {control_analysis.get('ipv4', 0)} | "
+                f"IPv6: {control_analysis.get('ipv6', 0)}"
+            ),
+            "value": f"Owner: {owner_str}",
+            "note": (
+                f"Private: {control_analysis.get('private', 0)} | Reserved: {control_analysis.get('reserved', 0)}"
+            ),
+        })
+
+    total = poisoning_result.get("test_servers_count", 0)
+    mismatches = poisoning_result.get("mismatches", 0)
+    cdn_variations = poisoning_result.get("cdn_variations", 0)
+    severity = poisoning_result.get("severity", {})
+    unique_ips = poisoning_result.get("unique_ips_seen", 0)
+    ip_diversity = poisoning_result.get("ip_diversity", 0)
+    rows.append({
+        "section": "SUMMARY",
+        "detail": f"Servers tested: {total}",
+        "value": f"Mismatches: {mismatches} | CDN variations: {cdn_variations}",
+        "note": (
+            f"High: {severity.get('high', 0)} "
+            f"Med: {severity.get('medium', 0)} "
+            f"Low: {severity.get('low', 0)} "
+            f"Info: {severity.get('info', 0)}"
+        ),
+    })
+    if cdn_detected:
+        cdn_owner = poisoning_result.get("cdn_owner", "Unknown")
+        cdn_percentage = poisoning_result.get("cdn_percentage", 0)
+        rows.append({
+            "section": "CDN DETECTION",
+            "detail": f"CDN Provider: {cdn_owner}",
+            "value": f"{cdn_percentage}% of IPs match",
+            "note": "Different IPs from same provider - normal CDN behavior",
+        })
+    rows.append({
+        "section": "IP DIVERSITY",
+        "detail": f"Unique IPs seen: {unique_ips}",
+        "value": f"IPs outside control: {ip_diversity}",
+        "note": f"Geo diversity: {poisoning_result.get('geo_diversity', 0)} countries",
+    })
+    return rows
+
+
+def _poisoning_consensus_rows(poisoning_result: dict[str, Any]) -> list[dict[str, str]]:
+    """Build consensus and analysis rows for a DNS poisoning report."""
+    rows: list[dict[str, str]] = []
+    consensus = poisoning_result.get("consensus_top", [])
+    if consensus:
+        top = consensus[0]
+        rows.append({
+            "section": "CONSENSUS",
+            "detail": f"Most common IP: {top['ip']}",
+            "value": f"{top['percentage']}% of servers",
+            "note": (
+                f"Owner: {top.get('owner', 'Unknown')} | "
+                f"Consensus rate: {poisoning_result.get('consensus_rate', 0)}%"
+            ),
+        })
+    if poisoning_result.get("cdn_likely"):
+        rows.append({
+            "section": "ANALYSIS",
+            "detail": "CDN NETWORK DETECTED",
+            "value": "Normal behavior",
+            "note": "Different IPs per region expected - not poisoning",
+        })
+    elif poisoning_result.get("anycast_likely"):
+        rows.append({
+            "section": "ANALYSIS",
+            "detail": "Anycast/GeoDNS detected",
+            "value": "Normal CDN behavior",
+            "note": "Different IPs per region expected",
+        })
+    elif poisoning_result.get("poisoning_likely"):
+        rows.append({
+            "section": "ANALYSIS",
+            "detail": "SUSPICIOUS PATTERN",
+            "value": "Possible DNS poisoning",
+            "note": "All servers return same wrong IP",
+        })
+    return rows
+
+
+def _poisoning_detail_rows(poisoning_result: dict[str, Any]) -> list[dict[str, str]]:
+    """Build inconsistency detail rows for a DNS poisoning report."""
+    inconsistencies = poisoning_result.get("inconsistencies", [])
+    rows: list[dict[str, str]] = []
+    if not inconsistencies:
+        return rows
+    rows.append({"section": "DETAILS", "detail": "", "value": "", "note": ""})
+    for inc in inconsistencies[:5]:
+        note = _inconsistency_note(inc)
+        short_note = note[:60]
+        display_note = f"{short_note}..." if len(note) > 60 else note
+        server_name = inc.get("server_name", "Unknown")
+        server_country = inc.get("server_country", "??")
+        inc_type = inc["type"].replace("_", " ").title()
+        inc_severity = inc["severity"].upper()
+        section_label = f"  -> {inc['server']} ({server_name}, {server_country})"
+        rows.append({
+            "section": section_label,
+            "detail": f"[{inc_severity}] {inc_type}",
+            "value": "",
+            "note": display_note,
+        })
+    return rows
+
+
+def _poisoning_verdict_row(poisoning_result: dict[str, Any]) -> dict[str, str]:
+    """Build the final verdict row for a DNS poisoning report."""
+    cdn_detected = poisoning_result.get("cdn_detected")
+    total = poisoning_result.get("test_servers_count", 0)
+    mismatches = poisoning_result.get("mismatches", 0)
+    if cdn_detected:
+        verdict = "CLEAN (CDN DETECTED)"
+        explanation = f"Different {poisoning_result.get('cdn_owner', 'Unknown')} CDN nodes - normal behavior"
+    elif poisoning_result.get("poisoned"):
+        verdict = "POISONED"
+        explanation = f"{mismatches}/{total} servers show inconsistencies"
+    else:
+        verdict = "CLEAN"
+        explanation = "No inconsistencies detected"
+    return {
+        "section": "VERDICT",
+        "detail": verdict,
+        "value": f"Level: {poisoning_result.get('poisoning_level', 'NONE')}",
+        "note": explanation,
+    }
+
+
+def format_dns_poisoning(
     poisoning_result: dict[str, Any],
 ) -> list[dict[str, Any]]:
     """
@@ -743,156 +929,8 @@ def format_dns_poisoning(  # ruff: ignore[complex-structure] - sectioned report 
         'CLEAN'
 
     """
-    formatted: list[dict[str, str]] = []
-
-    domain = poisoning_result.get("domain", "")
-    record_type = poisoning_result.get("record_type", "A")
-    level = poisoning_result.get("poisoning_level", "UNKNOWN")
-    confidence = poisoning_result.get("confidence", 0)
-    cdn_detected = poisoning_result.get("cdn_detected", False)
-    cdn_owner = poisoning_result.get("cdn_owner", "Unknown")
-    cdn_percentage = poisoning_result.get("cdn_percentage", 0)
-
-    status_text: Literal["CDN DETECTED", "POISONING CHECK"] = "CDN DETECTED" if cdn_detected else "POISONING CHECK"
-    formatted.append({
-        "section": "DNS ANALYSIS",
-        "detail": f"{domain} ({record_type})",
-        "value": f"{level} (confidence: {confidence}%)",
-        "note": status_text,
-    })
-
-    control = poisoning_result.get("control_server", "")
-    control_name = poisoning_result.get("control_name", "Unknown")
-    control_country = poisoning_result.get("control_country", "Unknown")
-    control_records = poisoning_result.get("control_result", {}).get("records", [])
-    control_owner = poisoning_result.get("control_owner", "Unknown")
-
-    formatted.append({
-        "section": "CONTROL SERVER",
-        "detail": f"{control} ({control_name}, {control_country})",
-        "value": f"{len(control_records)} IPs",
-        "note": f"Owner: {control_owner}",
-    })
-
-    control_analysis = poisoning_result.get("control_analysis", {})
-    if control_analysis:
-        owners: set[str] = set(control_analysis.get("owners", []))
-        owner_str: str = ", ".join(owners) if owners else "Unknown"
-        formatted.append({
-            "section": "CONTROL IP ANALYSIS",
-            "detail": (
-                f"Unique: {control_analysis.get('unique', 0)} | "
-                f"IPv4: {control_analysis.get('ipv4', 0)} | "
-                f"IPv6: {control_analysis.get('ipv6', 0)}"
-            ),
-            "value": f"Owner: {owner_str}",
-            "note": (
-                f"Private: {control_analysis.get('private', 0)} | Reserved: {control_analysis.get('reserved', 0)}"
-            ),
-        })
-
-    total = poisoning_result.get("test_servers_count", 0)
-    mismatches = poisoning_result.get("mismatches", 0)
-    cdn_variations = poisoning_result.get("cdn_variations", 0)
-    severity = poisoning_result.get("severity", {})
-    unique_ips = poisoning_result.get("unique_ips_seen", 0)
-
-    formatted.append({
-        "section": "SUMMARY",
-        "detail": f"Servers tested: {total}",
-        "value": f"Mismatches: {mismatches} | CDN variations: {cdn_variations}",
-        "note": (
-            f"High: {severity.get('high', 0)} "
-            f"Med: {severity.get('medium', 0)} "
-            f"Low: {severity.get('low', 0)} "
-            f"Info: {severity.get('info', 0)}"
-        ),
-    })
-
-    if cdn_detected:
-        formatted.append({
-            "section": "CDN DETECTION",
-            "detail": f"CDN Provider: {cdn_owner}",
-            "value": f"{cdn_percentage}% of IPs match",
-            "note": "Different IPs from same provider - normal CDN behavior",
-        })
-
-    ip_diversity = poisoning_result.get("ip_diversity", 0)
-    formatted.append({
-        "section": "IP DIVERSITY",
-        "detail": f"Unique IPs seen: {unique_ips}",
-        "value": f"IPs outside control: {ip_diversity}",
-        "note": f"Geo diversity: {poisoning_result.get('geo_diversity', 0)} countries",
-    })
-
-    consensus = poisoning_result.get("consensus_top", [])
-    if consensus:
-        top = consensus[0]
-        formatted.append({
-            "section": "CONSENSUS",
-            "detail": f"Most common IP: {top['ip']}",
-            "value": f"{top['percentage']}% of servers",
-            "note": (
-                f"Owner: {top.get('owner', 'Unknown')} | Consensus rate: {poisoning_result.get('consensus_rate', 0)}%"
-            ),
-        })
-
-    if poisoning_result.get("cdn_likely"):
-        formatted.append({
-            "section": "ANALYSIS",
-            "detail": "CDN NETWORK DETECTED",
-            "value": "Normal behavior",
-            "note": "Different IPs per region expected - not poisoning",
-        })
-    elif poisoning_result.get("anycast_likely"):
-        formatted.append({
-            "section": "ANALYSIS",
-            "detail": "Anycast/GeoDNS detected",
-            "value": "Normal CDN behavior",
-            "note": "Different IPs per region expected",
-        })
-    elif poisoning_result.get("poisoning_likely"):
-        formatted.append({
-            "section": "ANALYSIS",
-            "detail": "SUSPICIOUS PATTERN",
-            "value": "Possible DNS poisoning",
-            "note": "All servers return same wrong IP",
-        })
-
-    inconsistencies = poisoning_result.get("inconsistencies", [])
-    if inconsistencies:
-        formatted.append({"section": "DETAILS", "detail": "", "value": "", "note": ""})
-
-        for inc in inconsistencies[:5]:
-            server = inc["server"]
-            sname = inc.get("server_name", "Unknown")
-            country = inc.get("server_country", "??")
-            itype = inc["type"].replace("_", " ").title()
-            inc_severity = inc["severity"].upper()
-            note = _inconsistency_note(inc)
-
-            formatted.append({
-                "section": f"  -> {server} ({sname}, {country})",
-                "detail": f"[{inc_severity}] {itype}",
-                "value": "",
-                "note": note[:60] + "..." if len(note) > 60 else note,
-            })
-
-    if poisoning_result.get("cdn_detected"):
-        verdict = "CLEAN (CDN DETECTED)"
-        explanation: str = f"Different {cdn_owner} CDN nodes - normal behavior"
-    elif not poisoning_result.get("poisoned"):
-        verdict = "CLEAN"
-        explanation = "No inconsistencies detected"
-    else:
-        verdict = "POISONED"
-        explanation = f"{mismatches}/{total} servers show inconsistencies"
-
-    formatted.append({
-        "section": "VERDICT",
-        "detail": verdict,
-        "value": f"Level: {poisoning_result.get('poisoning_level', 'NONE')}",
-        "note": explanation,
-    })
-
+    formatted: list[dict[str, str]] = _poisoning_overview_rows(poisoning_result)
+    formatted.extend(_poisoning_consensus_rows(poisoning_result))
+    formatted.extend(_poisoning_detail_rows(poisoning_result))
+    formatted.append(_poisoning_verdict_row(poisoning_result))
     return formatted

@@ -90,9 +90,9 @@ def compare_dns_servers(
         "differences": [],
     }
 
-    for i, server in enumerate(servers):
+    for server_index, server in enumerate(servers):
         server_results: dict[str, DNSResult] = {}
-        is_baseline: bool = i == 0
+        is_baseline: bool = server_index == 0
 
         for rtype_str in record_types:
             rtype: RecordType = rtype_str  # type: ignore

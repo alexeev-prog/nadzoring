@@ -1,6 +1,7 @@
 """ARP-related CLI commands."""
 
 from datetime import UTC, datetime
+from functools import partial
 from logging import Logger
 from typing import Any, Never
 
@@ -22,6 +23,37 @@ from nadzoring.utils.decorators import common_cli_options
 from nadzoring.utils.timeout import TimeoutConfig
 
 logger: Logger = get_logger(__name__)
+_DEFAULT_REPLY_TIMEOUT: float = 2.0
+
+
+def _announce_monitoring(interface: str | None, *, quiet: bool) -> None:
+    """Print the monitoring start banner unless quiet."""
+    if not quiet:
+        interface_label = interface or "all interfaces"
+        click.echo(f"Monitoring ARP spoofing on {interface_label}...\nPress Ctrl+C to stop.")
+
+
+def _record_packet(
+    packet: Any,
+    *,
+    detector: ARPRealtimeDetector,
+    alerts: list[dict[str, Any]],
+    interface: str | None,
+    quiet: bool,
+) -> None:
+    """Process one captured packet and collect any alert."""
+    alert: str | None = detector.process_packet(packet)
+    if alert:
+        alert_dict: dict[str, Any] = {
+            "timestamp": datetime.now(UTC).isoformat(),
+            "interface": interface or "all",
+            "message": alert,
+            "src_ip": getattr(packet[ARP], "psrc", "unknown"),
+            "src_mac": getattr(packet[Ether], "src", "unknown"),
+        }
+        alerts.append(alert_dict)
+        if not quiet:
+            click.secho(f"\n! {alert}", fg="red", bold=True)
 
 
 @click.group(name="arp")
@@ -36,8 +68,8 @@ def show_cache() -> list[dict[str, Any]]:
     try:
         cache = ARPCache()
         entries: list[ARPEntry] = cache.get_cache()
-    except ARPCacheRetrievalError as e:
-        raise click.ClickException(str(e)) from e
+    except ARPCacheRetrievalError as error:
+        raise click.ClickException(str(error)) from error
 
     return [
         {
@@ -62,14 +94,15 @@ def detect_spoofing(interfaces: tuple[str, ...], *, quiet: bool) -> list[dict[st
     try:
         cache = ARPCache()
         all_entries: list[ARPEntry] = cache.get_cache()
-    except ARPCacheRetrievalError as e:
-        raise click.ClickException(str(e)) from e
+    except ARPCacheRetrievalError as error:
+        raise click.ClickException(str(error)) from error
 
     if interfaces:
-        entries: list[ARPEntry] = [e for e in all_entries if e.interface in interfaces]
+        entries: list[ARPEntry] = [entry for entry in all_entries if entry.interface in interfaces]
         if not entries and not quiet:
+            joined_interfaces = ", ".join(interfaces)
             click.echo(
-                f"No ARP entries found for interfaces: {', '.join(interfaces)}",
+                f"No ARP entries found for interfaces: {joined_interfaces}",
                 err=True,
             )
     else:
@@ -79,7 +112,7 @@ def detect_spoofing(interfaces: tuple[str, ...], *, quiet: bool) -> list[dict[st
 
     all_alerts: list[SpoofingAlert] = detector.detect()
 
-    interfaces_to_check: list[str] = list({e.interface for e in entries})
+    interfaces_to_check: list[str] = list({entry.interface for entry in entries})
 
     total: int = len(interfaces_to_check)
     pbar: tqdm[Never] | None = None if quiet else tqdm(total=total, desc="Analyzing interfaces", unit="iface")
@@ -139,26 +172,16 @@ def monitor_spoofing(
     """
     alerts: list[dict[str, Any]] = []
 
-    def packet_callback(packet: Any) -> None:
-        """Process packet and collect alerts."""
-        alert: str | None = detector.process_packet(packet)
-        if alert:
-            alert_dict: dict[str, Any] = {
-                "timestamp": datetime.now(UTC).isoformat(),
-                "interface": interface or "all",
-                "message": alert,
-                "src_ip": getattr(packet[ARP], "psrc", "unknown"),
-                "src_mac": getattr(packet[Ether], "src", "unknown"),
-            }
-            alerts.append(alert_dict)
-
-            if not quiet:
-                click.secho(f"\n! {alert}", fg="red", bold=True)
-
     try:
         detector = ARPRealtimeDetector()
-        if not quiet:
-            click.echo(f"Monitoring ARP spoofing on {interface or 'all interfaces'}...\nPress Ctrl+C to stop.")
+        _announce_monitoring(interface, quiet=quiet)
+        packet_callback = partial(
+            _record_packet,
+            detector=detector,
+            alerts=alerts,
+            interface=interface,
+            quiet=quiet,
+        )
 
         packets = sniff(
             iface=interface,
@@ -172,8 +195,8 @@ def monitor_spoofing(
     except KeyboardInterrupt:
         if not quiet:
             click.echo("\n\nMonitoring stopped by user.")
-    except Exception as e:
-        raise click.ClickException(f"Monitoring failed: {e}") from e
+    except Exception as error:
+        raise click.ClickException(f"Monitoring failed: {error}") from error
     else:
         if not quiet:
             click.echo(f"\nCaptured {len(packets)} ARP packets.")
@@ -185,7 +208,14 @@ def monitor_spoofing(
 @common_cli_options(include_quiet=True, include_timeout=True)
 @click.argument("subnet", required=True)
 @click.option("--interface", "-i", default=None, help="Interface to send ARP requests on.")
-@click.option("--reply-timeout", "scan_timeout", type=float, default=2.0, show_default=True, help="Reply timeout.")
+@click.option(
+    "--reply-timeout",
+    "scan_timeout",
+    type=float,
+    default=_DEFAULT_REPLY_TIMEOUT,
+    show_default=True,
+    help="Reply timeout.",
+)
 @click.option("--include-cache", is_flag=True, help="Merge hosts already present in the ARP cache.")
 def scan_subnet_command(
     subnet: str,
@@ -196,7 +226,6 @@ def scan_subnet_command(
     include_cache: bool,
 ) -> list[dict[str, Any]]:
     """Discover live hosts in a local IPv4 subnet with ARP requests."""
-    _ = timeout_config
     return arp_scan(
         subnet,
         interface=interface,

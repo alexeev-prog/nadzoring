@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import signal
+import sys
 import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from math import isclose
 from pathlib import Path
 from statistics import mean, stdev
 from typing import Any
@@ -30,6 +32,13 @@ _DEFAULT_MIN_SUCCESS = 0.95
 _DEFAULT_QUERIES = 3
 _DEFAULT_NAMESERVERS: tuple[str, ...] = ("8.8.8.8", "1.1.1.1")
 _HEALTHY_SCORE_THRESHOLD = 80.0
+_SUCCESS_RATE_EPSILON: float = 1e-9
+
+
+def _emit_line(message: str) -> None:
+    """Write one line to standard output and flush it."""
+    sys.stdout.write(f"{message}\n")
+    sys.stdout.flush()
 
 
 @dataclass
@@ -207,10 +216,10 @@ class CycleResult:
             "cycle": self.cycle,
             "timestamp": self.timestamp.isoformat(),
             "domain": self.domain,
-            "samples": [s.to_dict() for s in self.samples],
+            "samples": [sample.to_dict() for sample in self.samples],
             "health_score": self.health_score,
             "health_status": self.health_status,
-            "alerts": [a.to_dict() for a in self.alerts],
+            "alerts": [alert.to_dict() for alert in self.alerts],
         }
 
 
@@ -270,10 +279,9 @@ class DNSMonitor:
             self.config.nameservers,
             self.config.interval,
         )
-        print(
-            f"[nadzoring] Monitoring {self.config.domain} every {self.config.interval:.0f}s — Ctrl-C to stop",
-            flush=True,
-        )
+        domain = self.config.domain
+        interval = self.config.interval
+        _emit_line(f"[nadzoring] Monitoring {domain} every {interval:.0f}s — Ctrl-C to stop")
         while self._running:
             self._tick()
             if self._running:
@@ -300,11 +308,11 @@ class DNSMonitor:
 
         """
         self._running = True
-        for i in range(count):
+        for index in range(count):
             self._tick()
             if not self._running:
                 break
-            if i < count - 1:
+            if index < count - 1:
                 self._interruptible_sleep(self.config.interval)
         self._running = False
         return self.history()
@@ -342,21 +350,29 @@ class DNSMonitor:
         if not self._history:
             return "No monitoring data collected yet."
 
+        domain = self.config.domain
+        first_timestamp = self._history[0].timestamp.isoformat()
+        last_timestamp = self._history[-1].timestamp.isoformat()
         lines: list[str] = [
             "=" * 60,
-            f"DNS Monitor Report — {self.config.domain}",
+            f"DNS Monitor Report — {domain}",
             f"Cycles : {self._cycle}",
-            (f"Range  : {self._history[0].timestamp.isoformat()} → {self._history[-1].timestamp.isoformat()}"),
+            f"Range  : {first_timestamp} → {last_timestamp}",
             "=" * 60,
         ]
         for server in self.config.nameservers:
             lines.extend(self._server_report_lines(server))
 
-        health_scores: list[int] = [c.health_score for c in self._history if c.health_score is not None]
+        health_scores: list[int] = [
+            cycle_result.health_score
+            for cycle_result in self._history
+            if cycle_result.health_score is not None
+        ]
         if health_scores:
+            last_health = health_scores[-1]
             lines += [
                 "",
-                f"Health (last) : {health_scores[-1]}",
+                f"Health (last) : {last_health}",
                 f"Health (avg)  : {mean(health_scores):.1f}",
                 f"Health (min)  : {min(health_scores)}",
             ]
@@ -393,7 +409,7 @@ class DNSMonitor:
                 domain=self.config.domain,
                 record_type=self.config.record_type,
                 queries=self.config.queries_per_sample,
-                delay=0.0,
+                delay=float(0),
                 timeout_config=self.config.timeout_config,
             )
             resolved: DNSResult = resolve_with_timer(
@@ -420,7 +436,7 @@ class DNSMonitor:
                 avg_response_time_ms=None,
                 min_response_time_ms=None,
                 max_response_time_ms=None,
-                success_rate=0.0,
+                success_rate=float(0),
                 records=[],
                 error=str(exc),
             )
@@ -452,26 +468,27 @@ class DNSMonitor:
         if self._log_path is None:
             return
         try:
+            serialized = json.dumps(result.to_dict(), ensure_ascii=False)
             with self._log_path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(result.to_dict(), ensure_ascii=False) + "\n")
+                fh.write(f"{serialized}\n")
         except OSError:
             logger.warning("Could not write to log file %s", self._log_path)
 
     def _print_summary(self, result: CycleResult) -> None:
         ts: str = result.timestamp.strftime("%H:%M:%S")
-        for i, s in enumerate(result.samples):
-            rt: str = f"{s.avg_response_time_ms:.1f}ms" if s.avg_response_time_ms else "N/A"
+        for index, sample in enumerate(result.samples):
+            rt: str = f"{sample.avg_response_time_ms:.1f}ms" if sample.avg_response_time_ms else "N/A"
             health: str = (
                 f"  health={result.health_score}/{result.health_status}"
-                if i == 0 and result.health_score is not None
+                if index == 0 and result.health_score is not None
                 else ""
             )
-            print(
-                f"[{ts}] #{result.cycle:4d}  {s.server:15s}  rt={rt:8s}  ok={s.success_rate * 100:.0f}%{health}",
-                flush=True,
+            ok_pct = sample.success_rate * 100
+            _emit_line(
+                f"[{ts}] #{result.cycle:>4}  {sample.server:<15}  rt={rt:<8}  ok={ok_pct:.0f}%{health}"
             )
         for alert in result.alerts:
-            print(f"  ⚠  [{alert.alert_type}] {alert.message}", flush=True)
+            _emit_line(f"  ⚠  [{alert.alert_type}] {alert.message}")
 
     def _interruptible_sleep(self, seconds: float) -> None:
         deadline: float = time.monotonic() + seconds
@@ -479,17 +496,27 @@ class DNSMonitor:
             time.sleep(min(1.0, deadline - time.monotonic()))
 
     def _handle_signal(self, _signum: int, _frame: object) -> None:
-        print("\n[nadzoring] Stopping monitor…", flush=True)
+        _emit_line("\n[nadzoring] Stopping monitor…")
         self._running = False
 
     def _server_report_lines(self, server: str) -> list[str]:
-        samples: list[ServerSample] = [s for c in self._history for s in c.samples if s.server == server]
+        samples: list[ServerSample] = [
+            sample
+            for cycle_result in self._history
+            for sample in cycle_result.samples
+            if sample.server == server
+        ]
         if not samples:
             return []
 
-        rts: list[float] = [s.avg_response_time_ms for s in samples if s.avg_response_time_ms]
-        success_rates: list[float] = [s.success_rate for s in samples]
-        alert_count: int = sum(1 for c in self._history for a in c.alerts if a.server == server)
+        rts: list[float] = [sample.avg_response_time_ms for sample in samples if sample.avg_response_time_ms]
+        success_rates: list[float] = [sample.success_rate for sample in samples]
+        alert_count: int = sum(
+            1
+            for cycle_result in self._history
+            for alert in cycle_result.alerts
+            if alert.server == server
+        )
         lines: list[str] = [f"\nServer : {server}", f"  Samples : {len(samples)}"]
         if rts:
             sd: str = f" ± {stdev(rts):.2f}" if len(rts) > 1 else ""
@@ -498,8 +525,9 @@ class DNSMonitor:
                 f"  Min RT  : {min(rts):.2f}ms",
                 f"  Max RT  : {max(rts):.2f}ms",
             ]
+        success_pct = mean(success_rates) * 100
         lines += [
-            f"  Success : {mean(success_rates) * 100:.1f}%",
+            f"  Success : {success_pct:.1f}%",
             f"  Alerts  : {alert_count}",
         ]
         return lines
@@ -528,43 +556,46 @@ def evaluate_thresholds(
     alerts: list[AlertEvent] = []
     ts: datetime = datetime.now(UTC)
 
-    for s in samples:
-        if abs(s.success_rate) < 1e-9:
+    for sample in samples:
+        if isclose(sample.success_rate, float(0), abs_tol=_SUCCESS_RATE_EPSILON):
             alerts.append(
                 AlertEvent(
-                    server=s.server,
+                    server=sample.server,
                     alert_type="resolution_failure",
-                    message=(f"[{s.server}] Complete failure for {config.domain}: {s.error}"),
-                    value=0.0,
+                    message=(f"[{sample.server}] Complete failure for {config.domain}: {sample.error}"),
+                    value=float(0),
                     threshold=config.min_success_rate,
                     timestamp=ts,
                 )
             )
             continue
 
-        if s.avg_response_time_ms is not None and s.avg_response_time_ms > config.max_response_time_ms:
+        if sample.avg_response_time_ms is not None and sample.avg_response_time_ms > config.max_response_time_ms:
             alerts.append(
                 AlertEvent(
-                    server=s.server,
+                    server=sample.server,
                     alert_type="high_latency",
                     message=(
-                        f"[{s.server}] Latency {s.avg_response_time_ms:.1f}ms > {config.max_response_time_ms:.0f}ms"
+                        f"[{sample.server}] Latency {sample.avg_response_time_ms:.1f}ms > "
+                        f"{config.max_response_time_ms:.0f}ms"
                     ),
-                    value=s.avg_response_time_ms,
+                    value=sample.avg_response_time_ms,
                     threshold=config.max_response_time_ms,
                     timestamp=ts,
                 )
             )
 
-        if s.success_rate < config.min_success_rate:
+        if sample.success_rate < config.min_success_rate:
+            success_pct = sample.success_rate * 100
+            min_success_pct = config.min_success_rate * 100
             alerts.append(
                 AlertEvent(
-                    server=s.server,
+                    server=sample.server,
                     alert_type="low_success_rate",
                     message=(
-                        f"[{s.server}] Success {s.success_rate * 100:.1f}% < {config.min_success_rate * 100:.0f}%"
+                        f"[{sample.server}] Success {success_pct:.1f}% < {min_success_pct:.0f}%"
                     ),
-                    value=s.success_rate,
+                    value=sample.success_rate,
                     threshold=config.min_success_rate,
                     timestamp=ts,
                 )
@@ -576,7 +607,7 @@ def evaluate_thresholds(
                 server=config.domain,
                 alert_type="health_degraded",
                 message=(f"Health for {config.domain} is {health_status} (score={health_score})"),
-                value=float(health_score) if health_score is not None else None,
+                value=None if health_score is None else float(health_score),
                 threshold=_HEALTHY_SCORE_THRESHOLD,
                 timestamp=ts,
             )
@@ -606,11 +637,11 @@ def load_log(path: str | Path) -> list[dict[str, Any]]:
         >>> print(f"Mean RT: {sum(rts) / len(rts):.2f}ms")
 
     """
-    p = Path(path)
-    if not p.exists():
+    path_obj = Path(path)
+    if not path_obj.exists():
         raise FileNotFoundError(f"Log file not found: {path}")
     results: list[dict[str, Any]] = []
-    with p.open(encoding="utf-8") as fh:
+    with path_obj.open(encoding="utf-8") as fh:
         for lineno, raw in enumerate(fh, 1):
             line: str = raw.strip()
             if not line:
@@ -618,5 +649,5 @@ def load_log(path: str | Path) -> list[dict[str, Any]]:
             try:
                 results.append(json.loads(line))
             except json.JSONDecodeError:
-                logger.warning("Skipping malformed line %d in %s", lineno, p)
+                logger.warning("Skipping malformed line %d in %s", lineno, path_obj)
     return results

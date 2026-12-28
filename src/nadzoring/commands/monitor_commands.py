@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 from typing import Any
 
 import click
@@ -23,6 +24,10 @@ from nadzoring.monitoring.probes import ProbeOutcome
 from nadzoring.utils.decorators import common_cli_options
 from nadzoring.utils.timeout import TimeoutConfig
 
+_DEFAULT_EXPECTED_STATUS: int = 200
+_DEFAULT_CERT_DAYS_BEFORE: int = 14
+_NO_HISTORY_SENTINEL: str = "\x00no-history"
+
 
 @click.group(name="monitor", invoke_without_command=True)
 @click.pass_context
@@ -32,9 +37,9 @@ def monitor_group(ctx: click.Context) -> None:
         click.echo(ctx.get_help())
 
 
-def _history_path(value: str | None, *, no_history: bool) -> str | None:
+def _history_path(value: str | None, *, no_history: bool = False) -> str | None:
     """Resolve the history destination for a monitor command."""
-    if no_history:
+    if no_history or value == _NO_HISTORY_SENTINEL:
         return None
     if value:
         return value
@@ -48,11 +53,35 @@ def _apply_latency_threshold(outcome: ProbeOutcome, max_latency: float | None) -
         return outcome
     if outcome.latency_ms <= max_latency:
         return outcome
+    base_detail = outcome.detail or "probe ok"
+    latency_text = f"{outcome.latency_ms:.1f}"
+    limit_text = f"{max_latency:.1f}"
     return replace(
         outcome,
         status="degraded",
-        detail=f"{outcome.detail or 'probe ok'} (latency {outcome.latency_ms:.1f} ms > {max_latency:.1f} ms)",
+        detail=f"{base_detail} (latency {latency_text} ms > {limit_text} ms)",
     )
+
+
+def _probe_http_endpoint(
+    url: str,
+    expected_status: int,
+    max_latency: float | None,
+    timeout_config: TimeoutConfig,
+) -> ProbeOutcome:
+    """Probe an HTTP endpoint and apply the latency threshold."""
+    outcome = probe_http(url, expected_status=expected_status, timeout_config=timeout_config)
+    return _apply_latency_threshold(outcome, max_latency)
+
+
+def _probe_tcp_target(target: str, port: int | None, timeout_config: TimeoutConfig) -> ProbeOutcome:
+    """Probe a TCP target once."""
+    return probe_tcp(target, port=port, timeout_config=timeout_config)
+
+
+def _probe_certificate(domain: str, days_before: int, timeout_config: TimeoutConfig) -> ProbeOutcome:
+    """Probe a certificate once."""
+    return probe_cert(domain, days_before=days_before, timeout_config=timeout_config)
 
 
 def _common_monitor_options(
@@ -67,7 +96,7 @@ def _common_monitor_options(
     """Build monitor options with configuration defaults."""
     config = active_config()
     return MonitorOptions(
-        interval=interval if interval is not None else config.monitor_interval,
+        interval=config.monitor_interval if interval is None else interval,
         cycles=max(0, cycles or 0),
         log_file=log_file,
         history_file=history_file,
@@ -82,8 +111,26 @@ def _monitor_options_decorators() -> Any:
         click.option("--interval", "-i", type=float, default=None, help="Seconds between cycles."),
         click.option("--cycles", "-c", type=int, default=0, show_default=True, help="Cycles to run (0 = infinite)."),
         click.option("--log-file", "-l", type=click.Path(), default=None, help="Append cycles to this JSONL file."),
-        click.option("--history", "history_file", type=click.Path(), default=None, help="History JSONL path."),
-        click.option("--no-history", is_flag=True, help="Do not write observations to history."),
+        click.option(
+            "--history",
+            "history_file",
+            type=click.Path(),
+            default=None,
+            callback=lambda ctx, _param, value: (
+                _NO_HISTORY_SENTINEL if ctx.meta.get("monitor_no_history") else value
+            ),
+            help="History JSONL path.",
+        ),
+        click.option(
+            "--no-history",
+            is_flag=True,
+            is_eager=True,
+            expose_value=False,
+            callback=lambda ctx, _param, value: (
+                ctx.meta.setdefault("monitor_no_history", bool(value)) or value
+            ),
+            help="Do not write observations to history.",
+        ),
         click.option("--webhook", "webhook_url", default=None, help="POST alerts to this webhook URL."),
     ]
 
@@ -98,7 +145,7 @@ def _apply_options(func: Any) -> Any:
 @monitor_group.command(name="http")
 @common_cli_options(include_quiet=True, include_timeout=True)
 @click.argument("url", required=True)
-@click.option("--expected-status", type=int, default=200, show_default=True)
+@click.option("--expected-status", type=int, default=_DEFAULT_EXPECTED_STATUS, show_default=True)
 @click.option("--max-latency", type=float, default=None, help="Alert when latency exceeds this many ms.")
 @_apply_options
 def monitor_http(
@@ -112,7 +159,6 @@ def monitor_http(
     webhook_url: str | None,
     timeout_config: TimeoutConfig,
     *,
-    no_history: bool = False,
     quiet: bool = False,
 ) -> list[dict[str, Any]]:
     """Monitor an HTTP endpoint continuously."""
@@ -120,18 +166,11 @@ def monitor_http(
         interval,
         cycles,
         log_file,
-        _history_path(history_file, no_history=no_history),
+        _history_path(history_file),
         webhook_url,
         quiet=quiet,
     )
-
-    def probe() -> ProbeOutcome:
-        """Probe the endpoint once and apply the latency threshold."""
-        return _apply_latency_threshold(
-            probe_http(url, expected_status=expected_status, timeout_config=timeout_config),
-            max_latency,
-        )
-
+    probe = partial(_probe_http_endpoint, url, expected_status, max_latency, timeout_config)
     return run_monitor(probe, options, timeout_config)
 
 
@@ -150,7 +189,6 @@ def monitor_tcp(
     webhook_url: str | None,
     timeout_config: TimeoutConfig,
     *,
-    no_history: bool = False,
     quiet: bool = False,
 ) -> list[dict[str, Any]]:
     """Monitor a TCP port and read its first banner line."""
@@ -158,22 +196,25 @@ def monitor_tcp(
         interval,
         cycles,
         log_file,
-        _history_path(history_file, no_history=no_history),
+        _history_path(history_file),
         webhook_url,
         quiet=quiet,
     )
-
-    def probe() -> ProbeOutcome:
-        """Probe the TCP target once."""
-        return probe_tcp(target, port=port, timeout_config=timeout_config)
-
+    probe = partial(_probe_tcp_target, target, port, timeout_config)
     return run_monitor(probe, options, timeout_config)
 
 
 @monitor_group.command(name="cert")
 @common_cli_options(include_quiet=True, include_timeout=True)
 @click.argument("domain", required=True)
-@click.option("--days-before", "-d", type=int, default=14, show_default=True, help="Expiry warning threshold.")
+@click.option(
+    "--days-before",
+    "-d",
+    type=int,
+    default=_DEFAULT_CERT_DAYS_BEFORE,
+    show_default=True,
+    help="Expiry warning threshold.",
+)
 @_apply_options
 def monitor_cert(
     domain: str,
@@ -185,7 +226,6 @@ def monitor_cert(
     webhook_url: str | None,
     timeout_config: TimeoutConfig,
     *,
-    no_history: bool = False,
     quiet: bool = False,
 ) -> list[dict[str, Any]]:
     """Monitor a TLS certificate for expiry."""
@@ -193,15 +233,11 @@ def monitor_cert(
         interval,
         cycles,
         log_file,
-        _history_path(history_file, no_history=no_history),
+        _history_path(history_file),
         webhook_url,
         quiet=quiet,
     )
-
-    def probe() -> ProbeOutcome:
-        """Probe the certificate once."""
-        return probe_cert(domain, days_before=days_before, timeout_config=timeout_config)
-
+    probe = partial(_probe_certificate, domain, days_before, timeout_config)
     return run_monitor(probe, options, timeout_config)
 
 
@@ -232,8 +268,8 @@ def monitor_run(
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
     options = _common_monitor_options(
-        interval if interval is not None else settings.get("interval"),
-        cycles if cycles is not None else int(settings.get("cycles") or 0),
+        settings.get("interval") if interval is None else interval,
+        int(settings.get("cycles") or 0) if cycles is None else cycles,
         log_file or settings.get("log_file"),
         _history_path(history_file or settings.get("history_file"), no_history=no_history),
         webhook_url or settings.get("webhook_url"),

@@ -10,12 +10,11 @@ import contextlib
 import signal
 import socket
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import wraps
 from typing import Any, TypeVar, cast
 
-F = TypeVar("F", bound=Callable[..., Any])
+CallableT = TypeVar("CallableT", bound=Callable[..., Any])
 
 
 @dataclass
@@ -85,7 +84,7 @@ def _previous_signal_state() -> tuple[Any, float]:
         except (OSError, TypeError, ValueError):
             previous_handler = None
     remaining = _alarm_call(0)
-    previous_alarm = float(remaining) if isinstance(remaining, int | float) and remaining > 0 else 0.0
+    previous_alarm = float(remaining) if isinstance(remaining, int | float) and remaining > 0 else 0
     return previous_handler, previous_alarm
 
 
@@ -99,7 +98,7 @@ def _restore_signal_state(previous_handler: Any, previous_alarm: float) -> None:
         _alarm_call(max(1, int(previous_alarm)))
 
 
-@contextmanager
+@contextlib.contextmanager
 def timeout_context(timeout: TimeoutConfig) -> Generator[None, None, None]:
     """Context manager that enforces a lifetime timeout on a block of code.
 
@@ -190,7 +189,7 @@ def configure_socket_with_timeouts(sock: socket.socket, config: TimeoutConfig, *
         sock.settimeout(config.read)
 
 
-def with_lifetime_timeout(timeout_config: TimeoutConfig) -> Callable[[F], F]:
+def with_lifetime_timeout(timeout_config: TimeoutConfig) -> Callable[[CallableT], CallableT]:
     """Decorator factory that wraps a function with a lifetime timeout.
 
     Creates a decorator that enforces a lifetime timeout on the decorated function.
@@ -221,12 +220,12 @@ def with_lifetime_timeout(timeout_config: TimeoutConfig) -> Callable[[F], F]:
         the timeout is checked after function completion only.
     """
 
-    def decorator(func: F) -> F:
+    def decorator(func: CallableT) -> CallableT:
         @wraps(func)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             with timeout_context(timeout_config):
                 return func(*args, **kwargs)
 
-        return cast(F, wrapper)
+        return cast(CallableT, wrapper)
 
     return decorator

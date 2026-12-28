@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Mapping
 from functools import lru_cache
+from types import MappingProxyType
 from typing import Any
 
 from nadzoring.pipeline.templates import lookup
+
+_TOKEN_CACHE_SIZE: int = 512
+_SNIPPET_LIMIT: int = 12
+_MISSING: object = object()
 
 _TOKEN_RE = re.compile(
     r"""
@@ -20,10 +26,10 @@ _TOKEN_RE = re.compile(
     re.VERBOSE,
 )
 
-_KEYWORDS: frozenset[str] = frozenset({"and", "or", "not", "in", "contains", "startswith", "endswith"})
-_LITERALS: dict[str, Any] = {"true": True, "false": False, "null": None, "none": None}
-_COMPARE_OPS: frozenset[str] = frozenset({"==", "!=", ">", ">=", "<", "<="})
-_SUPPORTED_COMPARE_KEYWORDS: frozenset[str] = frozenset({"in", "contains", "startswith", "endswith"})
+_KEYWORDS: frozenset[str] = frozenset(("and", "or", "not", "in", "contains", "startswith", "endswith"))
+_LITERALS: Mapping[str, Any] = MappingProxyType({"true": True, "false": False, "null": None, "none": None})
+_COMPARE_OPS: frozenset[str] = frozenset(("==", "!=", ">", ">=", "<", "<="))
+_SUPPORTED_COMPARE_KEYWORDS: frozenset[str] = frozenset(("in", "contains", "startswith", "endswith"))
 
 
 def _literal_token(text: str) -> tuple[str, Any]:
@@ -41,8 +47,9 @@ def _word_token(text: str) -> tuple[str, Any]:
     lowered = text.lower()
     if lowered in _KEYWORDS:
         return "keyword", lowered
-    if lowered in _LITERALS:
-        return "literal", _LITERALS[lowered]
+    literal = _LITERALS.get(lowered, _MISSING)
+    if literal is not _MISSING:
+        return "literal", literal
     return "path", text
 
 
@@ -57,7 +64,7 @@ def _token_from_match(match: re.Match[str]) -> tuple[str, Any]:
     return _word_token(match.group("ident"))
 
 
-@lru_cache(maxsize=512)
+@lru_cache(maxsize=_TOKEN_CACHE_SIZE)
 def _tokenize_cached(expression: str) -> tuple[tuple[str, Any], ...]:
     """Tokenize and cache an expression for repeated pipeline evaluation."""
     tokens: list[tuple[str, Any]] = []
@@ -65,12 +72,14 @@ def _tokenize_cached(expression: str) -> tuple[tuple[str, Any], ...]:
     for match in _TOKEN_RE.finditer(expression):
         gap = expression[position:match.start()].strip()
         if gap:
-            raise ValueError(f"Unexpected character in condition: {gap[:12]!r}")
+            snippet = repr(gap[:_SNIPPET_LIMIT])
+            raise ValueError(f"Unexpected character in condition: {snippet}")
         position = match.end()
         tokens.append(_token_from_match(match))
     remaining = expression[position:].strip()
     if remaining:
-        raise ValueError(f"Unexpected character in condition: {remaining[:12]!r}")
+        snippet = repr(remaining[:_SNIPPET_LIMIT])
+        raise ValueError(f"Unexpected character in condition: {snippet}")
     return tuple(tokens)
 
 
@@ -113,6 +122,28 @@ def _ordered_compare(left: Any, operator: str, right: Any) -> bool:
         return False
 
 
+def _compare_strings(left: Any, operator: str, right: Any) -> bool:
+    """Apply a string prefix or suffix comparison."""
+    if operator not in {"startswith", "endswith"}:
+        return False
+    if not isinstance(left, str) or not isinstance(right, str):
+        return False
+    if operator == "startswith":
+        return left.startswith(right)
+    return left.endswith(right)
+
+
+def _compare_membership(left: Any, operator: str, right: Any) -> bool:
+    """Apply membership, containment or string comparison operators."""
+    if operator == "in":
+        return _contains(right, left)
+    if operator == "not in":
+        return not _contains(right, left)
+    if operator == "contains":
+        return _contains(left, right)
+    return _compare_strings(left, operator, right)
+
+
 def _compare(left: Any, operator: str, right: Any) -> bool:
     """Apply one comparison operator, treating type mismatches as false."""
     if operator == "==":
@@ -121,17 +152,7 @@ def _compare(left: Any, operator: str, right: Any) -> bool:
         return bool(left != right)
     if operator in {">", ">=", "<", "<="}:
         return _ordered_compare(left, operator, right)
-    if operator == "in":
-        return _contains(right, left)
-    if operator == "not in":
-        return not _contains(right, left)
-    if operator == "contains":
-        return _contains(left, right)
-    if operator in {"startswith", "endswith"}:
-        if not isinstance(left, str) or not isinstance(right, str):
-            return False
-        return left.startswith(right) if operator == "startswith" else left.endswith(right)
-    return False
+    return _compare_membership(left, operator, right)
 
 
 class _Parser:
@@ -141,23 +162,6 @@ class _Parser:
         self.tokens = tokens
         self.context = context
         self.position = 0
-
-    def _peek(self, offset: int = 0) -> tuple[str, Any] | None:
-        """Return an upcoming token or ``None`` at end of input."""
-        index = self.position + offset
-        return self.tokens[index] if index < len(self.tokens) else None
-
-    def _consume(self) -> None:
-        """Advance past the current token."""
-        self.position += 1
-
-    def _match(self, kind: str, value: Any = None) -> bool:
-        """Consume a matching token when present."""
-        token = self._peek()
-        if token is None or token[0] != kind or (value is not None and token[1] != value):
-            return False
-        self.position += 1
-        return True
 
     def parse(self) -> Any:
         """Parse the full token stream.
@@ -176,12 +180,27 @@ class _Parser:
             raise ValueError(f"Unexpected token in condition: {leftover[1]!r}")
         return value
 
+    def _peek(self, offset: int = 0) -> tuple[str, Any] | None:
+        """Return an upcoming token or ``None`` at end of input."""
+        index = self.position + offset
+        return self.tokens[index] if index < len(self.tokens) else None
+
+    def _consume(self) -> None:
+        """Advance past the current token."""
+        self.position += 1
+
+    def _match(self, kind: str, value: Any = None) -> bool:
+        """Consume a matching token when present."""
+        token = self._peek()
+        if token is None or token[0] != kind or (value is not None and token[1] != value):
+            return False
+        self.position += 1
+        return True
+
     def _parse_or(self) -> Any:
         """Parse ``or`` expressions."""
         left = self._parse_and()
-        for _ in range(len(self.tokens)):
-            if not self._match("keyword", "or"):
-                break
+        while self._match("keyword", "or"):
             right = self._parse_and()
             left = bool(left) or bool(right)
         return left
@@ -189,9 +208,7 @@ class _Parser:
     def _parse_and(self) -> Any:
         """Parse ``and`` expressions."""
         left = self._parse_not()
-        for _ in range(len(self.tokens)):
-            if not self._match("keyword", "and"):
-                break
+        while self._match("keyword", "and"):
             right = self._parse_not()
             left = bool(left) and bool(right)
         return left

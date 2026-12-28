@@ -13,8 +13,11 @@ import time
 import uuid
 import webbrowser
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, cast
 from urllib.parse import urlsplit
 
@@ -181,8 +184,8 @@ _MAX_JSON_NODES: int = 50_000
 _RECENT_RUNS: int = 50
 _HISTORY_ROWS: int = 200
 _SESSION_COOKIE: str = "nadzoring_session"
-_PUBLIC_PATHS: frozenset[str] = frozenset({"/", "/api/health", "/api/auth/status", "/api/auth/login"})
-_UNSAFE_METHODS: frozenset[str] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_PUBLIC_PATHS: frozenset[str] = frozenset(("/", "/api/health", "/api/auth/status", "/api/auth/login"))
+_UNSAFE_METHODS: frozenset[str] = frozenset(("POST", "PUT", "PATCH", "DELETE"))
 _LOGIN_WINDOW_SECONDS: float = 60.0
 _LOGIN_MAX_FAILURES: int = 5
 _MAX_HISTORY_HOURS: float = 8760.0
@@ -190,29 +193,73 @@ _MAX_QUERY_TEXT: int = 512
 _MAX_LOGS_LIMIT: int = 1000
 _MAX_SESSIONS: int = 100
 _MONITOR_TICK_SECONDS: float = 1.0
+_FILENAME_SLUG_LENGTH: int = 48
+_FILENAME_ALLOWED_CHARACTERS: frozenset[str] = frozenset(("_", "-"))
+_UUID_SUFFIX_LENGTH: int = 12
+_SECONDS_PER_HOUR: int = 3600
+_MAX_USERNAME_LENGTH: int = 64
+_MAX_PASSWORD_LENGTH: int = 1024
+_MAX_TOTP_LENGTH: int = 16
+_MAX_FILTER_LENGTH: int = 64
+_MAX_LIST_LIMIT: int = 200
+_MAX_ERROR_TEXT: int = 200
+_MAX_DETAIL_TEXT: int = 300
+_HISTORY_SUMMARY_LIMIT: int = 10
+_HISTORY_SERIES_LIMIT: int = 20
+_TOKEN_BYTES: int = 32
+_CSRF_BYTES: int = 24
+_MIN_RSA_BITS: int = 2048
+_MAX_RSA_BITS: int = 8192
+_MAX_CERT_DAYS: int = 3650
+_DEFAULT_RANDOM_BYTES: int = 32
+_BROWSER_OPEN_DELAY: float = 0.8
+_ZERO_FLOAT: float = float(0)
+_JSON_DUMPS = partial(json.dumps, ensure_ascii=False, default=str)
+_HTTP_OK: int = 200
+_HTTP_CREATED: int = 201
+_HTTP_BAD_REQUEST: int = 400
+_HTTP_UNAUTHORIZED: int = 401
+_HTTP_FORBIDDEN: int = 403
+_HTTP_NOT_FOUND: int = 404
+_HTTP_CONFLICT: int = 409
+_HTTP_PAYLOAD_TOO_LARGE: int = 413
+_HTTP_UNPROCESSABLE_ENTITY: int = 422
+_HTTP_TOO_MANY_REQUESTS: int = 429
+_HTTP_INTERNAL_SERVER_ERROR: int = 500
+_HTTP_BAD_GATEWAY: int = 502
+_HTTP_SERVICE_UNAVAILABLE: int = 503
+_FIELD_ERROR: str = "error"
+_FIELD_ID: str = "id"
+_FIELD_OK: str = "ok"
+_FIELD_NAME: str = "name"
+_FIELD_PIPELINE_ID: str = "pipeline_id"
+_MISSING: object = object()
 _CSP: str = (
     "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; "
     "form-action 'self'; frame-src 'self'; img-src 'self' data:; font-src 'self'; "
     "style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; "
     "worker-src 'none'; manifest-src 'self'; media-src 'none'"
 )
-_REPORT_CONTENT_TYPES: dict[str, str] = {
+_REPORT_CONTENT_TYPES: Mapping[str, str] = MappingProxyType({
     "html": "text/html; charset=utf-8",
     "html_table": "text/html; charset=utf-8",
     "json": "application/json; charset=utf-8",
     "csv": "text/csv; charset=utf-8",
     "markdown": "text/markdown; charset=utf-8",
-}
-_ARTIFACT_CONTENT_TYPES: frozenset[str] = frozenset({
+})
+_ARTIFACT_CONTENT_TYPES: frozenset[str] = frozenset((
     "text/plain; charset=utf-8",
     "application/json",
-})
+))
 
 
 def _safe_filename_part(value: Any, fallback: str = "pipeline") -> str:
     """Sanitise a pipeline identifier for use in a download filename."""
-    cleaned = "".join(character for character in str(value or "") if character.isalnum() or character in {"_", "-"})
-    return cleaned[:48] or fallback
+    text = str(value or "")
+    cleaned = "".join(
+        character for character in text if character.isalnum() or character in _FILENAME_ALLOWED_CHARACTERS
+    )
+    return cleaned[:_FILENAME_SLUG_LENGTH] or fallback
 
 
 @dataclass(frozen=True)
@@ -294,7 +341,7 @@ def settings_from_config(
         reports_dir=_resolve_path(reports_dir or config.web_reports_dir, default_reports_dir()),
         log_file=_resolve_path(log_file or config.web_log_file, default_log_path()),
         auth_file=_resolve_path(auth_file or config.web_auth_file, default_auth_path()),
-        session_ttl_hours=session_hours if session_hours is not None else config.web_session_hours,
+        session_ttl_hours=config.web_session_hours if session_hours is None else session_hours,
         cookie_secure=config.web_cookie_secure if cookie_secure is None else cookie_secure,
         disable_auth=disable_auth,
         metrics_enabled=config.web_metrics_enabled,
@@ -312,19 +359,14 @@ def default_settings() -> WebSettings:
     return settings_from_config(load_config())
 
 
-def _dump(value: Any) -> str:
-    """Serialise dashboard responses with a safe fallback."""
-    return json.dumps(value, ensure_ascii=False, default=str)
-
-
-def _json(value: Any, *, status: int = 200) -> web.Response:
+def _json(value: Any, *, status: int = _HTTP_OK) -> web.Response:
     """Build a JSON response."""
-    return web.json_response(value, status=status, dumps=_dump)
+    return web.json_response(value, status=status, dumps=_JSON_DUMPS)
 
 
-def _error(message: str, *, status: int = 400, headers: dict[str, str] | None = None) -> web.Response:
+def _error(message: str, *, status: int = _HTTP_BAD_REQUEST, headers: dict[str, str] | None = None) -> web.Response:
     """Build a JSON error response with optional headers."""
-    response = web.json_response({"error": message}, status=status, dumps=_dump)
+    response = _json({_FIELD_ERROR: message}, status=status)
     if headers:
         response.headers.update(headers)
     return response
@@ -336,17 +378,17 @@ async def error_middleware(request: web.Request, handler: Any) -> web.StreamResp
     try:
         return cast(web.StreamResponse, await handler(request))
     except web.HTTPException as exc:
-        if exc.status == 413:
-            return _error("Request body is too large", status=413)
+        if exc.status == _HTTP_PAYLOAD_TOO_LARGE:
+            return _error("Request body is too large", status=_HTTP_PAYLOAD_TOO_LARGE)
         raise
     except StorageEncryptionError:
         logger.warning("Storage decryption failed for %s %s", request.method, request.path)
-        return _error("Storage decryption failed", status=500)
-    except (TypeError, ValueError) as exc:
-        return _error(str(exc), status=400)
-    except Exception:
+        return _error("Storage decryption failed", status=_HTTP_INTERNAL_SERVER_ERROR)
+    except Exception as exc:
+        if isinstance(exc, (TypeError, ValueError)):
+            return _error(str(exc), status=_HTTP_BAD_REQUEST)
         logger.exception("Unhandled web error for %s %s", request.method, request.path)
-        return _error("Internal server error", status=500)
+        return _error("Internal server error", status=_HTTP_INTERNAL_SERVER_ERROR)
 
 
 def _validate_json_limits(payload: Any) -> None:
@@ -394,6 +436,13 @@ async def _optional_body(request: web.Request) -> dict[str, Any]:
     if request.content_length in {None, 0}:
         return {}
     return await _body(request)
+
+
+_json_body = _body
+_load_body = _body
+_parse_body = _body
+_read_body = _body
+_request_body = _body
 
 
 def _same_origin(request: web.Request) -> bool:
@@ -449,26 +498,6 @@ def _requested_timeout(payload: dict[str, Any], default: float) -> float:
     return float(value)
 
 
-def _payload_text(payload: dict[str, Any], key: str) -> str:
-    """Read a required non-empty string field."""
-    value = payload.get(key)
-    if not isinstance(value, str):
-        raise TypeError(f"'{key}' must be a string")
-    if not value:
-        raise ValueError(f"'{key}' must not be empty")
-    return value
-
-
-def _payload_optional_text(payload: dict[str, Any], key: str, default: str = "") -> str:
-    """Read an optional string field."""
-    value = payload.get(key)
-    if value is None:
-        return default
-    if not isinstance(value, str):
-        raise TypeError(f"'{key}' must be a string")
-    return value
-
-
 def _owasp_framework(request: web.Request) -> str:
     """Validate the optional OWASP framework query parameter."""
     framework = request.query.get("framework", "all")
@@ -491,7 +520,8 @@ def _payload_choice(payload: dict[str, Any], key: str, default: str, allowed: tu
     if value is None:
         return default
     if not isinstance(value, str) or value not in allowed:
-        raise ValueError(f"'{key}' must be one of: {', '.join(allowed)}")
+        options = ", ".join(allowed)
+        raise ValueError(f"'{key}' must be one of: {options}")
     return value
 
 
@@ -502,38 +532,16 @@ def _payload_runtime(payload: dict[str, Any]) -> str | None:
     return _payload_choice(payload, "runtime", "auto", RUNTIMES)
 
 
-def _payload_int(payload: dict[str, Any], key: str, default: int, *, minimum: int, maximum: int) -> int:
-    """Read an optional bounded integer."""
-    value = payload.get(key)
-    if value is None:
-        return default
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise TypeError(f"'{key}' must be an integer from {minimum} to {maximum}")
-    if not minimum <= value <= maximum:
-        raise ValueError(f"'{key}' must be an integer from {minimum} to {maximum}")
-    return value
-
-
-def _payload_str_list(payload: dict[str, Any], key: str) -> list[str]:
-    """Read an optional list of strings."""
-    value = payload.get(key)
-    if value is None:
-        return []
-    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
-        raise TypeError(f"'{key}' must be a list of strings")
-    return list(value)
-
-
 def _run_summary(result: CommandResult) -> dict[str, Any]:
     """Build the compact run record used by the dashboard."""
     return {
-        "id": uuid.uuid4().hex[:12],
+        _FIELD_ID: uuid.uuid4().hex[:_UUID_SUFFIX_LENGTH],
         "timestamp": utc_now(),
         "command": result.command,
-        "ok": result.ok,
+        _FIELD_OK: result.ok,
         "exit_code": result.exit_code,
         "duration_ms": result.duration_ms,
-        "error": result.error,
+        _FIELD_ERROR: result.error,
     }
 
 
@@ -566,7 +574,7 @@ class Dashboard:
         self.settings = settings
         self.auth_required = not settings.disable_auth and settings.auth_file.exists()
         self.catalog = build_catalog()
-        self.command_ids = {entry["id"] for entry in self.catalog}
+        self.command_ids = {entry[_FIELD_ID] for entry in self.catalog}
         self.groups = catalog_groups(self.catalog)
         self._monitorable_cache: list[str] = [
             command for command in MONITORABLE_COMMANDS if command in self.command_ids
@@ -607,130 +615,11 @@ class Dashboard:
         self.started_ts = time.time()
         self.semaphore = asyncio.Semaphore(4)
 
-    def _storage_key(self, *, create: bool = False) -> bytes | None:
-        """Load or create the dashboard storage key next to the pipeline store."""
-        path = storage_key_path(self.settings.pipelines_file)
-        if not create and not path.exists():
-            return None
-        return load_storage_key(path, create=create)
-
-    def _pipeline_crypto(self) -> tuple[bytes | None, bool]:
-        """Return the pipeline storage key and encryption preference."""
-        encrypt = bool(self.preferences.encrypt_pipelines)
-        return self._storage_key(create=encrypt), encrypt
-
-    def _load_pipelines(self) -> list[dict[str, Any]]:
-        """Load pipelines from the store, transparently decrypting when needed."""
-        key, _ = self._pipeline_crypto()
-        return load_pipelines(self.settings.pipelines_file, key=key)
-
-    def _load_runs(self) -> list[dict[str, Any]]:
-        """Load pipeline runs from the store, transparently decrypting when needed."""
-        key, _ = self._pipeline_crypto()
-        return load_runs(self.settings.pipelines_file, key=key)
-
-    @staticmethod
-    def _event_to_run(record: dict[str, Any]) -> dict[str, Any]:
-        """Rebuild a recent-run summary from a persisted event record."""
-        data = record.get("data")
-        payload = data if isinstance(data, dict) else {}
-        return {
-            "id": str(payload.get("run_id") or ""),
-            "timestamp": str(record.get("timestamp") or ""),
-            "command": str(payload.get("command") or ""),
-            "ok": bool(payload.get("ok")),
-            "exit_code": payload.get("exit_code"),
-            "duration_ms": payload.get("duration_ms") or 0.0,
-            "error": payload.get("error"),
-        }
-
-    def _record_run(self, result: CommandResult) -> dict[str, Any]:
-        """Store one command run in memory and in the event log."""
-        summary = _run_summary(result)
-        self.runs.appendleft(summary)
-        self.total_runs += 1
-        self.events.append(
-            "run",
-            f"{result.command}: {'ok' if result.ok else 'failed'}",
-            level="info" if result.ok else "error",
-            run_id=summary["id"],
-            command=result.command,
-            ok=result.ok,
-            exit_code=result.exit_code,
-            duration_ms=result.duration_ms,
-            error=result.error,
-        )
-        return summary
-
-    def _auth_config(self) -> AuthConfig | None:
-        """Return startup-latched auth settings, failing closed on corruption."""
-        if not self.auth_required:
-            return None
-        config = load_auth(self.settings.auth_file)
-        if config is None:
-            raise AuthError("Authentication store is missing")
-        return config
-
-    def _session_from_request(self, request: web.Request) -> Session | None:
-        """Resolve and validate the session cookie for a request."""
-        token = request.cookies.get(_SESSION_COOKIE)
-        if not token:
-            return None
-        session = self.sessions.get(token)
-        if session is None:
-            return None
-        if session.expires_at <= time.time():
-            self.sessions.pop(token, None)
-            return None
-        return session
-
-    def _cookie_max_age(self) -> int:
-        """Return the session cookie lifetime in whole seconds."""
-        return max(1, int(self.settings.session_ttl_hours * 3600))
-
-    def _set_session_cookie(self, response: web.Response, token: str) -> None:
-        """Attach the session cookie with hardened attributes."""
-        response.set_cookie(
-            _SESSION_COOKIE,
-            token,
-            max_age=self._cookie_max_age(),
-            httponly=True,
-            samesite="Strict",
-            secure=self.settings.cookie_secure,
-            path="/",
-        )
-
-    def _too_many_failures(self, key: str) -> bool:
-        """Return whether an IP has exceeded the recent login-failure budget."""
-        now = time.time()
-        bucket = self.login_failures.get(key)
-        if bucket is None:
-            return False
-        while bucket and now - bucket[0] > _LOGIN_WINDOW_SECONDS:
-            bucket.popleft()
-        return len(bucket) >= _LOGIN_MAX_FAILURES
-
-    def _record_failure(self, key: str) -> None:
-        """Record one failed login timestamp for an IP."""
-        self.login_failures.setdefault(key, deque()).append(time.time())
-
+    @web.middleware
     async def security_middleware(self, request: web.Request, handler: Any) -> web.StreamResponse:
         """Attach security headers and cache policy to every response."""
         response = cast(web.StreamResponse, await handler(request))
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Referrer-Policy", "no-referrer")
-        response.headers.setdefault("X-Robots-Tag", "noindex, nofollow")
-        response.headers.setdefault("X-XSS-Protection", "0")
-        response.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
-        response.headers.setdefault(
-            "Permissions-Policy",
-            "geolocation=(), microphone=(), camera=(), payment=(), usb=()",
-        )
-        response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
-        response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
-        response.headers.setdefault("X-DNS-Prefetch-Control", "off")
-        response.headers.setdefault("Origin-Agent-Cluster", "?1")
+        self._apply_security_headers(response)
         response.headers.setdefault("Content-Security-Policy", _CSP)
         if self.preferences.crypto_mode:
             response.headers.setdefault("Cross-Origin-Embedder-Policy", "require-corp")
@@ -742,38 +631,18 @@ class Dashboard:
             response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         return response
 
-    async def _api_token_response(
-        self,
-        request: web.Request,
-        handler: Any,
-    ) -> web.StreamResponse | None:
-        """Authenticate a Bearer API token and enforce its role."""
-        authorization = request.headers.get("Authorization", "")
-        if not authorization.startswith("Bearer "):
-            return None
-        raw_token = authorization[7:].strip()
-        token_record = authenticate_token(self.tokens_file, raw_token)
-        if token_record is None:
-            return _error("Invalid or expired API token", status=401)
-        if not role_allows(token_record["role"], request.method, request.path):
-            return _error("Insufficient API token role", status=403)
-        request["username"] = f"token:{token_record['name']}"
-        request["role"] = token_record["role"]
-        request["api_token_id"] = token_record["id"]
-        request["csrf_token"] = ""
-        return cast(web.StreamResponse, await handler(request))
-
+    @web.middleware
     async def auth_middleware(self, request: web.Request, handler: Any) -> web.StreamResponse:
         """Authenticate sessions or scoped API tokens and enforce CSRF/roles."""
         if request.method in _UNSAFE_METHODS and not _same_origin(request):
-            return _error("Cross-origin request rejected", status=403)
+            return _error("Cross-origin request rejected", status=_HTTP_FORBIDDEN)
         if request.path in _PUBLIC_PATHS or request.path.startswith("/static/"):
             return cast(web.StreamResponse, await handler(request))
         try:
             config = self._auth_config()
         except AuthError as exc:
             logger.warning("Invalid authentication store: %s", exc)
-            return _error("Authentication configuration is invalid", status=503)
+            return _error("Authentication configuration is invalid", status=_HTTP_SERVICE_UNAVAILABLE)
         if request.path == "/metrics" and self.settings.metrics_enabled and self.settings.metrics_token:
             return cast(web.StreamResponse, await handler(request))
         token_response = await self._api_token_response(request, handler)
@@ -783,15 +652,8 @@ class Dashboard:
             return cast(web.StreamResponse, await handler(request))
         session = self._session_from_request(request)
         if session is None:
-            return _error("Authentication required", status=401)
-        request["username"] = session.username
-        request["role"] = "admin"
-        request["csrf_token"] = session.csrf_token
-        if request.method in _UNSAFE_METHODS:
-            provided = request.headers.get("X-CSRF-Token", "")
-            if not hmac.compare_digest(provided, session.csrf_token):
-                return _error("Invalid CSRF token", status=403)
-        return cast(web.StreamResponse, await handler(request))
+            return _error("Authentication required", status=_HTTP_UNAUTHORIZED)
+        return await self._authorize_session(request, session, handler)
 
     async def index(self, _request: web.Request) -> web.StreamResponse:
         """Serve the SPA shell."""
@@ -799,7 +661,7 @@ class Dashboard:
 
     async def health(self, _request: web.Request) -> web.Response:
         """Expose a lightweight health probe."""
-        return _json({"status": "ok", "version": __version__})
+        return _json({"status": _FIELD_OK, "version": __version__})
 
     async def auth_status(self, request: web.Request) -> web.Response:
         """Return public auth requirements and the current session state."""
@@ -807,7 +669,7 @@ class Dashboard:
             config = self._auth_config()
         except AuthError as exc:
             logger.warning("Invalid authentication store: %s", exc)
-            return _error("Authentication configuration is invalid", status=503)
+            return _error("Authentication configuration is invalid", status=_HTTP_SERVICE_UNAVAILABLE)
         if config is None:
             return _json({
                 "auth_required": False,
@@ -831,10 +693,10 @@ class Dashboard:
             config = self._auth_config()
         except AuthError as exc:
             logger.warning("Invalid authentication store: %s", exc)
-            return _error("Authentication configuration is invalid", status=503)
+            return _error("Authentication configuration is invalid", status=_HTTP_SERVICE_UNAVAILABLE)
         if config is None:
-            return _error("Authentication is not configured", status=400)
-        payload = await _body(request)
+            return _error("Authentication is not configured", status=_HTTP_BAD_REQUEST)
+        payload = await _json_body(request)
         username = payload.get("username")
         password = payload.get("password")
         totp = payload.get("totp")
@@ -842,7 +704,10 @@ class Dashboard:
             raise TypeError("'username' and 'password' must be strings")
         if totp is not None and not isinstance(totp, str):
             raise TypeError("'totp' must be a string")
-        if len(username) > 64 or len(password) > 1024 or (totp is not None and len(totp) > 16):
+        username_too_long = len(username) > _MAX_USERNAME_LENGTH
+        password_too_long = len(password) > _MAX_PASSWORD_LENGTH
+        totp_too_long = totp is not None and len(totp) > _MAX_TOTP_LENGTH
+        if username_too_long or password_too_long or totp_too_long:
             raise ValueError("Credentials are too long")
         remote = request.remote or "unknown"
         if self._too_many_failures(remote):
@@ -850,12 +715,12 @@ class Dashboard:
                 "login_failed",
                 "Login rate limit exceeded",
                 level="warning",
-                username=username[:64],
+                username=username[:_MAX_USERNAME_LENGTH],
                 ip=remote,
             )
             return _error(
                 "Too many failed login attempts. Try again later.",
-                status=429,
+                status=_HTTP_TOO_MANY_REQUESTS,
                 headers={"Retry-After": str(int(_LOGIN_WINDOW_SECONDS))},
             )
         if not config.verify(username, password, totp):
@@ -864,24 +729,24 @@ class Dashboard:
                 "login_failed",
                 "Invalid credentials",
                 level="warning",
-                username=username[:64],
+                username=username[:_MAX_USERNAME_LENGTH],
                 ip=remote,
             )
-            return _error("Invalid username, password or TOTP code", status=401)
+            return _error("Invalid username, password or TOTP code", status=_HTTP_UNAUTHORIZED)
         self.login_failures.pop(remote, None)
         self.sessions = {key: item for key, item in self.sessions.items() if item.expires_at > time.time()}
         if len(self.sessions) >= _MAX_SESSIONS:
             oldest = min(self.sessions, key=lambda key: self.sessions[key].expires_at)
             self.sessions.pop(oldest, None)
-        token = secrets.token_urlsafe(32)
-        csrf_token = secrets.token_urlsafe(24)
+        token = secrets.token_urlsafe(_TOKEN_BYTES)
+        csrf_token = secrets.token_urlsafe(_CSRF_BYTES)
         self.sessions[token] = Session(
             username=config.username,
             csrf_token=csrf_token,
             expires_at=time.time() + self._cookie_max_age(),
         )
         self.events.append("login", f"User {config.username} signed in", username=config.username, ip=remote)
-        response = _json({"ok": True, "username": config.username, "csrf_token": csrf_token})
+        response = _json({_FIELD_OK: True, "username": config.username, "csrf_token": csrf_token})
         self._set_session_cookie(response, token)
         return response
 
@@ -891,8 +756,9 @@ class Dashboard:
         if token:
             self.sessions.pop(token, None)
         username = request.get("username")
-        self.events.append("logout", f"User {username or 'local'} signed out", username=username)
-        response = _json({"ok": True})
+        display_name = username or "local"
+        self.events.append("logout", f"User {display_name} signed out", username=username)
+        response = _json({_FIELD_OK: True})
         response.del_cookie(_SESSION_COOKIE, path="/")
         response.headers["Clear-Site-Data"] = '"cache", "cookies", "storage"'
         return response
@@ -912,14 +778,14 @@ class Dashboard:
                     "functions": list(NATIVE_FUNCTIONS),
                 },
             }
-            self._commands_body = _dump(payload).encode("utf-8")
+            self._commands_body = _JSON_DUMPS(payload).encode("utf-8")
         return web.Response(body=self._commands_body, content_type="application/json", charset="utf-8")
 
     async def overview(self, _request: web.Request) -> web.Response:
         """Aggregate dashboard counters, recent runs, reports and history."""
         runs = list(self.runs)
-        success = sum(1 for run in runs if run["ok"])
-        success_pct = round(success / len(runs) * 100, 1) if runs else 0.0
+        success = sum(1 for run in runs if run[_FIELD_OK])
+        success_pct = round(success / len(runs) * 100, 1) if runs else _ZERO_FLOAT
         history_payload = _history_payload(
             self.settings.history_file,
             None,
@@ -944,10 +810,10 @@ class Dashboard:
             },
             "history": {
                 "records": history_payload["total"],
-                "summary": history_payload["summary"][:10],
-                "trend": history_payload["trend"][:10],
+                "summary": history_payload["summary"][:_HISTORY_SUMMARY_LIMIT],
+                "trend": history_payload["trend"][:_HISTORY_SUMMARY_LIMIT],
                 "status_counts": history_payload["status_counts"],
-                "series": history_payload["series"][:20],
+                "series": history_payload["series"][:_HISTORY_SERIES_LIMIT],
             },
         })
 
@@ -960,7 +826,7 @@ class Dashboard:
         payload = _history_payload(
             self.settings.history_file,
             hours,
-            _query_text(request, "kind", max_length=64),
+            _query_text(request, "kind", max_length=_MAX_FILTER_LENGTH),
             _query_text(request, "target"),
             max_points=self.preferences.chart_points,
         )
@@ -976,18 +842,18 @@ class Dashboard:
         if not 1 <= limit <= _MAX_LOGS_LIMIT:
             raise ValueError(f"limit must be between 1 and {_MAX_LOGS_LIMIT}")
         level = request.query.get("level") or None
-        if level is not None and level not in {"debug", "info", "warning", "error"}:
+        if level is not None and level not in {"debug", "info", "warning", _FIELD_ERROR}:
             raise ValueError("level must be one of: debug, info, warning, error")
         events = self.events.read(
             limit=limit,
             level=level,
-            event=_query_text(request, "event", max_length=64),
+            event=_query_text(request, "event", max_length=_MAX_FILTER_LENGTH),
         )
         return _json({"events": events, "total": len(events)})
 
     async def run_view(self, request: web.Request) -> web.Response:
         """Execute one command in a subprocess."""
-        payload = await _body(request)
+        payload = await _load_body(request)
         command = payload.get("command")
         values = payload.get("values")
         if values is None:
@@ -995,7 +861,7 @@ class Dashboard:
         if not isinstance(command, str) or not command:
             raise TypeError("'command' is required")
         if command not in self.command_ids:
-            return _error(f"Unknown command: {command}", status=404)
+            return _error(f"Unknown command: {command}", status=_HTTP_NOT_FOUND)
         if not isinstance(values, dict):
             raise TypeError("'values' must be an object")
         timeout = _requested_timeout(payload, self.preferences.run_timeout)
@@ -1018,25 +884,26 @@ class Dashboard:
             try:
                 key = self._storage_key(create=True)
                 record = save_result(result.as_dict(), self.settings.log_file, key=key)
-                response_payload["encrypted_result_id"] = record["id"]
+                response_payload["encrypted_result_id"] = record[_FIELD_ID]
                 self.events.append(
                     "result",
                     "Command result encrypted and stored",
-                    result_id=record["id"],
+                    result_id=record[_FIELD_ID],
                     command=result.command,
                 )
             except (OSError, ValueError) as exc:
                 self.events.append(
                     "result",
                     "Command result encryption failed",
-                    level="error",
+                    level=_FIELD_ERROR,
                     command=result.command,
-                    error=str(exc)[:200],
+                    error=str(exc)[:_MAX_ERROR_TEXT],
                 )
         if not result.ok:
+            failure_reason = result.error or result.exit_code
             await self._notify_telegram(
                 "command_failure",
-                f"Command {command} failed: {result.error or result.exit_code}",
+                f"Command {command} failed: {failure_reason}",
             )
         return _json(response_payload)
 
@@ -1047,7 +914,7 @@ class Dashboard:
             limit = int(raw_limit)
         except ValueError as exc:
             raise ValueError("limit must be an integer") from exc
-        if not 1 <= limit <= 200:
+        if not 1 <= limit <= _MAX_LIST_LIMIT:
             raise ValueError("limit must be between 1 and 200")
         command = request.query.get("command") or None
         key = self._storage_key(create=False)
@@ -1063,24 +930,24 @@ class Dashboard:
 
     async def save_result_view(self, request: web.Request) -> web.Response:
         """Manually save one command result encrypted at rest."""
-        payload = await _body(request)
+        payload = await _parse_body(request)
         raw = payload.get("result", payload) if isinstance(payload, dict) else payload
         key = self._storage_key(create=True)
         record = save_result(raw, self.settings.log_file, key=key)
         self.events.append(
             "result",
             "Command result stored encrypted",
-            result_id=record["id"],
+            result_id=record[_FIELD_ID],
             command=record["command"],
         )
-        return _json({**result_metadata(record), "encrypted": True}, status=201)
+        return _json({**result_metadata(record), "encrypted": True}, status=_HTTP_CREATED)
 
     async def get_result_view(self, request: web.Request) -> web.Response:
         """Return one decrypted saved command result."""
         key = self._storage_key(create=False)
         record = get_result(request.match_info["result_id"], self.settings.log_file, key=key)
         if record is None:
-            return _error("Saved result not found", status=404)
+            return _error("Saved result not found", status=_HTTP_NOT_FOUND)
         return _json({**record, "encrypted": True})
 
     async def delete_result_view(self, request: web.Request) -> web.Response:
@@ -1088,7 +955,7 @@ class Dashboard:
         result_id = request.match_info["result_id"]
         key = self._storage_key(create=False)
         if not delete_result(result_id, self.settings.log_file, key=key):
-            return _error("Saved result not found", status=404)
+            return _error("Saved result not found", status=_HTTP_NOT_FOUND)
         self.events.append("result", "Saved command result deleted", result_id=result_id)
         return _json({"deleted": True})
 
@@ -1098,7 +965,7 @@ class Dashboard:
 
     async def create_pipeline_view(self, request: web.Request) -> web.Response:
         """Create a pipeline."""
-        payload = await _body(request)
+        payload = await _read_body(request)
         key, encrypt = self._pipeline_crypto()
         pipeline = create_pipeline(
             payload,
@@ -1107,15 +974,15 @@ class Dashboard:
             key=key,
             encrypt=encrypt,
         )
-        self.events.append("pipeline", "Pipeline created", pipeline_id=pipeline["id"], name=pipeline["name"])
-        return _json(pipeline, status=201)
+        self.events.append("pipeline", "Pipeline created", pipeline_id=pipeline[_FIELD_ID], name=pipeline[_FIELD_NAME])
+        return _json(pipeline, status=_HTTP_CREATED)
 
     async def update_pipeline_view(self, request: web.Request) -> web.Response:
         """Update a pipeline by id."""
-        payload = await _body(request)
+        payload = await _request_body(request)
         key, encrypt = self._pipeline_crypto()
         pipeline = update_pipeline(
-            request.match_info["pipeline_id"],
+            request.match_info[_FIELD_PIPELINE_ID],
             payload,
             entries=self.catalog,
             path=self.settings.pipelines_file,
@@ -1123,34 +990,34 @@ class Dashboard:
             encrypt=encrypt,
         )
         if pipeline is None:
-            return _error("Pipeline not found", status=404)
-        self.events.append("pipeline", "Pipeline updated", pipeline_id=pipeline["id"], name=pipeline["name"])
+            return _error("Pipeline not found", status=_HTTP_NOT_FOUND)
+        self.events.append("pipeline", "Pipeline updated", pipeline_id=pipeline[_FIELD_ID], name=pipeline[_FIELD_NAME])
         return _json(pipeline)
 
     async def delete_pipeline_view(self, request: web.Request) -> web.Response:
         """Delete a pipeline by id."""
-        pipeline_id = request.match_info["pipeline_id"]
+        pipeline_id = request.match_info[_FIELD_PIPELINE_ID]
         key, encrypt = self._pipeline_crypto()
         removed = delete_pipeline(pipeline_id, path=self.settings.pipelines_file, key=key, encrypt=encrypt)
         if not removed:
-            return _error("Pipeline not found", status=404)
+            return _error("Pipeline not found", status=_HTTP_NOT_FOUND)
         self.events.append("pipeline", "Pipeline deleted", pipeline_id=pipeline_id)
         return _json({"deleted": True})
 
     async def import_pipeline_view(self, request: web.Request) -> web.Response:
         """Import a portable YAML/JSON pipeline into the dashboard store."""
         payload = await _body(request)
-        if "content" in payload:
-            content = payload["content"]
+        document: Any = payload
+        content = payload.get("content", _MISSING)
+        pipeline_value = payload.get("pipeline", _MISSING)
+        if content is not _MISSING:
             if not isinstance(content, str):
                 raise TypeError("'content' must be a string")
             document = parse_pipeline_text(content)
-        elif "pipeline" in payload:
-            document = payload["pipeline"]
-            if not isinstance(document, dict):
+        elif pipeline_value is not _MISSING:
+            if not isinstance(pipeline_value, dict):
                 raise TypeError("'pipeline' must be an object")
-        else:
-            document = payload
+            document = pipeline_value
         key, encrypt = self._pipeline_crypto()
         pipeline = create_pipeline(
             document,
@@ -1162,21 +1029,18 @@ class Dashboard:
         self.events.append(
             "pipeline_import",
             "Pipeline imported",
-            pipeline_id=pipeline["id"],
-            name=pipeline["name"],
+            pipeline_id=pipeline[_FIELD_ID],
+            name=pipeline[_FIELD_NAME],
             steps=len(pipeline.get("steps", [])),
         )
-        return _json(pipeline, status=201)
+        return _json(pipeline, status=_HTTP_CREATED)
 
     async def export_pipeline_view(self, request: web.Request) -> web.StreamResponse:
         """Export a stored pipeline as a YAML or JSON configuration file."""
-        pipeline_id = request.match_info["pipeline_id"]
-        pipeline = next(
-            (item for item in self._load_pipelines() if item.get("id") == pipeline_id),
-            None,
-        )
+        pipeline_id = request.match_info[_FIELD_PIPELINE_ID]
+        pipeline = self._find_pipeline_record(pipeline_id)
         if pipeline is None:
-            return _error("Pipeline not found", status=404)
+            return _error("Pipeline not found", status=_HTTP_NOT_FOUND)
         fmt = (request.query.get("format") or "yaml").lower()
         if fmt not in {"yaml", "json"}:
             raise ValueError("format must be yaml or json")
@@ -1186,7 +1050,7 @@ class Dashboard:
             "pipeline_export",
             "Pipeline exported",
             pipeline_id=pipeline_id,
-            name=pipeline.get("name"),
+            name=pipeline.get(_FIELD_NAME),
             format=fmt,
         )
         return web.Response(
@@ -1197,17 +1061,17 @@ class Dashboard:
 
     async def convert_pipeline_view(self, request: web.Request) -> web.Response:
         """Convert a stored pipeline to GitHub Actions or GitLab CI/CD YAML."""
-        pipeline_id = request.match_info["pipeline_id"]
+        pipeline_id = request.match_info[_FIELD_PIPELINE_ID]
         pipeline = self._find_pipeline_record(pipeline_id)
         if pipeline is None:
-            return _error("Pipeline not found", status=404)
+            return _error("Pipeline not found", status=_HTTP_NOT_FOUND)
         target = request.match_info["target"].strip().lower()
         converted = convert_pipeline(pipeline, target)
         self.events.append(
             "pipeline_convert",
             "Pipeline converted to CI configuration",
             pipeline_id=pipeline_id,
-            name=pipeline.get("name"),
+            name=pipeline.get(_FIELD_NAME),
             target=converted["target"],
             warnings=len(converted["warnings"]),
         )
@@ -1215,13 +1079,10 @@ class Dashboard:
 
     async def run_pipeline_view(self, request: web.Request) -> web.Response:
         """Execute a stored pipeline and persist its run, logs and artifacts."""
-        pipeline_id = request.match_info["pipeline_id"]
-        pipeline = next(
-            (item for item in self._load_pipelines() if item.get("id") == pipeline_id),
-            None,
-        )
+        pipeline_id = request.match_info[_FIELD_PIPELINE_ID]
+        pipeline = self._find_pipeline_record(pipeline_id)
         if pipeline is None:
-            return _error("Pipeline not found", status=404)
+            return _error("Pipeline not found", status=_HTTP_NOT_FOUND)
         payload = await _optional_body(request)
         timeout = _requested_timeout(payload, self.preferences.run_timeout)
         inputs = payload.get("inputs")
@@ -1238,121 +1099,21 @@ class Dashboard:
         stored = await self._complete_pipeline_run(pipeline_id, pipeline, result)
         return _json(stored)
 
-    def _store_pipeline_run(
-        self,
-        pipeline_id: str,
-        pipeline: dict[str, Any],
-        result: dict[str, Any],
-    ) -> dict[str, Any]:
-        """Persist a pipeline run and its artifacts, returning the stored record."""
-        run_id = result.get("run_id")
-        if not isinstance(run_id, str) or not run_id:
-            run_id = uuid.uuid4().hex[:12]
-        raw_artifacts = result.get("artifacts")
-        artifacts = raw_artifacts if isinstance(raw_artifacts, list) else []
-        key, encrypt = self._pipeline_crypto()
-        metadata = (
-            save_run_artifacts(self.settings.pipelines_file, run_id, artifacts, key=key, encrypt=encrypt)
-            if artifacts
-            else []
-        )
-        metadata_by_name = {item["name"]: item for item in metadata}
-        now = utc_now()
-        raw_pipeline = result.get("pipeline")
-        pipeline_info = raw_pipeline if isinstance(raw_pipeline, dict) else {}
-        pipeline_info = {**pipeline_info, "id": pipeline_id, "name": pipeline.get("name")}
-        raw_steps_value = result.get("steps")
-        raw_steps: list[Any] = raw_steps_value if isinstance(raw_steps_value, list) else []
-        stored_steps: list[dict[str, Any]] = []
-        for step in raw_steps:
-            if not isinstance(step, dict):
-                continue
-            cleaned = dict(step)
-            if isinstance(step.get("artifacts"), list):
-                cleaned["artifacts"] = [
-                    metadata_by_name.get(str(item.get("name") or ""), {
-                        key: value for key, value in item.items() if key != "content"
-                    })
-                    for item in step["artifacts"]
-                    if isinstance(item, dict)
-                ]
-            stored_steps.append(cleaned)
-        stored = {
-            **result,
-            "id": run_id,
-            "run_id": run_id,
-            "pipeline_id": pipeline_id,
-            "pipeline": pipeline_info,
-            "status": result.get("status") or ("passed" if result.get("ok") else "failed"),
-            "ok": bool(result.get("ok")),
-            "steps": stored_steps,
-            "stages": result.get("stages") if isinstance(result.get("stages"), list) else [],
-            "logs": result.get("logs") if isinstance(result.get("logs"), list) else [],
-            "artifacts": metadata,
-            "started_at": result.get("started_at") or now,
-            "finished_at": result.get("finished_at") or now,
-        }
-        append_run(self.settings.pipelines_file, stored, key=key, encrypt=encrypt)
-        return stored
-
-    def _pipeline_runs(self, pipeline_id: str | None = None) -> list[dict[str, Any]]:
-        """Return persisted pipeline runs, optionally filtered by pipeline."""
-        runs = self._load_runs()
-        if pipeline_id is None:
-            return runs
-        filtered: list[dict[str, Any]] = []
-        for run in runs:
-            pipeline_info = run.get("pipeline")
-            nested_id = pipeline_info.get("id") if isinstance(pipeline_info, dict) else None
-            if run.get("pipeline_id") == pipeline_id or nested_id == pipeline_id:
-                filtered.append(run)
-        return filtered
-
-    @staticmethod
-    def _run_summary(run: dict[str, Any]) -> dict[str, Any]:
-        """Build a compact run summary for history listings."""
-        raw_pipeline = run.get("pipeline")
-        pipeline_info = raw_pipeline if isinstance(raw_pipeline, dict) else {}
-        return {
-            "id": run.get("run_id") or run.get("id", ""),
-            "run_id": run.get("run_id") or run.get("id", ""),
-            "pipeline_id": run.get("pipeline_id", ""),
-            "pipeline": pipeline_info,
-            "status": run.get("status") or ("passed" if run.get("ok") else "failed"),
-            "ok": bool(run.get("ok")),
-            "duration_ms": run.get("duration_ms", 0.0),
-            "started_at": run.get("started_at", ""),
-            "finished_at": run.get("finished_at", ""),
-            "steps": len(run.get("steps") or []),
-            "artifacts": len(run.get("artifacts") or []),
-        }
-
     async def list_pipeline_runs_view(self, request: web.Request) -> web.Response:
         """List stored runs for one pipeline."""
-        pipeline_id = request.match_info["pipeline_id"]
-        exists = any(item.get("id") == pipeline_id for item in self._load_pipelines())
+        pipeline_id = request.match_info[_FIELD_PIPELINE_ID]
+        exists = self._find_pipeline_record(pipeline_id) is not None
         if not exists:
-            return _error("Pipeline not found", status=404)
+            return self._pipeline_not_found()
         runs = self._pipeline_runs(pipeline_id)
         return _json({"runs": [self._run_summary(run) for run in runs]})
-
-    def _find_run(self, run_id: str) -> dict[str, Any] | None:
-        """Find a persisted pipeline run by id."""
-        return next(
-            (
-                item
-                for item in self._load_runs()
-                if (item.get("run_id") or item.get("id")) == run_id
-            ),
-            None,
-        )
 
     async def get_pipeline_run_view(self, request: web.Request) -> web.Response:
         """Return one stored pipeline run with logs, stages and artifacts."""
         run_id = request.match_info["run_id"]
         run = self._find_run(run_id)
         if run is None:
-            return _error("Pipeline run not found", status=404)
+            return _error("Pipeline run not found", status=_HTTP_NOT_FOUND)
         return _json(run)
 
     async def download_pipeline_artifact_view(self, request: web.Request) -> web.StreamResponse:
@@ -1361,16 +1122,16 @@ class Dashboard:
         name = request.match_info["artifact_name"]
         run = self._find_run(run_id)
         if run is None:
-            return _error("Pipeline run not found", status=404)
+            return _error("Pipeline run not found", status=_HTTP_NOT_FOUND)
         metadata = next(
-            (item for item in run.get("artifacts", []) if isinstance(item, dict) and item.get("name") == name),
+            (item for item in run.get("artifacts", []) if isinstance(item, dict) and item.get(_FIELD_NAME) == name),
             None,
         )
         if metadata is None:
-            return _error("Artifact not found", status=404)
+            return _error("Artifact not found", status=_HTTP_NOT_FOUND)
         path = artifact_path(self.settings.pipelines_file, run_id, name)
         if not path.is_file():
-            return _error("Artifact file is missing", status=404)
+            return _error("Artifact file is missing", status=_HTTP_NOT_FOUND)
         content_type = str(metadata.get("content_type") or "")
         if content_type not in _ARTIFACT_CONTENT_TYPES:
             content_type = "text/plain; charset=utf-8"
@@ -1395,7 +1156,7 @@ class Dashboard:
 
     async def create_report_view(self, request: web.Request) -> web.Response:
         """Generate a report from any catalogued command."""
-        payload = await _body(request)
+        payload = await _json_body(request)
         command = payload.get("command")
         if not isinstance(command, str) or not command:
             raise TypeError("'command' is required")
@@ -1418,22 +1179,22 @@ class Dashboard:
                 timeout=timeout,
             )
         except ReportError as exc:
-            return _json({"error": str(exc), "result": exc.result}, status=422)
+            return _json({_FIELD_ERROR: str(exc), "result": exc.result}, status=_HTTP_UNPROCESSABLE_ENTITY)
         self.events.append(
             "report",
             f"Report generated: {record['title']}",
-            report_id=record["id"],
+            report_id=record[_FIELD_ID],
             command=record["command"],
             format=record["format"],
             size=record["size"],
         )
-        return _json(record, status=201)
+        return _json(record, status=_HTTP_CREATED)
 
     async def delete_report_view(self, request: web.Request) -> web.Response:
         """Delete a generated report."""
         report_id = request.match_info["report_id"]
         if not delete_report(report_id, self.settings.reports_dir):
-            return _error("Report not found", status=404)
+            return _error("Report not found", status=_HTTP_NOT_FOUND)
         self.events.append("report", "Report deleted", report_id=report_id)
         return _json({"deleted": True})
 
@@ -1442,10 +1203,10 @@ class Dashboard:
         report_id = request.match_info["report_id"]
         record = find_report(report_id, self.settings.reports_dir)
         if record is None:
-            return _error("Report not found", status=404)
+            return _error("Report not found", status=_HTTP_NOT_FOUND)
         path = report_file(record, self.settings.reports_dir)
         if not path.is_file():
-            return _error("Report file is missing", status=404)
+            return _error("Report file is missing", status=_HTTP_NOT_FOUND)
         response = web.FileResponse(path)
         response.headers["Content-Type"] = _REPORT_CONTENT_TYPES[str(record["format"])]
         disposition = "inline" if request.query.get("inline") in {"1", "true"} else "attachment"
@@ -1453,238 +1214,6 @@ class Dashboard:
         if record["format"] in {"html", "html_table"}:
             response.headers["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'"
         return response
-
-    def _monitorable_commands(self) -> list[str]:
-        """Return monitorable command ids that exist in the active catalog."""
-        return list(self._monitorable_cache)
-
-    def _ensure_widget_runtime(self, widget_id: str) -> dict[str, Any]:
-        """Return mutable runtime state for one monitoring widget."""
-        runtime = self.widget_runtime.get(widget_id)
-        if runtime is None:
-            runtime = {
-                "running": False,
-                "last_run_at": None,
-                "last_status": None,
-                "last_error": None,
-                "last_duration_ms": None,
-                "last_samples": 0,
-            }
-            self.widget_runtime[widget_id] = runtime
-        return runtime
-
-    def _widget_payload(
-        self,
-        widget: MonitoringWidget,
-        records: list[dict[str, Any]],
-        *,
-        hours: float | None,
-    ) -> dict[str, Any]:
-        """Enrich one widget with its chart series and runtime information."""
-        selected: list[dict[str, Any]] = []
-        for record in records:
-            details = record.get("details")
-            if isinstance(details, dict) and details.get("widget_id") == widget.id:
-                selected.append(record)
-        if hours is not None:
-            selected = filter_history(selected, hours=hours)
-        samples = len(selected)
-        ok_count = sum(1 for record in selected if record.get("status") == "ok")
-        success_pct = round(ok_count / samples * 100, 1) if samples else 0.0
-        last = selected[-1] if selected else None
-        payload: dict[str, Any] = widget.to_dict()
-        payload.update({
-            "runtime": dict(self._ensure_widget_runtime(widget.id)),
-            "series": history_series(selected, max_points=self.preferences.chart_points),
-            "samples": samples,
-            "success_pct": success_pct,
-            "last_observation": None if last is None else {
-                "timestamp": last.get("timestamp"),
-                "status": last.get("status"),
-                "latency_ms": last.get("latency_ms"),
-            },
-        })
-        return payload
-
-    def _monitoring_payload(self, *, hours: float | None) -> dict[str, Any]:
-        """Return widgets, groups and selectable commands for the monitoring view."""
-        records = load_history(self.settings.history_file)
-        widgets = [self._widget_payload(widget, records, hours=hours) for widget in self.widgets]
-        return {
-            "widgets": widgets,
-            "groups": sorted({widget.group for widget in self.widgets}),
-            "available_commands": self._monitorable_commands(),
-            "default_group": DEFAULT_GROUP,
-        }
-
-    def _widget_response(
-        self,
-        widget: MonitoringWidget,
-        *,
-        status: int = 200,
-        result: CommandResult | None = None,
-    ) -> web.Response:
-        """Build a single-widget API response with chart data."""
-        records = load_history(self.settings.history_file)
-        payload: dict[str, Any] = {
-            "widget": self._widget_payload(
-                widget,
-                records,
-                hours=float(self.preferences.monitoring_history_hours),
-            ),
-            "groups": sorted({item.group for item in self.widgets}),
-            "available_commands": self._monitorable_commands(),
-            "default_group": DEFAULT_GROUP,
-        }
-        if result is not None:
-            payload["result"] = {
-                "command": result.command,
-                "ok": result.ok,
-                "exit_code": result.exit_code,
-                "duration_ms": result.duration_ms,
-                "error": result.error,
-            }
-        return _json(payload, status=status)
-
-    def _find_widget(self, widget_id: str) -> tuple[int, MonitoringWidget] | None:
-        """Find a widget by id and return its index and value."""
-        for index, widget in enumerate(self.widgets):
-            if widget.id == widget_id:
-                return index, widget
-        return None
-
-    def _save_widgets(self) -> None:
-        """Persist monitoring widgets atomically."""
-        save_widgets(self.widgets, self.widgets_path)
-
-    def _widget_entry(self, widget: MonitoringWidget) -> dict[str, Any]:
-        """Return the catalog entry for a widget command."""
-        entry = next((item for item in self.catalog if item["id"] == widget.command), None)
-        if entry is None:
-            raise ValueError(f"Unknown monitoring command: {widget.command}")
-        return entry
-
-    def _record_widget_success(
-        self,
-        widget: MonitoringWidget,
-        runtime: dict[str, Any],
-        result: CommandResult,
-        observations: list[Observation],
-    ) -> None:
-        """Store runtime state and an audit event for a completed sample."""
-        status = observations[-1].status
-        runtime.update({
-            "last_run_at": utc_now(),
-            "last_status": status,
-            "last_error": result.error,
-            "last_duration_ms": result.duration_ms,
-            "last_samples": len(observations),
-        })
-        self.events.append(
-            "monitoring_widget_run",
-            f"Monitoring chart {widget.title}: {status}",
-            level="info" if result.ok else "error",
-            widget_id=widget.id,
-            command=widget.command,
-            ok=result.ok,
-            status=status,
-            duration_ms=result.duration_ms,
-            samples=len(observations),
-            error=result.error,
-        )
-
-    def _record_widget_error(self, widget: MonitoringWidget, runtime: dict[str, Any], exc: Exception) -> None:
-        """Store runtime state and an audit event for a failed sample."""
-        runtime.update({
-            "last_run_at": utc_now(),
-            "last_status": "error",
-            "last_error": str(exc),
-            "last_duration_ms": None,
-            "last_samples": 0,
-        })
-        self.events.append(
-            "monitoring_widget_run",
-            f"Monitoring chart {widget.title}: error",
-            level="error",
-            widget_id=widget.id,
-            command=widget.command,
-            ok=False,
-            status="error",
-            error=str(exc),
-        )
-        logger.warning("Monitoring widget %s failed: %s", widget.id, exc)
-
-    async def _run_widget(self, widget: MonitoringWidget) -> CommandResult | None:
-        """Execute one monitoring widget, store observations and update runtime."""
-        runtime = self._ensure_widget_runtime(widget.id)
-        if runtime["running"]:
-            return None
-        runtime["running"] = True
-        self.widget_next_run[widget.id] = time.time() + widget.interval_seconds
-        try:
-            entry = self._widget_entry(widget)
-            async with self.semaphore:
-                result = await run_command(
-                    widget.command,
-                    execution_values(widget, entry),
-                    timeout=self.preferences.run_timeout,
-                    entries=self.catalog,
-                )
-        except Exception as exc:
-            self._record_widget_error(widget, runtime, exc)
-            await self._process_widget_alerts(widget, status="error", ok=False)
-            return None
-        else:
-            observations = extract_observations(result, widget)
-            for observation in observations:
-                append_observation(observation, self.settings.history_file)
-            self._record_widget_success(widget, runtime, result, observations)
-            status = observations[-1].status if observations else ("ok" if result.ok else "error")
-            await self._process_widget_alerts(widget, status=status, ok=result.ok)
-            return result
-        finally:
-            runtime["running"] = False
-
-    async def _run_due_widgets(self) -> list[CommandResult | None]:
-        """Run every enabled widget whose interval has elapsed."""
-        now = time.time()
-        due = [
-            widget
-            for widget in self.widgets
-            if widget.enabled
-            and not self._ensure_widget_runtime(widget.id)["running"]
-            and now >= self.widget_next_run.get(widget.id, 0.0)
-        ]
-        if not due:
-            return []
-        return list(await asyncio.gather(*(self._run_widget(widget) for widget in due)))
-
-    async def _safe_monitoring_tick(self) -> None:
-        """Run one scheduler tick without letting errors kill the task."""
-        try:
-            await self._run_due_widgets()
-        except Exception:
-            logger.exception("Monitoring scheduler tick failed")
-
-    async def _monitoring_loop(self) -> None:
-        """Continuously schedule due monitoring widgets."""
-        while True:
-            await self._safe_monitoring_tick()
-            await asyncio.sleep(_MONITOR_TICK_SECONDS)
-
-    async def _on_startup(self, _app: web.Application) -> None:
-        """Start the background monitoring scheduler."""
-        self._monitor_task = asyncio.create_task(self._monitoring_loop())
-
-    async def _on_cleanup(self, _app: web.Application) -> None:
-        """Stop the background monitoring scheduler cleanly."""
-        task = self._monitor_task
-        self._monitor_task = None
-        if task is None:
-            return
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
 
     async def list_widgets_view(self, request: web.Request) -> web.Response:
         """Return monitoring charts with series, runtime and layout groups."""
@@ -1696,9 +1225,9 @@ class Dashboard:
 
     async def create_widget_view(self, request: web.Request) -> web.Response:
         """Create and persist a chart widget."""
-        payload = await _body(request)
+        payload = await _load_body(request)
         if len(self.widgets) >= MAX_WIDGETS:
-            return _error(f"At most {MAX_WIDGETS} monitoring charts are supported", status=400)
+            return _error(f"At most {MAX_WIDGETS} monitoring charts are supported", status=_HTTP_BAD_REQUEST)
         widget = create_widget(payload, self.catalog)
         self.widgets.append(widget)
         self._save_widgets()
@@ -1711,18 +1240,18 @@ class Dashboard:
             title=widget.title,
             group=widget.group,
         )
-        return self._widget_response(widget, status=201)
+        return self._widget_response(widget, status=_HTTP_CREATED)
 
     async def update_widget_view(self, request: web.Request) -> web.Response:
         """Update a chart widget."""
         found = self._find_widget(request.match_info["widget_id"])
         if found is None:
-            return _error("Monitoring widget not found", status=404)
+            return _error("Monitoring widget not found", status=_HTTP_NOT_FOUND)
         index, widget = found
-        updated = update_widget(widget, await _body(request), self.catalog)
+        updated = update_widget(widget, await _parse_body(request), self.catalog)
         self.widgets[index] = updated
         self._save_widgets()
-        self.widget_next_run[updated.id] = 0.0
+        self.widget_next_run[updated.id] = _ZERO_FLOAT
         self.events.append(
             "monitoring_widget",
             "Monitoring chart updated",
@@ -1737,7 +1266,7 @@ class Dashboard:
         """Delete a chart widget."""
         found = self._find_widget(request.match_info["widget_id"])
         if found is None:
-            return _error("Monitoring widget not found", status=404)
+            return _error("Monitoring widget not found", status=_HTTP_NOT_FOUND)
         index, widget = found
         self.widgets.pop(index)
         self._save_widgets()
@@ -1754,7 +1283,7 @@ class Dashboard:
 
     async def save_layout_view(self, request: web.Request) -> web.Response:
         """Persist widget ordering and grouping."""
-        ordered = reorder_widgets(self.widgets, await _body(request))
+        ordered = reorder_widgets(self.widgets, await _read_body(request))
         self.widgets = ordered
         self._save_widgets()
         self.events.append("monitoring_widget", "Monitoring chart layout saved", widgets=len(ordered))
@@ -1771,60 +1300,24 @@ class Dashboard:
         """Run one monitoring widget immediately."""
         found = self._find_widget(request.match_info["widget_id"])
         if found is None:
-            return _error("Monitoring widget not found", status=404)
+            return _error("Monitoring widget not found", status=_HTTP_NOT_FOUND)
         _index, widget = found
         if self._ensure_widget_runtime(widget.id)["running"]:
-            return _error("Monitoring chart is already running", status=409)
+            return _error("Monitoring chart is already running", status=_HTTP_CONFLICT)
         result = await self._run_widget(widget)
         return self._widget_response(widget, result=result)
-
-    def _integrations_info(self) -> dict[str, Any]:
-        """Describe integration endpoints without exposing secret values."""
-        return {
-            "metrics_path": "/metrics",
-            "metrics_enabled": self.settings.metrics_enabled,
-            "metrics_token_configured": bool(self.settings.metrics_token),
-            "metrics_token_required": bool(self.settings.metrics_enabled and self.settings.metrics_token),
-            "auth_required": self.auth_required,
-        }
-
-    def _metrics_snapshot(self) -> dict[str, Any]:
-        """Build the current dashboard state snapshot for Prometheus rendering."""
-        return {
-            "version": __version__,
-            "uptime_seconds": max(0.0, time.time() - self.started_ts),
-            "commands": len(self.catalog),
-            "groups": len(self.groups),
-            "pipelines": len(self._load_pipelines()),
-            "reports": len(load_reports(self.settings.reports_dir)),
-            "events": self.events.count(),
-            "runs_total": self.total_runs,
-            "runs": list(self.runs),
-            "history": load_history(self.settings.history_file),
-            "widgets": [
-                {
-                    "id": widget.id,
-                    "title": widget.title,
-                    "command": widget.command,
-                    "group": widget.group,
-                    "enabled": widget.enabled,
-                    "running": bool(self._ensure_widget_runtime(widget.id)["running"]),
-                }
-                for widget in self.widgets
-            ],
-        }
 
     async def metrics_view(self, request: web.Request) -> web.Response:
         """Serve Prometheus metrics with optional bearer-token protection."""
         if not self.settings.metrics_enabled:
-            return _error("Metrics endpoint is disabled", status=404)
+            return _error("Metrics endpoint is disabled", status=_HTTP_NOT_FOUND)
         token = self.settings.metrics_token
         if token:
             provided = request.headers.get("Authorization", "")
             if not hmac.compare_digest(provided.encode(), f"Bearer {token}".encode()):
                 return _error(
                     "Invalid metrics token",
-                    status=401,
+                    status=_HTTP_UNAUTHORIZED,
                     headers={"WWW-Authenticate": "Bearer"},
                 )
         response = web.Response(text=render_metrics(self._metrics_snapshot()))
@@ -1832,7 +1325,7 @@ class Dashboard:
         response.headers["Cache-Control"] = "no-store"
         return response
 
-    async def get_settings(self, _request: web.Request) -> web.Response:
+    async def settings_view(self, _request: web.Request) -> web.Response:
         """Return stored dashboard preferences and built-in defaults."""
         defaults = default_preferences(run_timeout=self.settings.run_timeout)
         return _json({
@@ -1843,7 +1336,7 @@ class Dashboard:
 
     async def update_settings(self, request: web.Request) -> web.Response:
         """Validate, persist and apply dashboard preferences."""
-        payload = await _body(request)
+        payload = await _request_body(request)
         updated = update_preferences(self.preferences, payload)
         save_preferences(updated, self.preferences_path)
         self.preferences = updated
@@ -1887,27 +1380,6 @@ class Dashboard:
             "integrations": self._integrations_info(),
         })
 
-    def _crypto_policy(self) -> CryptoPolicy:
-        """Build the cryptographic policy from current dashboard preferences."""
-        return CryptoPolicy(
-            enabled=self.preferences.crypto_mode,
-            min_tls_version=self.preferences.crypto_tls_min_version,
-            require_forward_secrecy=self.preferences.crypto_require_pfs,
-            min_key_bits=self.preferences.crypto_min_key_bits,
-            allowed_hashes=self.preferences.crypto_allowed_hashes,
-        )
-
-    def _owasp_context(self, config: AuthConfig | None) -> OwaspRuntimeContext:
-        """Build runtime OWASP context from the current dashboard state."""
-        return OwaspRuntimeContext(
-            auth_required=self.auth_required,
-            totp_enabled=bool(config and config.totp_enabled),
-            cookie_secure=self.settings.cookie_secure,
-            crypto_mode=self.preferences.crypto_mode,
-            encrypt_pipelines=self.preferences.encrypt_pipelines,
-            encrypt_results=self.preferences.encrypt_results,
-        )
-
     async def owasp_audit_view(self, request: web.Request) -> web.Response:
         """Return an OWASP 2026 (Web 2025 + GenAI/Agentic 2026) compliance report."""
         framework = _owasp_framework(request)
@@ -1915,7 +1387,7 @@ class Dashboard:
             config = self._auth_config()
         except AuthError as exc:
             logger.warning("Invalid authentication store: %s", exc)
-            return _error("Authentication configuration is invalid", status=503)
+            return _error("Authentication configuration is invalid", status=_HTTP_SERVICE_UNAVAILABLE)
         report = audit_owasp_2026(runtime=self._owasp_context(config), framework=framework)
         self.events.append(
             "security",
@@ -1934,7 +1406,7 @@ class Dashboard:
             config = self._auth_config()
         except AuthError as exc:
             logger.warning("Invalid authentication store: %s", exc)
-            return _error("Authentication configuration is invalid", status=503)
+            return _error("Authentication configuration is invalid", status=_HTTP_SERVICE_UNAVAILABLE)
         report = audit_owasp_2026(runtime=self._owasp_context(config), framework=framework)
         if fmt == "markdown":
             content = owasp_markdown(report)
@@ -1998,7 +1470,7 @@ class Dashboard:
             "crypto",
             "Crypto workflow completed",
             operation="workflow",
-            participants=[item["name"] for item in result["participants"]],
+            participants=[item[_FIELD_NAME] for item in result["participants"]],
             hash_algorithm=hash_algorithm,
             steps=len(result["nodes"]),
             total_duration_ms=result["total_duration_ms"],
@@ -2008,8 +1480,8 @@ class Dashboard:
     async def crypto_encrypt_view(self, request: web.Request) -> web.Response:
         """Encrypt text with the symmetric cipher selected in preferences."""
         payload = await _body(request)
-        text = _payload_text(payload, "text")
-        passphrase = _payload_text(payload, "passphrase")
+        text = self._payload_text(payload, "text")
+        passphrase = self._payload_text(payload, "passphrase")
         algorithm = _payload_choice(
             payload,
             "algorithm",
@@ -2029,9 +1501,9 @@ class Dashboard:
 
     async def crypto_decrypt_view(self, request: web.Request) -> web.Response:
         """Decrypt a symmetric token produced by the dashboard."""
-        payload = await _body(request)
-        token = _payload_text(payload, "token")
-        passphrase = _payload_text(payload, "passphrase")
+        payload = await _json_body(request)
+        token = self._payload_text(payload, "token")
+        passphrase = self._payload_text(payload, "passphrase")
         result = describe_plaintext(symmetric_decrypt(token, passphrase))
         self.events.append(
             "crypto",
@@ -2043,9 +1515,9 @@ class Dashboard:
 
     async def crypto_asym_encrypt_view(self, request: web.Request) -> web.Response:
         """Encrypt text with hybrid RSA-OAEP and AES-256-GCM."""
-        payload = await _body(request)
-        text = _payload_text(payload, "text")
-        public_key = _payload_text(payload, "public_key")
+        payload = await _load_body(request)
+        text = self._payload_text(payload, "text")
+        public_key = self._payload_text(payload, "public_key")
         hash_algorithm = _payload_choice(
             payload,
             "hash_algorithm",
@@ -2070,9 +1542,9 @@ class Dashboard:
 
     async def crypto_asym_decrypt_view(self, request: web.Request) -> web.Response:
         """Decrypt a hybrid asymmetric token with an RSA private key."""
-        payload = await _body(request)
-        token = _payload_text(payload, "token")
-        private_key = _payload_text(payload, "private_key")
+        payload = await _parse_body(request)
+        token = self._payload_text(payload, "token")
+        private_key = self._payload_text(payload, "private_key")
         result = describe_plaintext(asymmetric_decrypt(token, private_key))
         self.events.append(
             "crypto",
@@ -2084,14 +1556,20 @@ class Dashboard:
 
     async def crypto_keypair_view(self, request: web.Request) -> web.Response:
         """Generate an asymmetric key pair using dashboard defaults."""
-        payload = await _body(request)
+        payload = await _read_body(request)
         algorithm = _payload_choice(
             payload,
             "algorithm",
             self.preferences.crypto_key_algorithm,
             SUPPORTED_KEY_ALGORITHMS,
         )
-        key_size = _payload_int(payload, "key_size", self.preferences.crypto_rsa_bits, minimum=2048, maximum=8192)
+        key_size = self._payload_int(
+            payload,
+            "key_size",
+            self.preferences.crypto_rsa_bits,
+            minimum=_MIN_RSA_BITS,
+            maximum=_MAX_RSA_BITS,
+        )
         curve = _payload_choice(payload, "curve", self.preferences.crypto_ec_curve, SUPPORTED_EC_CURVES)
         keypair = generate_keypair(algorithm, key_size=key_size, curve=curve)
         self.events.append(
@@ -2106,17 +1584,23 @@ class Dashboard:
 
     async def crypto_certificate_view(self, request: web.Request) -> web.Response:
         """Create a self-signed certificate using dashboard defaults."""
-        payload = await _body(request)
-        common_name = _payload_text(payload, "common_name")
-        san = _payload_str_list(payload, "san")
-        days = _payload_int(payload, "days", self.preferences.crypto_cert_days, minimum=1, maximum=3650)
+        payload = await _request_body(request)
+        common_name = self._payload_text(payload, "common_name")
+        san = self._payload_str_list(payload, "san")
+        days = self._payload_int(payload, "days", self.preferences.crypto_cert_days, minimum=1, maximum=_MAX_CERT_DAYS)
         algorithm = _payload_choice(
             payload,
             "algorithm",
             self.preferences.crypto_key_algorithm,
             SUPPORTED_KEY_ALGORITHMS,
         )
-        key_size = _payload_int(payload, "key_size", self.preferences.crypto_rsa_bits, minimum=2048, maximum=8192)
+        key_size = self._payload_int(
+            payload,
+            "key_size",
+            self.preferences.crypto_rsa_bits,
+            minimum=_MIN_RSA_BITS,
+            maximum=_MAX_RSA_BITS,
+        )
         curve = _payload_choice(payload, "curve", self.preferences.crypto_ec_curve, SUPPORTED_EC_CURVES)
         hash_algorithm = _payload_choice(
             payload,
@@ -2146,8 +1630,8 @@ class Dashboard:
     async def crypto_certificate_inspect_view(self, request: web.Request) -> web.Response:
         """Inspect a PEM or DER certificate against dashboard policy."""
         payload = await _body(request)
-        certificate = _payload_text(payload, "certificate")
-        hostname = _payload_optional_text(payload, "hostname") or None
+        certificate = self._payload_text(payload, "certificate")
+        hostname = self._payload_optional_text(payload, "hostname") or None
         result = inspect_certificate(certificate, hostname=hostname, policy=self._crypto_policy())
         self.events.append(
             "crypto",
@@ -2159,9 +1643,9 @@ class Dashboard:
 
     async def crypto_sign_view(self, request: web.Request) -> web.Response:
         """Sign text with an asymmetric private key."""
-        payload = await _body(request)
-        text = _payload_text(payload, "text")
-        private_key = _payload_text(payload, "private_key")
+        payload = await _json_body(request)
+        text = self._payload_text(payload, "text")
+        private_key = self._payload_text(payload, "private_key")
         hash_algorithm = _payload_choice(
             payload,
             "hash_algorithm",
@@ -2179,10 +1663,10 @@ class Dashboard:
 
     async def crypto_verify_view(self, request: web.Request) -> web.Response:
         """Verify a signature against text and a public key."""
-        payload = await _body(request)
-        text = _payload_text(payload, "text")
-        signature = _payload_text(payload, "signature")
-        public_key = _payload_text(payload, "public_key")
+        payload = await _load_body(request)
+        text = self._payload_text(payload, "text")
+        signature = self._payload_text(payload, "signature")
+        public_key = self._payload_text(payload, "public_key")
         hash_algorithm = _payload_choice(
             payload,
             "hash_algorithm",
@@ -2206,15 +1690,21 @@ class Dashboard:
 
     async def crypto_ssh_keypair_view(self, request: web.Request) -> web.Response:
         """Generate an OpenSSH key pair using dashboard defaults."""
-        payload = await _body(request)
+        payload = await _parse_body(request)
         algorithm = _payload_choice(
             payload,
             "algorithm",
             self.preferences.crypto_ssh_algorithm,
             SUPPORTED_SSH_ALGORITHMS,
         )
-        key_size = _payload_int(payload, "key_size", self.preferences.crypto_rsa_bits, minimum=2048, maximum=8192)
-        comment = _payload_optional_text(payload, "comment")
+        key_size = self._payload_int(
+            payload,
+            "key_size",
+            self.preferences.crypto_rsa_bits,
+            minimum=_MIN_RSA_BITS,
+            maximum=_MAX_RSA_BITS,
+        )
+        comment = self._payload_optional_text(payload, "comment")
         keypair = generate_ssh_keypair(algorithm=algorithm, key_size=key_size, comment=comment)
         self.events.append(
             "crypto",
@@ -2226,8 +1716,8 @@ class Dashboard:
 
     async def crypto_ssh_fingerprint_view(self, request: web.Request) -> web.Response:
         """Compute the SHA256 fingerprint of an OpenSSH public key."""
-        payload = await _body(request)
-        public_key = _payload_text(payload, "public_key")
+        payload = await _read_body(request)
+        public_key = self._payload_text(payload, "public_key")
         fingerprint = ssh_public_key_fingerprint(public_key)
         self.events.append(
             "crypto",
@@ -2238,8 +1728,8 @@ class Dashboard:
 
     async def crypto_random_view(self, request: web.Request) -> web.Response:
         """Generate cryptographically secure random bytes."""
-        payload = await _body(request)
-        length = _payload_int(payload, "bytes", 32, minimum=1, maximum=1024)
+        payload = await _request_body(request)
+        length = self._payload_int(payload, "bytes", _DEFAULT_RANDOM_BYTES, minimum=1, maximum=1024)
         encoding = _payload_choice(payload, "encoding", "hex", ("hex", "base64"))
         value = secure_random(length, encoding=encoding)
         self.events.append(
@@ -2271,107 +1761,13 @@ class Dashboard:
         )
         return _json(exported)
 
-    def _find_pipeline_record(self, pipeline_id: str) -> dict[str, Any] | None:
-        """Return one stored pipeline by id."""
-        return next(
-            (item for item in self._load_pipelines() if item.get("id") == pipeline_id),
-            None,
-        )
-
-    def _thirdparty_payload(self) -> dict[str, Any]:
-        """Return effective third-party tool configuration for the editor."""
-        config = load_config(self.settings.config_file) if self.settings.config_file else load_config()
-        return editor_payload(config.thirdparty_tools, config.thirdparty_default_timeout)
-
-    async def _notify_telegram(self, event: str, text: str) -> None:
-        """Send a subscribed Telegram notification and log the outcome."""
-        if not self.notifications.telegram_enabled or event not in self.notifications.events:
-            return
-        ok, detail = await notify_event(self.notifications, event, text)
-        self.events.append(
-            "notification",
-            "Telegram notification sent" if ok else "Telegram notification failed",
-            level="info" if ok else "warning",
-            notification=event,
-            ok=ok,
-            detail=detail[:300],
-        )
-
-    async def _dispatch_alerts(self, triggered: list[dict[str, Any]]) -> None:
-        """Persist alert cooldowns, audit triggers and send Telegram alerts."""
-        if not triggered:
-            return
-        save_alerts(self.alerts, self.alerts_file)
-        for item in triggered:
-            self.events.append(
-                "alert",
-                item["message"],
-                level="warning",
-                alert_id=item["id"],
-                name=item["name"],
-                kind=item["kind"],
-            )
-        for item in triggered:
-            if item.get("notify_telegram"):
-                await self._notify_telegram("alert", f"[{item['name']}] {item['message']}")
-
-    async def _process_widget_alerts(self, widget: MonitoringWidget, *, status: str, ok: bool) -> None:
-        """Evaluate monitoring alerts for a completed widget sample."""
-        triggered = evaluate_monitoring_alerts(
-            self.alerts,
-            widget_id=widget.id,
-            title=widget.title,
-            status=status,
-            ok=ok,
-        )
-        await self._dispatch_alerts(triggered)
-        if not ok:
-            await self._notify_telegram(
-                "monitoring_failure",
-                f"Monitoring {widget.title} ({widget.command}) failed: {status}",
-            )
-
-    async def _complete_pipeline_run(
-        self,
-        pipeline_id: str,
-        pipeline: dict[str, Any],
-        result: dict[str, Any],
-    ) -> dict[str, Any]:
-        """Persist a pipeline run and dispatch alerts and notifications."""
-        stored = self._store_pipeline_run(pipeline_id, pipeline, result)
-        self.events.append(
-            "pipeline_run",
-            f"Pipeline {pipeline.get('name')}: {'ok' if stored.get('ok') else 'failed'}",
-            level="info" if stored.get("ok") else "error",
-            pipeline_id=pipeline_id,
-            name=pipeline.get("name"),
-            ok=stored.get("ok"),
-            duration_ms=stored.get("duration_ms"),
-            steps=len(stored.get("steps", [])),
-            run_id=stored.get("run_id"),
-            artifacts=len(stored.get("artifacts", [])),
-        )
-        triggered = evaluate_pipeline_alerts(
-            self.alerts,
-            pipeline_id=pipeline_id,
-            pipeline_name=str(pipeline.get("name") or pipeline_id),
-            ok=bool(stored.get("ok")),
-        )
-        await self._dispatch_alerts(triggered)
-        if not stored.get("ok"):
-            await self._notify_telegram(
-                "pipeline_failure",
-                f"Pipeline {pipeline.get('name') or pipeline_id} failed (run {stored.get('run_id')})",
-            )
-        return stored
-
     async def get_thirdparty_view(self, _request: web.Request) -> web.Response:
         """Return effective third-party tools for the dashboard editor."""
         return _json(self._thirdparty_payload())
 
     async def update_thirdparty_view(self, request: web.Request) -> web.Response:
         """Validate and persist third-party tool configuration."""
-        payload = await _body(request)
+        payload = await _json_body(request)
         saved = save_editor_payload(payload, config_path=self.settings.config_file)
         self.events.append(
             "thirdparty",
@@ -2390,7 +1786,7 @@ class Dashboard:
 
     async def update_notifications_view(self, request: web.Request) -> web.Response:
         """Validate and persist notification integration settings."""
-        payload = await _body(request)
+        payload = await _load_body(request)
         updated = update_notification_config(self.notifications, payload)
         save_notification_config(updated, self.notifications_file)
         self.notifications = updated
@@ -2412,7 +1808,7 @@ class Dashboard:
         if not isinstance(message, str) or not message.strip():
             raise TypeError("message must be a non-empty string")
         if not self.notifications.telegram_bot_token or not self.notifications.telegram_chat_id:
-            return _error("Telegram bot token and chat id are required", status=400)
+            return _error("Telegram bot token and chat id are required", status=_HTTP_BAD_REQUEST)
         ok, detail = await send_telegram_message(
             self.notifications.telegram_bot_token,
             self.notifications.telegram_chat_id,
@@ -2423,10 +1819,10 @@ class Dashboard:
             "Telegram test message sent" if ok else "Telegram test message failed",
             level="info" if ok else "warning",
             ok=ok,
-            detail=detail[:300],
+            detail=detail[:_MAX_DETAIL_TEXT],
         )
         if not ok:
-            return _error(f"Telegram delivery failed: {detail}", status=502)
+            return _error(f"Telegram delivery failed: {detail}", status=_HTTP_BAD_GATEWAY)
         return _json({"sent": True, "detail": detail})
 
     async def list_alerts_view(self, _request: web.Request) -> web.Response:
@@ -2435,34 +1831,34 @@ class Dashboard:
 
     async def create_alert_view(self, request: web.Request) -> web.Response:
         """Create and persist an alert rule."""
-        payload = await _body(request)
+        payload = await _parse_body(request)
         alert = create_alert(payload, self.alerts)
         self.alerts.append(alert)
         save_alerts(self.alerts, self.alerts_file)
         self.events.append(
             "alert_rule",
             "Alert rule created",
-            alert_id=alert["id"],
-            name=alert["name"],
+            alert_id=alert[_FIELD_ID],
+            name=alert[_FIELD_NAME],
             kind=alert["kind"],
         )
-        return _json(alert, status=201)
+        return _json(alert, status=_HTTP_CREATED)
 
     async def update_alert_view(self, request: web.Request) -> web.Response:
         """Update an existing alert rule."""
         alert_id = request.match_info["alert_id"]
-        target = next((item for item in self.alerts if item.get("id") == alert_id), None)
+        target = self._find_alert(alert_id)
         if target is None:
-            return _error("Alert not found", status=404)
-        payload = await _body(request)
+            return _error("Alert not found", status=_HTTP_NOT_FOUND)
+        payload = await _read_body(request)
         updated = update_alert(target, payload)
-        self.alerts = [updated if item.get("id") == alert_id else item for item in self.alerts]
+        self.alerts = [updated if item.get(_FIELD_ID) == alert_id else item for item in self.alerts]
         save_alerts(self.alerts, self.alerts_file)
         self.events.append(
             "alert_rule",
             "Alert rule updated",
             alert_id=alert_id,
-            name=updated["name"],
+            name=updated[_FIELD_NAME],
             kind=updated["kind"],
         )
         return _json(updated)
@@ -2470,9 +1866,9 @@ class Dashboard:
     async def delete_alert_view(self, request: web.Request) -> web.Response:
         """Delete an alert rule."""
         alert_id = request.match_info["alert_id"]
-        remaining = [item for item in self.alerts if item.get("id") != alert_id]
+        remaining = [item for item in self.alerts if item.get(_FIELD_ID) != alert_id]
         if len(remaining) == len(self.alerts):
-            return _error("Alert not found", status=404)
+            return _error("Alert not found", status=_HTTP_NOT_FOUND)
         self.alerts = remaining
         save_alerts(self.alerts, self.alerts_file)
         self.events.append("alert_rule", "Alert rule deleted", alert_id=alert_id)
@@ -2485,19 +1881,19 @@ class Dashboard:
             limit = int(raw_limit)
         except ValueError as exc:
             raise ValueError("limit must be an integer") from exc
-        if not 1 <= limit <= 200:
+        if not 1 <= limit <= _MAX_LIST_LIMIT:
             raise ValueError("limit must be between 1 and 200")
         return _json({"events": self.events.read(limit=limit, event="alert")})
 
     async def test_alert_view(self, request: web.Request) -> web.Response:
         """Dispatch a synthetic test alert through logging and notifications."""
         alert_id = request.match_info["alert_id"]
-        alert = next((item for item in self.alerts if item.get("id") == alert_id), None)
+        alert = self._find_alert(alert_id)
         if alert is None:
-            return _error("Alert not found", status=404)
+            return _error("Alert not found", status=_HTTP_NOT_FOUND)
         triggered = {
-            "id": alert["id"],
-            "name": alert["name"],
+            _FIELD_ID: alert[_FIELD_ID],
+            _FIELD_NAME: alert[_FIELD_NAME],
             "kind": alert["kind"],
             "message": f"[TEST] {alert['name']} triggered",
             "notify_telegram": bool(alert.get("notify_telegram")),
@@ -2507,8 +1903,8 @@ class Dashboard:
             "alert",
             triggered["message"],
             level="warning",
-            alert_id=alert["id"],
-            name=alert["name"],
+            alert_id=alert[_FIELD_ID],
+            name=alert[_FIELD_NAME],
             kind=alert["kind"],
             test=True,
         )
@@ -2529,7 +1925,7 @@ class Dashboard:
 
     async def create_token_view(self, request: web.Request) -> web.Response:
         """Create an API token and return its plaintext once."""
-        payload = await _body(request)
+        payload = await _request_body(request)
         existing = load_tokens(self.tokens_file)
         record, plaintext = create_token(payload, existing)
         existing.append(record)
@@ -2537,22 +1933,22 @@ class Dashboard:
         self.events.append(
             "api_token",
             "API token created",
-            token_id=record["id"],
-            name=record["name"],
+            token_id=record[_FIELD_ID],
+            name=record[_FIELD_NAME],
             role=record["role"],
         )
-        return _json({**public_token(record), "token": plaintext}, status=201)
+        return _json({**public_token(record), "token": plaintext}, status=_HTTP_CREATED)
 
     async def update_token_view(self, request: web.Request) -> web.Response:
         """Update a token's name, role or enabled flag."""
         token_id = request.match_info["token_id"]
         tokens = load_tokens(self.tokens_file)
-        target = next((item for item in tokens if item.get("id") == token_id), None)
+        target = next((item for item in tokens if item.get(_FIELD_ID) == token_id), None)
         if target is None:
-            return _error("API token not found", status=404)
+            return _error("API token not found", status=_HTTP_NOT_FOUND)
         payload = await _body(request)
         updated = update_token(target, payload)
-        tokens = [updated if item.get("id") == token_id else item for item in tokens]
+        tokens = [updated if item.get(_FIELD_ID) == token_id else item for item in tokens]
         save_tokens(tokens, self.tokens_file)
         self.events.append(
             "api_token",
@@ -2568,7 +1964,7 @@ class Dashboard:
         token_id = request.match_info["token_id"]
         tokens = load_tokens(self.tokens_file)
         if not delete_token(tokens, token_id):
-            return _error("API token not found", status=404)
+            return _error("API token not found", status=_HTTP_NOT_FOUND)
         save_tokens(tokens, self.tokens_file)
         self.events.append("api_token", "API token revoked", token_id=token_id)
         return _json({"deleted": True})
@@ -2589,7 +1985,8 @@ class Dashboard:
             notifications=self.notifications,
             thirdparty=self._thirdparty_payload(),
         )
-        filename = f"nadzoring-backup-{utc_now()[:10]}.json"
+        backup_date = utc_now()[:10]
+        filename = f"nadzoring-backup-{backup_date}.json"
         self.events.append(
             "backup",
             "Backup exported",
@@ -2604,7 +2001,7 @@ class Dashboard:
 
     async def import_backup_view(self, request: web.Request) -> web.Response:
         """Validate and restore a complete backup bundle."""
-        payload = await _body(request)
+        payload = await _json_body(request)
         bundle = payload.get("backup", payload)
         validated = validate_backup(
             bundle,
@@ -2643,32 +2040,32 @@ class Dashboard:
     async def get_pipeline_template_view(self, request: web.Request) -> web.Response:
         """Return one built-in pipeline template document."""
         template_id = request.match_info["template_id"]
-        name = _query_text(request, "name")
-        return _json({"id": template_id, "pipeline": get_pipeline_template(template_id, name=name)})
+        name = _query_text(request, _FIELD_NAME)
+        return _json({_FIELD_ID: template_id, "pipeline": get_pipeline_template(template_id, name=name)})
 
     async def list_pipeline_versions_view(self, request: web.Request) -> web.Response:
         """List version snapshots for a stored pipeline."""
-        pipeline_id = request.match_info["pipeline_id"]
+        pipeline_id = request.match_info.get(_FIELD_PIPELINE_ID, "")
         if self._find_pipeline_record(pipeline_id) is None:
-            return _error("Pipeline not found", status=404)
+            return self._pipeline_not_found()
         key, _ = self._pipeline_crypto()
         return _json({"versions": list_versions(pipeline_id, self.settings.pipelines_file, key=key)})
 
     async def get_pipeline_version_view(self, request: web.Request) -> web.Response:
         """Return one pipeline version document."""
-        pipeline_id = request.match_info["pipeline_id"]
+        pipeline_id = request.match_info.get(_FIELD_PIPELINE_ID, "")
         try:
             version = int(request.match_info["version"])
         except ValueError as exc:
             raise ValueError("version must be an integer") from exc
         record = get_version(pipeline_id, version, self.settings.pipelines_file, key=self._pipeline_crypto()[0])
         if record is None:
-            return _error("Pipeline version not found", status=404)
+            return _error("Pipeline version not found", status=_HTTP_NOT_FOUND)
         return _json(record)
 
     async def diff_pipeline_version_view(self, request: web.Request) -> web.Response:
         """Compare two versions of a pipeline."""
-        pipeline_id = request.match_info["pipeline_id"]
+        pipeline_id = request.match_info.get(_FIELD_PIPELINE_ID, "")
         try:
             left_version = int(request.query.get("from", "0"))
             right_version = int(request.query.get("to", "0"))
@@ -2677,20 +2074,20 @@ class Dashboard:
         left = get_version(pipeline_id, left_version, self.settings.pipelines_file, key=self._pipeline_crypto()[0])
         right = get_version(pipeline_id, right_version, self.settings.pipelines_file, key=self._pipeline_crypto()[0])
         if left is None or right is None:
-            return _error("Pipeline version not found", status=404)
+            return _error("Pipeline version not found", status=_HTTP_NOT_FOUND)
         diff = diff_documents(left["document"], right["document"])
         return _json({"from": left_version, "to": right_version, **diff})
 
     async def restore_pipeline_version_view(self, request: web.Request) -> web.Response:
         """Restore a pipeline from a stored version snapshot."""
-        pipeline_id = request.match_info["pipeline_id"]
+        pipeline_id = request.match_info.get(_FIELD_PIPELINE_ID, "")
         try:
             version = int(request.match_info["version"])
         except ValueError as exc:
             raise ValueError("version must be an integer") from exc
         record = get_version(pipeline_id, version, self.settings.pipelines_file, key=self._pipeline_crypto()[0])
         if record is None:
-            return _error("Pipeline version not found", status=404)
+            return _error("Pipeline version not found", status=_HTTP_NOT_FOUND)
         key, encrypt = self._pipeline_crypto()
         updated = update_pipeline(
             pipeline_id,
@@ -2701,60 +2098,46 @@ class Dashboard:
             encrypt=encrypt,
         )
         if updated is None:
-            return _error("Pipeline not found", status=404)
+            return self._pipeline_not_found()
         self.events.append(
             "pipeline_restore",
             "Pipeline version restored",
             pipeline_id=pipeline_id,
             version=version,
-            name=updated["name"],
+            name=updated[_FIELD_NAME],
         )
         return _json(updated)
 
     async def stream_pipeline_view(self, request: web.Request) -> web.StreamResponse:
         """Execute a pipeline while streaming progress as Server-Sent Events."""
-        pipeline_id = request.match_info["pipeline_id"]
+        pipeline_id = request.match_info.get(_FIELD_PIPELINE_ID, "")
         pipeline = self._find_pipeline_record(pipeline_id)
         if pipeline is None:
-            return _error("Pipeline not found", status=404)
+            return self._pipeline_not_found()
         payload = await _optional_body(request)
         timeout = _requested_timeout(payload, self.preferences.run_timeout)
         inputs = payload.get("inputs")
         if inputs is not None and not isinstance(inputs, dict):
             raise TypeError("'inputs' must be an object")
         runtime = _payload_runtime(payload)
-        run_id = uuid.uuid4().hex[:12]
+        run_id = uuid.uuid4().hex[:_UUID_SUFFIX_LENGTH]
         cancel_event = asyncio.Event()
-        self.active_pipeline_runs[run_id] = {"cancel": cancel_event, "pipeline_id": pipeline_id}
+        self.active_pipeline_runs[run_id] = {"cancel": cancel_event, _FIELD_PIPELINE_ID: pipeline_id}
         queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
-
-        async def on_event(event: dict[str, Any]) -> None:
-            await queue.put(event)
-
-        async def run_task() -> None:
-            try:
-                result = await execute_pipeline(
-                    pipeline,
-                    entries=self.catalog,
-                    timeout=timeout,
-                    inputs=inputs,
-                    on_event=on_event,
-                    cancel_event=cancel_event,
-                    run_id=run_id,
-                    runtime=runtime,
-                )
-                stored = await self._complete_pipeline_run(pipeline_id, pipeline, result)
-                await queue.put({"type": "saved", "run_id": run_id, "run": stored})
-            except Exception as exc:  # pragma: no cover - defensive stream boundary
-                logger.exception("Streaming pipeline %s failed", pipeline_id)
-                await queue.put({"type": "error", "run_id": run_id, "error": str(exc)})
-            finally:
-                self.active_pipeline_runs.pop(run_id, None)
-                await queue.put(None)
-
-        task = asyncio.create_task(run_task())
+        task = asyncio.create_task(
+            self._run_stream_task(
+                queue,
+                pipeline_id,
+                pipeline,
+                timeout=timeout,
+                inputs=inputs,
+                runtime=runtime,
+                run_id=run_id,
+                cancel_event=cancel_event,
+            )
+        )
         response = web.StreamResponse(
-            status=200,
+            status=_HTTP_OK,
             headers={
                 "Content-Type": "text/event-stream",
                 "Cache-Control": "no-cache",
@@ -2770,8 +2153,792 @@ class Dashboard:
             raise
         return response
 
-    @staticmethod
+    async def cancel_pipeline_run_view(self, request: web.Request) -> web.Response:
+        """Request cancellation of an active streaming pipeline run."""
+        run_id = request.match_info["run_id"]
+        active = self.active_pipeline_runs.get(run_id)
+        if active is None:
+            return _error("Active pipeline run not found", status=_HTTP_NOT_FOUND)
+        active["cancel"].set()
+        self.events.append("pipeline_cancel", "Pipeline cancellation requested", run_id=run_id)
+        return _json({"cancelling": True, "run_id": run_id})
+
+    def build(self) -> web.Application:
+        """Create and route the aiohttp application."""
+        app = web.Application(
+            client_max_size=_MAX_BODY,
+            middlewares=[self.security_middleware, error_middleware, self.auth_middleware],
+        )
+        app.on_startup.append(self._on_startup)
+        app.on_cleanup.append(self._on_cleanup)
+        self._register_core_routes(app)
+        self._register_result_routes(app)
+        self._register_crypto_routes(app)
+        self._register_monitoring_routes(app)
+        self._register_pipeline_run_routes(app)
+        self._register_pipeline_lifecycle_routes(app)
+        self._register_alert_token_routes(app)
+        self._register_platform_routes(app)
+        return app
+
+    def _storage_key(self, *, create: bool = False) -> bytes | None:
+        """Load or create the dashboard storage key next to the pipeline store."""
+        path = storage_key_path(self.settings.pipelines_file)
+        if not create and not path.exists():
+            return None
+        return load_storage_key(path, create=create)
+
+    def _pipeline_crypto(self) -> tuple[bytes | None, bool]:
+        """Return the pipeline storage key and encryption preference."""
+        encrypt = bool(self.preferences.encrypt_pipelines)
+        return self._storage_key(create=encrypt), encrypt
+
+    def _load_pipelines(self) -> list[dict[str, Any]]:
+        """Load pipelines from the store, transparently decrypting when needed."""
+        key, _ = self._pipeline_crypto()
+        return load_pipelines(self.settings.pipelines_file, key=key)
+
+    def _load_runs(self) -> list[dict[str, Any]]:
+        """Load pipeline runs from the store, transparently decrypting when needed."""
+        key, _ = self._pipeline_crypto()
+        return load_runs(self.settings.pipelines_file, key=key)
+
+    def _event_to_run(self, record: dict[str, Any]) -> dict[str, Any]:
+        """Rebuild a recent-run summary from a persisted event record."""
+        data = record.get("data")
+        payload = data if isinstance(data, dict) else {}
+        return {
+            _FIELD_ID: str(payload.get("run_id") or ""),
+            "timestamp": str(record.get("timestamp") or ""),
+            "command": str(payload.get("command") or ""),
+            _FIELD_OK: bool(payload.get(_FIELD_OK)),
+            "exit_code": payload.get("exit_code"),
+            "duration_ms": payload.get("duration_ms") or _ZERO_FLOAT,
+            _FIELD_ERROR: payload.get(_FIELD_ERROR),
+        }
+
+    def _record_run(self, result: CommandResult) -> dict[str, Any]:
+        """Store one command run in memory and in the event log."""
+        summary = _run_summary(result)
+        self.runs.appendleft(summary)
+        self.total_runs += 1
+        status = _FIELD_OK if result.ok else "failed"
+        self.events.append(
+            "run",
+            f"{result.command}: {status}",
+            level="info" if result.ok else _FIELD_ERROR,
+            run_id=summary[_FIELD_ID],
+            command=result.command,
+            ok=result.ok,
+            exit_code=result.exit_code,
+            duration_ms=result.duration_ms,
+            error=result.error,
+        )
+        return summary
+
+    def _auth_config(self) -> AuthConfig | None:
+        """Return startup-latched auth settings, failing closed on corruption."""
+        if not self.auth_required:
+            return None
+        config = load_auth(self.settings.auth_file)
+        if config is None:
+            raise AuthError("Authentication store is missing")
+        return config
+
+    def _session_from_request(self, request: web.Request) -> Session | None:
+        """Resolve and validate the session cookie for a request."""
+        token = request.cookies.get(_SESSION_COOKIE)
+        if not token:
+            return None
+        session = self.sessions.get(token)
+        if session is None:
+            return None
+        if session.expires_at <= time.time():
+            self.sessions.pop(token, None)
+            return None
+        return session
+
+    def _cookie_max_age(self) -> int:
+        """Return the session cookie lifetime in whole seconds."""
+        return max(1, int(self.settings.session_ttl_hours * _SECONDS_PER_HOUR))
+
+    def _set_session_cookie(self, response: web.Response, token: str) -> None:
+        """Attach the session cookie with hardened attributes."""
+        response.set_cookie(
+            _SESSION_COOKIE,
+            token,
+            max_age=self._cookie_max_age(),
+            httponly=True,
+            samesite="Strict",
+            secure=self.settings.cookie_secure,
+            path="/",
+        )
+
+    def _too_many_failures(self, key: str) -> bool:
+        """Return whether an IP has exceeded the recent login-failure budget."""
+        now = time.time()
+        bucket = self.login_failures.get(key)
+        if bucket is None:
+            return False
+        while bucket and now - bucket[0] > _LOGIN_WINDOW_SECONDS:
+            bucket.popleft()
+        return len(bucket) >= _LOGIN_MAX_FAILURES
+
+    def _record_failure(self, key: str) -> None:
+        """Record one failed login timestamp for an IP."""
+        self.login_failures.setdefault(key, deque()).append(time.time())
+
+    def _payload_text(self, payload: dict[str, Any], key: str) -> str:
+        """Read a required non-empty string field."""
+        value = payload.get(key)
+        if not isinstance(value, str):
+            raise TypeError(f"'{key}' must be a string")
+        if not value:
+            raise ValueError(f"'{key}' must not be empty")
+        return value
+
+    def _payload_optional_text(self, payload: dict[str, Any], key: str, default: str = "") -> str:
+        """Read an optional string field."""
+        value = payload.get(key)
+        if value is None:
+            return default
+        if not isinstance(value, str):
+            raise TypeError(f"'{key}' must be a string")
+        return value
+
+    def _payload_int(self, payload: dict[str, Any], key: str, default: int, *, minimum: int, maximum: int) -> int:
+        """Read an optional bounded integer."""
+        value = payload.get(key)
+        if value is None:
+            return default
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError(f"'{key}' must be an integer from {minimum} to {maximum}")
+        if not minimum <= value <= maximum:
+            raise ValueError(f"'{key}' must be an integer from {minimum} to {maximum}")
+        return value
+
+    def _payload_str_list(self, payload: dict[str, Any], key: str) -> list[str]:
+        """Read an optional list of strings."""
+        value = payload.get(key)
+        if value is None:
+            return []
+        if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+            raise TypeError(f"'{key}' must be a list of strings")
+        return list(value)
+
+    def _apply_security_headers(self, response: web.StreamResponse) -> None:
+        """Apply baseline security response headers."""
+        headers = response.headers
+        headers.setdefault("X-Content-Type-Options", "nosniff")
+        headers.setdefault("X-Frame-Options", "DENY")
+        headers.setdefault("Referrer-Policy", "no-referrer")
+        headers.setdefault("X-Robots-Tag", "noindex, nofollow")
+        headers.setdefault("X-XSS-Protection", "0")
+        headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
+        headers.setdefault(
+            "Permissions-Policy",
+            "geolocation=(), microphone=(), camera=(), payment=(), usb=()",
+        )
+        headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+        headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
+        headers.setdefault("X-DNS-Prefetch-Control", "off")
+        headers.setdefault("Origin-Agent-Cluster", "?1")
+
+    async def _api_token_response(
+        self,
+        request: web.Request,
+        handler: Any,
+    ) -> web.StreamResponse | None:
+        """Authenticate a Bearer API token and enforce its role."""
+        authorization = request.headers.get("Authorization", "")
+        if not authorization.startswith("Bearer "):
+            return None
+        raw_token = authorization[7:].strip()
+        token_record = authenticate_token(self.tokens_file, raw_token)
+        if token_record is None:
+            return _error("Invalid or expired API token", status=_HTTP_UNAUTHORIZED)
+        if not role_allows(token_record["role"], request.method, request.path):
+            return _error("Insufficient API token role", status=_HTTP_FORBIDDEN)
+        request["username"] = f"token:{token_record['name']}"
+        request["role"] = token_record["role"]
+        request["api_token_id"] = token_record[_FIELD_ID]
+        request["csrf_token"] = ""
+        return cast(web.StreamResponse, await handler(request))
+
+    async def _authorize_session(
+        self,
+        request: web.Request,
+        session: Session,
+        handler: Any,
+    ) -> web.StreamResponse:
+        """Attach session identity and validate CSRF for unsafe methods."""
+        request["username"] = session.username
+        request["role"] = "admin"
+        request["csrf_token"] = session.csrf_token
+        if request.method in _UNSAFE_METHODS:
+            provided = request.headers.get("X-CSRF-Token", "")
+            if not hmac.compare_digest(provided, session.csrf_token):
+                return _error("Invalid CSRF token", status=_HTTP_FORBIDDEN)
+        return cast(web.StreamResponse, await handler(request))
+
+    def _store_pipeline_run(
+        self,
+        pipeline_id: str,
+        pipeline: dict[str, Any],
+        result: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Persist a pipeline run and its artifacts, returning the stored record."""
+        run_id = result.get("run_id")
+        if not isinstance(run_id, str) or not run_id:
+            run_id = uuid.uuid4().hex[:_UUID_SUFFIX_LENGTH]
+        raw_artifacts = result.get("artifacts")
+        artifacts = raw_artifacts if isinstance(raw_artifacts, list) else []
+        key, encrypt = self._pipeline_crypto()
+        metadata = (
+            save_run_artifacts(self.settings.pipelines_file, run_id, artifacts, key=key, encrypt=encrypt)
+            if artifacts
+            else []
+        )
+        metadata_by_name = {item[_FIELD_NAME]: item for item in metadata}
+        now = utc_now()
+        raw_pipeline = result.get("pipeline")
+        pipeline_info = raw_pipeline if isinstance(raw_pipeline, dict) else {}
+        pipeline_info = {**pipeline_info, _FIELD_ID: pipeline_id, _FIELD_NAME: pipeline.get(_FIELD_NAME)}
+        raw_steps_value = result.get("steps")
+        raw_steps: list[Any] = raw_steps_value if isinstance(raw_steps_value, list) else []
+        stored_steps = self._stored_pipeline_steps(raw_steps, metadata_by_name)
+        stored = {
+            **result,
+            _FIELD_ID: run_id,
+            "run_id": run_id,
+            _FIELD_PIPELINE_ID: pipeline_id,
+            "pipeline": pipeline_info,
+            "status": self._pipeline_status(result),
+            _FIELD_OK: bool(result.get(_FIELD_OK)),
+            "steps": stored_steps,
+            "stages": result.get("stages") if isinstance(result.get("stages"), list) else [],
+            "logs": result.get("logs") if isinstance(result.get("logs"), list) else [],
+            "artifacts": metadata,
+            "started_at": result.get("started_at") or now,
+            "finished_at": result.get("finished_at") or now,
+        }
+        append_run(self.settings.pipelines_file, stored, key=key, encrypt=encrypt)
+        return stored
+
+    def _stored_pipeline_steps(
+        self,
+        raw_steps: list[Any],
+        metadata_by_name: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        """Replace inline artifact payloads with stored metadata references."""
+        stored_steps: list[dict[str, Any]] = []
+        for step in raw_steps:
+            if not isinstance(step, dict):
+                continue
+            cleaned = dict(step)
+            if isinstance(step.get("artifacts"), list):
+                cleaned["artifacts"] = [
+                    metadata_by_name.get(str(item.get(_FIELD_NAME) or ""), {
+                        key: value for key, value in item.items() if key != "content"
+                    })
+                    for item in step["artifacts"]
+                    if isinstance(item, dict)
+                ]
+            stored_steps.append(cleaned)
+        return stored_steps
+
+    def _pipeline_not_found(self) -> web.Response:
+        """Build a pipeline-not-found API error response."""
+        return _error("Pipeline not found", status=_HTTP_NOT_FOUND)
+
+    def _pipeline_status(self, source: dict[str, Any]) -> str:
+        """Return the stored status with a passed/failed fallback."""
+        fallback = "passed" if source.get(_FIELD_OK) else "failed"
+        return source.get("status") or fallback
+
+    def _pipeline_runs(self, pipeline_id: str | None = None) -> list[dict[str, Any]]:
+        """Return persisted pipeline runs, optionally filtered by pipeline."""
+        runs = self._load_runs()
+        if pipeline_id is None:
+            return runs
+        filtered: list[dict[str, Any]] = []
+        for run in runs:
+            pipeline_info = run.get("pipeline")
+            nested_id = pipeline_info.get(_FIELD_ID) if isinstance(pipeline_info, dict) else None
+            if run.get(_FIELD_PIPELINE_ID) == pipeline_id or nested_id == pipeline_id:
+                filtered.append(run)
+        return filtered
+
+    def _run_summary(self, run: dict[str, Any]) -> dict[str, Any]:
+        """Build a compact run summary for history listings."""
+        raw_pipeline = run.get("pipeline")
+        pipeline_info = raw_pipeline if isinstance(raw_pipeline, dict) else {}
+        return {
+            _FIELD_ID: run.get("run_id") or run.get(_FIELD_ID, ""),
+            "run_id": run.get("run_id") or run.get(_FIELD_ID, ""),
+            _FIELD_PIPELINE_ID: run.get(_FIELD_PIPELINE_ID, ""),
+            "pipeline": pipeline_info,
+            "status": self._pipeline_status(run),
+            _FIELD_OK: bool(run.get(_FIELD_OK)),
+            "duration_ms": run.get("duration_ms", _ZERO_FLOAT),
+            "started_at": run.get("started_at", ""),
+            "finished_at": run.get("finished_at", ""),
+            "steps": len(run.get("steps") or []),
+            "artifacts": len(run.get("artifacts") or []),
+        }
+
+    def _find_run(self, run_id: str) -> dict[str, Any] | None:
+        """Find a persisted pipeline run by id."""
+        return next(
+            (
+                item
+                for item in self._load_runs()
+                if (item.get("run_id") or item.get(_FIELD_ID)) == run_id
+            ),
+            None,
+        )
+
+    def _monitorable_commands(self) -> list[str]:
+        """Return monitorable command ids that exist in the active catalog."""
+        return list(self._monitorable_cache)
+
+    def _ensure_widget_runtime(self, widget_id: str) -> dict[str, Any]:
+        """Return mutable runtime state for one monitoring widget."""
+        runtime = self.widget_runtime.get(widget_id)
+        if runtime is None:
+            runtime = {
+                "running": False,
+                "last_run_at": None,
+                "last_status": None,
+                "last_error": None,
+                "last_duration_ms": None,
+                "last_samples": 0,
+            }
+            self.widget_runtime[widget_id] = runtime
+        return runtime
+
+    def _widget_payload(
+        self,
+        widget: MonitoringWidget,
+        records: list[dict[str, Any]],
+        *,
+        hours: float | None,
+    ) -> dict[str, Any]:
+        """Enrich one widget with its chart series and runtime information."""
+        selected: list[dict[str, Any]] = []
+        for record in records:
+            details = record.get("details")
+            if isinstance(details, dict) and details.get("widget_id") == widget.id:
+                selected.append(record)
+        if hours is not None:
+            selected = filter_history(selected, hours=hours)
+        samples = len(selected)
+        ok_count = sum(1 for selected_item in selected if selected_item.get("status") == _FIELD_OK)
+        success_pct = round(ok_count / samples * 100, 1) if samples else _ZERO_FLOAT
+        last = selected[-1] if selected else None
+        payload: dict[str, Any] = widget.to_dict()
+        payload.update({
+            "runtime": dict(self._ensure_widget_runtime(widget.id)),
+            "series": history_series(selected, max_points=self.preferences.chart_points),
+            "samples": samples,
+            "success_pct": success_pct,
+            "last_observation": None if last is None else {
+                "timestamp": last.get("timestamp"),
+                "status": last.get("status"),
+                "latency_ms": last.get("latency_ms"),
+            },
+        })
+        return payload
+
+    def _monitoring_payload(self, *, hours: float | None) -> dict[str, Any]:
+        """Return widgets, groups and selectable commands for the monitoring view."""
+        records = load_history(self.settings.history_file)
+        widgets = [self._widget_payload(widget, records, hours=hours) for widget in self.widgets]
+        return {
+            "widgets": widgets,
+            "groups": sorted({widget.group for widget in self.widgets}),
+            "available_commands": self._monitorable_commands(),
+            "default_group": DEFAULT_GROUP,
+        }
+
+    def _widget_response(
+        self,
+        widget: MonitoringWidget,
+        *,
+        status: int = _HTTP_OK,
+        result: CommandResult | None = None,
+    ) -> web.Response:
+        """Build a single-widget API response with chart data."""
+        records = load_history(self.settings.history_file)
+        payload: dict[str, Any] = {
+            "widget": self._widget_payload(
+                widget,
+                records,
+                hours=float(self.preferences.monitoring_history_hours),
+            ),
+            "groups": sorted({item.group for item in self.widgets}),
+            "available_commands": self._monitorable_commands(),
+            "default_group": DEFAULT_GROUP,
+        }
+        if result is not None:
+            payload["result"] = {
+                "command": result.command,
+                _FIELD_OK: result.ok,
+                "exit_code": result.exit_code,
+                "duration_ms": result.duration_ms,
+                _FIELD_ERROR: result.error,
+            }
+        return _json(payload, status=status)
+
+    def _find_widget(self, widget_id: str) -> tuple[int, MonitoringWidget] | None:
+        """Find a widget by id and return its index and value."""
+        for index, widget in enumerate(self.widgets):
+            if widget.id == widget_id:
+                return index, widget
+        return None
+
+    def _save_widgets(self) -> None:
+        """Persist monitoring widgets atomically."""
+        save_widgets(self.widgets, self.widgets_path)
+
+    def _widget_entry(self, widget: MonitoringWidget) -> dict[str, Any]:
+        """Return the catalog entry for a widget command."""
+        entry = next((item for item in self.catalog if item[_FIELD_ID] == widget.command), None)
+        if entry is None:
+            raise ValueError(f"Unknown monitoring command: {widget.command}")
+        return entry
+
+    def _record_widget_success(
+        self,
+        widget: MonitoringWidget,
+        runtime: dict[str, Any],
+        result: CommandResult,
+        observations: list[Observation],
+    ) -> None:
+        """Store runtime state and an audit event for a completed sample."""
+        status = observations[-1].status
+        runtime.update({
+            "last_run_at": utc_now(),
+            "last_status": status,
+            "last_error": result.error,
+            "last_duration_ms": result.duration_ms,
+            "last_samples": len(observations),
+        })
+        self.events.append(
+            "monitoring_widget_run",
+            f"Monitoring chart {widget.title}: {status}",
+            level="info" if result.ok else _FIELD_ERROR,
+            widget_id=widget.id,
+            command=widget.command,
+            ok=result.ok,
+            status=status,
+            duration_ms=result.duration_ms,
+            samples=len(observations),
+            error=result.error,
+        )
+
+    def _record_widget_error(self, widget: MonitoringWidget, runtime: dict[str, Any], exc: Exception) -> None:
+        """Store runtime state and an audit event for a failed sample."""
+        runtime.update({
+            "last_run_at": utc_now(),
+            "last_status": _FIELD_ERROR,
+            "last_error": str(exc),
+            "last_duration_ms": None,
+            "last_samples": 0,
+        })
+        self.events.append(
+            "monitoring_widget_run",
+            f"Monitoring chart {widget.title}: error",
+            level=_FIELD_ERROR,
+            widget_id=widget.id,
+            command=widget.command,
+            ok=False,
+            status=_FIELD_ERROR,
+            error=str(exc),
+        )
+        logger.warning("Monitoring widget %s failed: %s", widget.id, exc)
+
+    async def _run_widget(self, widget: MonitoringWidget) -> CommandResult | None:
+        """Execute one monitoring widget, store observations and update runtime."""
+        runtime = self._ensure_widget_runtime(widget.id)
+        if runtime["running"]:
+            return None
+        runtime["running"] = True
+        self.widget_next_run[widget.id] = time.time() + widget.interval_seconds
+        try:
+            entry = self._widget_entry(widget)
+            async with self.semaphore:
+                result = await run_command(
+                    widget.command,
+                    execution_values(widget, entry),
+                    timeout=self.preferences.run_timeout,
+                    entries=self.catalog,
+                )
+        except Exception as exc:
+            self._record_widget_error(widget, runtime, exc)
+            await self._process_widget_alerts(widget, status=_FIELD_ERROR, ok=False)
+            return None
+        else:
+            observations = extract_observations(result, widget)
+            for observation in observations:
+                append_observation(observation, self.settings.history_file)
+            self._record_widget_success(widget, runtime, result, observations)
+            fallback_status = _FIELD_OK if result.ok else _FIELD_ERROR
+            status = observations[-1].status if observations else fallback_status
+            await self._process_widget_alerts(widget, status=status, ok=result.ok)
+            return result
+        finally:
+            runtime["running"] = False
+
+    async def _run_due_widgets(self) -> list[CommandResult | None]:
+        """Run every enabled widget whose interval has elapsed."""
+        now = time.time()
+        due = [
+            widget
+            for widget in self.widgets
+            if widget.enabled
+            and not self._ensure_widget_runtime(widget.id)["running"]
+            and now >= self.widget_next_run.get(widget.id, _ZERO_FLOAT)
+        ]
+        if not due:
+            return []
+        return list(await asyncio.gather(*(self._run_widget(widget) for widget in due)))
+
+    async def _safe_monitoring_tick(self) -> None:
+        """Run one scheduler tick without letting errors kill the task."""
+        try:
+            await self._run_due_widgets()
+        except Exception:
+            logger.exception("Monitoring scheduler tick failed")
+
+    async def _monitoring_loop(self) -> None:
+        """Continuously schedule due monitoring widgets."""
+        while True:
+            await self._safe_monitoring_tick()
+            await asyncio.sleep(_MONITOR_TICK_SECONDS)
+
+    async def _on_startup(self, _app: web.Application) -> None:
+        """Start the background monitoring scheduler."""
+        self._monitor_task = asyncio.create_task(self._monitoring_loop())
+
+    async def _on_cleanup(self, _app: web.Application) -> None:
+        """Stop the background monitoring scheduler cleanly."""
+        task = self._monitor_task
+        self._monitor_task = None
+        if task is None:
+            return
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    def _integrations_info(self) -> dict[str, Any]:
+        """Describe integration endpoints without exposing secret values."""
+        return {
+            "metrics_path": "/metrics",
+            "metrics_enabled": self.settings.metrics_enabled,
+            "metrics_token_configured": bool(self.settings.metrics_token),
+            "metrics_token_required": bool(self.settings.metrics_enabled and self.settings.metrics_token),
+            "auth_required": self.auth_required,
+        }
+
+    def _metrics_snapshot(self) -> dict[str, Any]:
+        """Build the current dashboard state snapshot for Prometheus rendering."""
+        return {
+            "version": __version__,
+            "uptime_seconds": max(_ZERO_FLOAT, time.time() - self.started_ts),
+            "commands": len(self.catalog),
+            "groups": len(self.groups),
+            "pipelines": len(self._load_pipelines()),
+            "reports": len(load_reports(self.settings.reports_dir)),
+            "events": self.events.count(),
+            "runs_total": self.total_runs,
+            "runs": list(self.runs),
+            "history": load_history(self.settings.history_file),
+            "widgets": [
+                {
+                    _FIELD_ID: widget.id,
+                    "title": widget.title,
+                    "command": widget.command,
+                    "group": widget.group,
+                    "enabled": widget.enabled,
+                    "running": bool(self._ensure_widget_runtime(widget.id)["running"]),
+                }
+                for widget in self.widgets
+            ],
+        }
+
+    def _crypto_policy(self) -> CryptoPolicy:
+        """Build the cryptographic policy from current dashboard preferences."""
+        return CryptoPolicy(
+            enabled=self.preferences.crypto_mode,
+            min_tls_version=self.preferences.crypto_tls_min_version,
+            require_forward_secrecy=self.preferences.crypto_require_pfs,
+            min_key_bits=self.preferences.crypto_min_key_bits,
+            allowed_hashes=self.preferences.crypto_allowed_hashes,
+        )
+
+    def _owasp_context(self, config: AuthConfig | None) -> OwaspRuntimeContext:
+        """Build runtime OWASP context from the current dashboard state."""
+        return OwaspRuntimeContext(
+            auth_required=self.auth_required,
+            totp_enabled=bool(config and config.totp_enabled),
+            cookie_secure=self.settings.cookie_secure,
+            crypto_mode=self.preferences.crypto_mode,
+            encrypt_pipelines=self.preferences.encrypt_pipelines,
+            encrypt_results=self.preferences.encrypt_results,
+        )
+
+    def _find_pipeline_record(self, pipeline_id: str) -> dict[str, Any] | None:
+        """Return one stored pipeline by id."""
+        return next(
+            (item for item in self._load_pipelines() if item.get(_FIELD_ID) == pipeline_id),
+            None,
+        )
+
+    def _thirdparty_payload(self) -> dict[str, Any]:
+        """Return effective third-party tool configuration for the editor."""
+        config = load_config(self.settings.config_file) if self.settings.config_file else load_config()
+        return editor_payload(config.thirdparty_tools, config.thirdparty_default_timeout)
+
+    async def _notify_telegram(self, event: str, text: str) -> None:
+        """Send a subscribed Telegram notification and log the outcome."""
+        if not self.notifications.telegram_enabled or event not in self.notifications.events:
+            return
+        ok, detail = await notify_event(self.notifications, event, text)
+        self.events.append(
+            "notification",
+            "Telegram notification sent" if ok else "Telegram notification failed",
+            level="info" if ok else "warning",
+            notification=event,
+            ok=ok,
+            detail=detail[:_MAX_DETAIL_TEXT],
+        )
+
+    async def _dispatch_alerts(self, triggered: list[dict[str, Any]]) -> None:
+        """Persist alert cooldowns, audit triggers and send Telegram alerts."""
+        if not triggered:
+            return
+        save_alerts(self.alerts, self.alerts_file)
+        for triggered_entry in triggered:
+            self.events.append(
+                "alert",
+                triggered_entry["message"],
+                level="warning",
+                alert_id=triggered_entry[_FIELD_ID],
+                name=triggered_entry[_FIELD_NAME],
+                kind=triggered_entry["kind"],
+            )
+        pending = [entry for entry in triggered if entry.get("notify_telegram")]
+        while pending:
+            alert_entry = pending.pop(0)
+            alert_name = alert_entry[_FIELD_NAME]
+            alert_message = alert_entry["message"]
+            await self._notify_telegram("alert", f"[{alert_name}] {alert_message}")
+
+    async def _process_widget_alerts(self, widget: MonitoringWidget, *, status: str, ok: bool) -> None:
+        """Evaluate monitoring alerts for a completed widget sample."""
+        triggered = evaluate_monitoring_alerts(
+            self.alerts,
+            widget_id=widget.id,
+            title=widget.title,
+            status=status,
+            ok=ok,
+        )
+        await self._dispatch_alerts(triggered)
+        if not ok:
+            await self._notify_telegram(
+                "monitoring_failure",
+                f"Monitoring {widget.title} ({widget.command}) failed: {status}",
+            )
+
+    async def _complete_pipeline_run(
+        self,
+        pipeline_id: str,
+        pipeline: dict[str, Any],
+        result: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Persist a pipeline run and dispatch alerts and notifications."""
+        stored = self._store_pipeline_run(pipeline_id, pipeline, result)
+        pipeline_label = pipeline.get(_FIELD_NAME)
+        pipeline_name = str(pipeline_label or pipeline_id)
+        run_status = _FIELD_OK if stored.get(_FIELD_OK) else "failed"
+        stored_ok = stored.get(_FIELD_OK)
+        run_id = stored.get("run_id")
+        self.events.append(
+            "pipeline_run",
+            f"Pipeline {pipeline_label}: {run_status}",
+            level="info" if stored_ok else _FIELD_ERROR,
+            pipeline_id=pipeline_id,
+            name=pipeline_label,
+            ok=stored_ok,
+            duration_ms=stored.get("duration_ms"),
+            steps=len(stored.get("steps", [])),
+            run_id=run_id,
+            artifacts=len(stored.get("artifacts", [])),
+        )
+        triggered = evaluate_pipeline_alerts(
+            self.alerts,
+            pipeline_id=pipeline_id,
+            pipeline_name=pipeline_name,
+            ok=bool(stored_ok),
+        )
+        await self._dispatch_alerts(triggered)
+        if not stored_ok:
+            display_pipeline = pipeline_label or pipeline_id
+            await self._notify_telegram(
+                "pipeline_failure",
+                f"Pipeline {display_pipeline} failed (run {run_id})",
+            )
+        return stored
+
+    def _find_alert(self, alert_id: str) -> dict[str, Any] | None:
+        """Find an alert rule by id."""
+        return next((item for item in self.alerts if item.get(_FIELD_ID) == alert_id), None)
+
+    async def _queue_stream_event(
+        self,
+        queue: asyncio.Queue[dict[str, Any] | None],
+        event: dict[str, Any],
+    ) -> None:
+        """Queue one streaming pipeline event."""
+        await queue.put(event)
+
+    async def _run_stream_task(
+        self,
+        queue: asyncio.Queue[dict[str, Any] | None],
+        pipeline_id: str,
+        pipeline: dict[str, Any],
+        *,
+        timeout: float,
+        inputs: dict[str, Any] | None,
+        runtime: str | None,
+        run_id: str,
+        cancel_event: asyncio.Event,
+    ) -> None:
+        """Execute a streaming pipeline and enqueue its terminal event."""
+        on_event = partial(self._queue_stream_event, queue)
+        try:
+            result = await execute_pipeline(
+                pipeline,
+                entries=self.catalog,
+                timeout=timeout,
+                inputs=inputs,
+                on_event=on_event,
+                cancel_event=cancel_event,
+                run_id=run_id,
+                runtime=runtime,
+            )
+            stored = await self._complete_pipeline_run(pipeline_id, pipeline, result)
+            await queue.put({"type": "saved", "run_id": run_id, "run": stored})
+        except Exception as exc:  # pragma: no cover - defensive stream boundary
+            logger.exception("Streaming pipeline %s failed", pipeline_id)
+            await queue.put({"type": _FIELD_ERROR, "run_id": run_id, _FIELD_ERROR: str(exc)})
+        finally:
+            self.active_pipeline_runs.pop(run_id, None)
+            await queue.put(None)
+
     async def _stream_sse(
+        self,
         response: web.StreamResponse,
         queue: asyncio.Queue[dict[str, Any] | None],
     ) -> None:
@@ -2784,34 +2951,8 @@ class Dashboard:
             await response.write(f"data: {data}\n\n".encode())
         await response.write_eof()
 
-    async def cancel_pipeline_run_view(self, request: web.Request) -> web.Response:
-        """Request cancellation of an active streaming pipeline run."""
-        run_id = request.match_info["run_id"]
-        active = self.active_pipeline_runs.get(run_id)
-        if active is None:
-            return _error("Active pipeline run not found", status=404)
-        active["cancel"].set()
-        self.events.append("pipeline_cancel", "Pipeline cancellation requested", run_id=run_id)
-        return _json({"cancelling": True, "run_id": run_id})
-
-    def build(self) -> web.Application:
-        """Create and route the aiohttp application."""
-        @web.middleware
-        async def security(request: web.Request, handler: Any) -> web.StreamResponse:
-            """Apply security headers around every response."""
-            return await self.security_middleware(request, handler)
-
-        @web.middleware
-        async def auth(request: web.Request, handler: Any) -> web.StreamResponse:
-            """Apply authentication and CSRF checks."""
-            return await self.auth_middleware(request, handler)
-
-        app = web.Application(
-            client_max_size=_MAX_BODY,
-            middlewares=[security, error_middleware, auth],
-        )
-        app.on_startup.append(self._on_startup)
-        app.on_cleanup.append(self._on_cleanup)
+    def _register_core_routes(self, app: web.Application) -> None:
+        """Register dashboard API routes."""
         app.router.add_get("/", self.index)
         app.router.add_get("/api/health", self.health)
         app.router.add_get("/metrics", self.metrics_view)
@@ -2823,17 +2964,23 @@ class Dashboard:
         app.router.add_get("/api/history", self.history_view)
         app.router.add_get("/api/logs", self.logs_view)
         app.router.add_post("/api/run", self.run_view)
+
+    def _register_result_routes(self, app: web.Application) -> None:
+        """Register dashboard API routes."""
         app.router.add_get("/api/results", self.list_results_view)
         app.router.add_post("/api/results", self.save_result_view)
         app.router.add_get("/api/results/{result_id}", self.get_result_view)
         app.router.add_delete("/api/results/{result_id}", self.delete_result_view)
-        app.router.add_get("/api/settings", self.get_settings)
+        app.router.add_get("/api/settings", self.settings_view)
         app.router.add_put("/api/settings", self.update_settings)
         app.router.add_get("/api/security/owasp", self.owasp_audit_view)
         app.router.add_get("/api/security/owasp/export", self.export_owasp_view)
         app.router.add_get("/api/crypto/status", self.crypto_status_view)
         app.router.add_post("/api/crypto/workflow", self.crypto_workflow_view)
         app.router.add_post("/api/crypto/encrypt", self.crypto_encrypt_view)
+
+    def _register_crypto_routes(self, app: web.Application) -> None:
+        """Register dashboard API routes."""
         app.router.add_post("/api/crypto/decrypt", self.crypto_decrypt_view)
         app.router.add_post("/api/crypto/encrypt-asymmetric", self.crypto_asym_encrypt_view)
         app.router.add_post("/api/crypto/decrypt-asymmetric", self.crypto_asym_decrypt_view)
@@ -2845,6 +2992,9 @@ class Dashboard:
         app.router.add_post("/api/crypto/ssh-keypair", self.crypto_ssh_keypair_view)
         app.router.add_post("/api/crypto/ssh-fingerprint", self.crypto_ssh_fingerprint_view)
         app.router.add_post("/api/crypto/random", self.crypto_random_view)
+
+    def _register_monitoring_routes(self, app: web.Application) -> None:
+        """Register dashboard API routes."""
         app.router.add_post("/api/export", self.export_view)
         app.router.add_get("/api/monitoring/widgets", self.list_widgets_view)
         app.router.add_post("/api/monitoring/widgets", self.create_widget_view)
@@ -2856,6 +3006,9 @@ class Dashboard:
         app.router.add_get("/api/pipelines", self.list_pipelines)
         app.router.add_post("/api/pipelines", self.create_pipeline_view)
         app.router.add_post("/api/pipelines/import", self.import_pipeline_view)
+
+    def _register_pipeline_run_routes(self, app: web.Application) -> None:
+        """Register dashboard API routes."""
         app.router.add_get("/api/pipelines/templates", self.list_pipeline_templates_view)
         app.router.add_get("/api/pipelines/templates/{template_id}", self.get_pipeline_template_view)
         app.router.add_get("/api/pipelines/runs/{run_id}", self.get_pipeline_run_view)
@@ -2870,6 +3023,9 @@ class Dashboard:
         app.router.add_get("/api/pipelines/{pipeline_id}/versions", self.list_pipeline_versions_view)
         app.router.add_get("/api/pipelines/{pipeline_id}/versions/{version}", self.get_pipeline_version_view)
         app.router.add_get("/api/pipelines/{pipeline_id}/diff", self.diff_pipeline_version_view)
+
+    def _register_pipeline_lifecycle_routes(self, app: web.Application) -> None:
+        """Register dashboard API routes."""
         app.router.add_post(
             "/api/pipelines/{pipeline_id}/versions/{version}/restore",
             self.restore_pipeline_version_view,
@@ -2884,6 +3040,9 @@ class Dashboard:
         app.router.add_put("/api/notifications", self.update_notifications_view)
         app.router.add_post("/api/notifications/test", self.test_notification_view)
         app.router.add_get("/api/alerts", self.list_alerts_view)
+
+    def _register_alert_token_routes(self, app: web.Application) -> None:
+        """Register dashboard API routes."""
         app.router.add_post("/api/alerts", self.create_alert_view)
         app.router.add_put("/api/alerts/{alert_id}", self.update_alert_view)
         app.router.add_delete("/api/alerts/{alert_id}", self.delete_alert_view)
@@ -2895,6 +3054,9 @@ class Dashboard:
         app.router.add_put("/api/tokens/{token_id}", self.update_token_view)
         app.router.add_delete("/api/tokens/{token_id}", self.delete_token_view)
         app.router.add_post("/api/retention/prune", self.prune_retention_view)
+
+    def _register_platform_routes(self, app: web.Application) -> None:
+        """Register dashboard API routes."""
         app.router.add_get("/api/backup/export", self.export_backup_view)
         app.router.add_post("/api/backup/import", self.import_backup_view)
         app.router.add_get("/api/reports", self.list_reports_view)
@@ -2902,7 +3064,6 @@ class Dashboard:
         app.router.add_delete("/api/reports/{report_id}", self.delete_report_view)
         app.router.add_get("/api/reports/{report_id}/download", self.download_report_view)
         app.router.add_static("/static/", self.settings.static_dir)
-        return app
 
 
 def create_app(settings: WebSettings | None = None) -> web.Application:
@@ -2935,5 +3096,5 @@ def run_server(
     app = create_app(settings)
     url = f"http://{host}:{port}"
     if open_browser:
-        threading.Timer(0.8, webbrowser.open, args=(url,)).start()
+        threading.Timer(_BROWSER_OPEN_DELAY, webbrowser.open, args=(url,)).start()
     web.run_app(app, host=host, port=port, print=None)

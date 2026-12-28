@@ -140,7 +140,10 @@ def _timeout(value: Any, default: float | None) -> float | None:
     return numeric
 
 
-def _presets(raw: Any, base: tuple[tuple[str, tuple[str, ...]], ...]) -> tuple[tuple[str, tuple[str, ...]], ...]:
+def _presets(
+    raw: Any,
+    base: tuple[tuple[str, tuple[str, ...]], ...],
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
     """Parse a preset mapping, preserving existing entries when malformed."""
     if not isinstance(raw, dict):
         return base
@@ -182,38 +185,21 @@ def _override(base: ToolDefinition, raw: dict[str, Any]) -> ToolDefinition:
     )
 
 
-def parse_tool_definitions(section: dict[str, Any]) -> tuple[ToolDefinition, ...]:
-    """Build validated tool definitions from the ``[thirdparty]`` section.
-
-    Built-in tools are overridden by matching ``[thirdparty.tools.<name>]``
-    tables and custom tools can be added the same way.  Malformed entries are
-    ignored so a partial configuration never breaks a command.
-
-    Args:
-        section: Parsed ``[thirdparty]`` TOML mapping.
-
-    Returns:
-        Ordered tuple of validated tool definitions.
-    """
-    raw_tools = section.get("tools")
-    tables = raw_tools if isinstance(raw_tools, dict) else {}
+def _disabled_tool_names(section: dict[str, Any]) -> set[str]:
+    """Return disabled tool names from configuration."""
     disabled_raw = section.get("disabled")
-    disabled = (
-        {item for item in disabled_raw if isinstance(item, str)}
-        if isinstance(disabled_raw, list)
-        else set()
-    )
+    if isinstance(disabled_raw, list):
+        return {item for item in disabled_raw if isinstance(item, str)}
+    return set()
 
+
+def _custom_tool_definitions(
+    tables: dict[str, Any],
+    disabled: set[str],
+    seen: set[str],
+) -> list[ToolDefinition]:
+    """Build custom tool definitions not present among built-ins."""
     tools: list[ToolDefinition] = []
-    seen: set[str] = set()
-    for definition in DEFAULT_TOOL_DEFINITIONS:
-        raw = tables.get(definition.name)
-        updated = _override(definition, raw) if isinstance(raw, dict) else definition
-        if definition.name in disabled:
-            updated = replace(updated, enabled=False)
-        tools.append(updated)
-        seen.add(definition.name)
-
     for name, raw in sorted(tables.items()):
         if not isinstance(name, str) or name in seen or not _TOOL_NAME_RE.fullmatch(name):
             continue
@@ -229,6 +215,36 @@ def parse_tool_definitions(section: dict[str, Any]) -> tuple[ToolDefinition, ...
         if name in disabled:
             custom = replace(custom, enabled=False)
         tools.append(custom)
+    return tools
+
+
+def parse_tool_definitions(section: dict[str, Any]) -> tuple[ToolDefinition, ...]:
+    """Build validated tool definitions from the ``[thirdparty]`` section.
+
+    Built-in tools are overridden by matching ``[thirdparty.tools.<name>]``
+    tables and custom tools can be added the same way.  Malformed entries are
+    ignored so a partial configuration never breaks a command.
+
+    Args:
+        section: Parsed ``[thirdparty]`` TOML mapping.
+
+    Returns:
+        Ordered tuple of validated tool definitions.
+    """
+    raw_tools = section.get("tools")
+    tables = raw_tools if isinstance(raw_tools, dict) else {}
+    disabled = _disabled_tool_names(section)
+
+    tools: list[ToolDefinition] = []
+    seen: set[str] = set()
+    for definition in DEFAULT_TOOL_DEFINITIONS:
+        raw = tables.get(definition.name)
+        updated = _override(definition, raw) if isinstance(raw, dict) else definition
+        if definition.name in disabled:
+            updated = replace(updated, enabled=False)
+        tools.append(updated)
+        seen.add(definition.name)
+    tools.extend(_custom_tool_definitions(tables, disabled, seen))
     return tuple(tools)
 
 

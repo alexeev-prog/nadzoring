@@ -25,6 +25,9 @@ from nadzoring.utils.storage import atomic_write_text
 _TOOL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _PRESET_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$")
 _DESCRIPTION_LIMIT: int = 300
+_MAX_BINARY_LENGTH: int = 512
+_CONTROL_CHAR_LIMIT: int = 32
+_CONFIG_FILE_MODE: int = 0o600
 
 
 def _unescape(value: str) -> str:
@@ -99,7 +102,7 @@ def _validate_tool_binary(raw: dict[str, Any], name: str) -> str:
     if not isinstance(binary, str) or not binary.strip() or "\x00" in binary:
         raise ValueError(f"Tool {name} binary must be a non-empty string")
     binary = binary.strip()
-    if len(binary) > 512:
+    if len(binary) > _MAX_BINARY_LENGTH:
         raise ValueError(f"Tool {name} binary is too long")
     return binary
 
@@ -110,7 +113,8 @@ def _validate_tool_description(raw: dict[str, Any], name: str) -> str:
     if not isinstance(description, str):
         raise TypeError(f"Tool {name} description must be a string")
     description = description.strip()
-    if len(description) > _DESCRIPTION_LIMIT or any(ord(ch) < 32 and ch != "\t" for ch in description):
+    has_control_char = any(ord(char) < _CONTROL_CHAR_LIMIT and char != "\t" for char in description)
+    if len(description) > _DESCRIPTION_LIMIT or has_control_char:
         raise ValueError(f"Tool {name} description is invalid")
     return description
 
@@ -168,6 +172,17 @@ def _validate_tool(raw: Any, position: int) -> dict[str, Any]:
     }
 
 
+def _validate_default_timeout(payload: dict[str, Any]) -> float:
+    """Validate the editor's default timeout value."""
+    timeout_raw = payload.get("default_timeout", DEFAULT_THIRD_PARTY_TIMEOUT)
+    if isinstance(timeout_raw, bool) or not isinstance(timeout_raw, int | float):
+        raise TypeError("default_timeout must be a number")
+    timeout = float(timeout_raw)
+    if not math.isfinite(timeout) or not 0 < timeout <= MAX_THIRD_PARTY_TIMEOUT:
+        raise ValueError(f"default_timeout must be between 0 and {MAX_THIRD_PARTY_TIMEOUT:g}")
+    return timeout
+
+
 def validate_editor_payload(payload: Any) -> tuple[list[dict[str, Any]], float]:
     """Validate an editor save payload and return clean tools and timeout."""
     if not isinstance(payload, dict):
@@ -180,12 +195,7 @@ def validate_editor_payload(payload: Any) -> tuple[list[dict[str, Any]], float]:
         raise TypeError("'tools' must be a list")
     if len(tools_raw) > 100:
         raise ValueError("At most 100 third-party tools are supported")
-    timeout_raw = payload.get("default_timeout", DEFAULT_THIRD_PARTY_TIMEOUT)
-    if isinstance(timeout_raw, bool) or not isinstance(timeout_raw, int | float):
-        raise TypeError("default_timeout must be a number")
-    timeout = float(timeout_raw)
-    if not math.isfinite(timeout) or not 0 < timeout <= MAX_THIRD_PARTY_TIMEOUT:
-        raise ValueError(f"default_timeout must be between 0 and {MAX_THIRD_PARTY_TIMEOUT:g}")
+    timeout = _validate_default_timeout(payload)
     tools: list[dict[str, Any]] = []
     seen: set[str] = set()
     for position, raw in enumerate(tools_raw, start=1):
@@ -211,7 +221,8 @@ def render_thirdparty_section(tools: list[dict[str, Any]], default_timeout: floa
         ])
         if tool["description"]:
             lines.append(f"description = {_unescape(tool['description'])}")
-        lines.append(f"enabled = {'true' if tool['enabled'] else 'false'}")
+        enabled_value = "true" if tool["enabled"] else "false"
+        lines.append(f"enabled = {enabled_value}")
         if tool["args"]:
             lines.append(f"args = {json.dumps(tool['args'], ensure_ascii=False)}")
         if tool["allowed_args"]:
@@ -224,7 +235,7 @@ def render_thirdparty_section(tools: list[dict[str, Any]], default_timeout: floa
             lines.extend(["", f"[thirdparty.tools.{_key(tool['name'])}.presets]"])
             for preset_name, args in tool["presets"].items():
                 lines.append(f"{_key(preset_name)} = {json.dumps(args, ensure_ascii=False)}")
-    return "\n".join(lines) + "\n"
+    return "{}\n".format("\n".join(lines))
 
 
 def replace_thirdparty_section(existing: str, section: str) -> str:
@@ -247,12 +258,12 @@ def replace_thirdparty_section(existing: str, section: str) -> str:
 def save_editor_payload(payload: Any, *, config_path: str | Path | None = None) -> dict[str, Any]:
     """Validate, merge and atomically persist third-party editor changes."""
     tools, default_timeout = validate_editor_payload(payload)
-    destination = Path(config_path).expanduser() if config_path is not None else resolve_config_path()
+    destination = resolve_config_path() if config_path is None else Path(config_path).expanduser()
     try:
         existing = destination.read_text(encoding="utf-8")
     except FileNotFoundError:
         existing = ""
     section = render_thirdparty_section(tools, default_timeout)
     text = replace_thirdparty_section(existing, section)
-    atomic_write_text(destination, text, mode=0o600)
+    atomic_write_text(destination, text, mode=_CONFIG_FILE_MODE)
     return {"tools": tools, "default_timeout": default_timeout, "config_file": str(destination)}

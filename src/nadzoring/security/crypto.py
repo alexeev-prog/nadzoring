@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import socket
 import ssl
+from collections.abc import Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from types import MappingProxyType
 from typing import Any
 
 from cryptography import x509
@@ -17,7 +19,9 @@ from nadzoring.config import SUPPORTED_HASHES, NadzoringConfig
 from nadzoring.utils.timeout import TimeoutConfig, timeout_context
 
 _STRONG_CIPHERS: str = "ECDHE+AESGCM:ECDHE+CHACHA20:DHE+AESGCM:!aNULL:!MD5:!RC4:!3DES:!DSS"
-_TLS_VERSIONS: dict[str, str] = {"TLSv1.2": "1.2", "TLSv1.3": "1.3"}
+_TLS_VERSIONS: Mapping[str, str] = MappingProxyType({"TLSv1.2": "1.2", "TLSv1.3": "1.3"})
+_MIN_EC_KEY_BITS: int = 256
+_SECONDS_PER_DAY: int = 86400
 
 
 @dataclass(frozen=True)
@@ -87,7 +91,7 @@ def _key_details(public_key: object) -> tuple[str, int]:
     if isinstance(public_key, ec.EllipticCurvePublicKey):
         return "EC", public_key.curve.key_size
     if isinstance(public_key, ed25519.Ed25519PublicKey):
-        return "Ed25519", 256
+        return "Ed25519", _MIN_EC_KEY_BITS
     if isinstance(public_key, ed448.Ed448PublicKey):
         return "Ed448", 448
     raise TypeError("Unsupported certificate public key type")
@@ -98,7 +102,7 @@ def _key_compliant(algorithm: str, bits: int, min_bits: int) -> bool:
     if algorithm in {"RSA", "DSA"}:
         return bits >= min_bits
     if algorithm == "EC":
-        return bits >= 256
+        return bits >= _MIN_EC_KEY_BITS
     return algorithm in {"Ed25519", "Ed448"}
 
 
@@ -124,7 +128,12 @@ def _hostname_matches(hostname: str, certificate: x509.Certificate) -> bool:
         pattern = raw_name.strip().lower().rstrip(".")
         if target == pattern:
             return True
-        if pattern.startswith("*.") and "." in target and target.split(".", 1)[1] == pattern[2:]:
+        wildcard_match = (
+            pattern.startswith("*.")
+            and "." in target
+            and target.split(".", 1)[1] == pattern[2:]
+        )
+        if wildcard_match:
             return True
     return False
 
@@ -150,7 +159,7 @@ def _assess_loaded_certificate(
     current = now or datetime.now(UTC)
     algorithm, bits = _key_details(certificate.public_key())
     signature_algorithm = certificate.signature_hash_algorithm
-    hash_name = signature_algorithm.name.lower() if signature_algorithm is not None else "eddsa"
+    hash_name = "eddsa" if signature_algorithm is None else signature_algorithm.name.lower()
     not_before = _cert_time(certificate, "not_valid_before_utc", "not_valid_before")
     not_after = _cert_time(certificate, "not_valid_after_utc", "not_valid_after")
     key_ok = _key_compliant(algorithm, bits, effective.min_key_bits)
@@ -171,7 +180,7 @@ def _assess_loaded_certificate(
         "serial": format(certificate.serial_number, "x"),
         "not_before": not_before.isoformat(),
         "not_after": not_after.isoformat(),
-        "days_remaining": int((not_after - current).total_seconds() // 86400),
+        "days_remaining": int((not_after - current).total_seconds() // _SECONDS_PER_DAY),
         "signature_algorithm": hash_name,
         "public_key": {"algorithm": algorithm, "bits": bits},
         "hostname": hostname,

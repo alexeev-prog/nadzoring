@@ -10,12 +10,11 @@ from __future__ import annotations
 import math
 import re
 import string
-from re import Pattern
-from typing import Any
+from typing import Any, NamedTuple
 
 from nadzoring._native import dispatch
 
-_COMMON_PASSWORDS: frozenset[str] = frozenset({
+_COMMON_PASSWORDS: frozenset[str] = frozenset((
     "123456",
     "123456789",
     "111111",
@@ -41,9 +40,9 @@ _COMMON_PASSWORDS: frozenset[str] = frozenset({
     "zaq12wsx",
     "passw0rd",
     "p@ssw0rd",
-})
+))
 
-_HASH_PATTERNS: tuple[tuple[str, Pattern[str]], ...] = (
+_HASH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("bcrypt", re.compile(r"^\$2[aby]?\$[0-9]{2}\$[./A-Za-z0-9]{53}$")),
     ("sha512-crypt", re.compile(r"^\$6\$[./A-Za-z0-9]{0,16}\$[./A-Za-z0-9]{86,}$")),
     ("sha256-crypt", re.compile(r"^\$5\$[./A-Za-z0-9]{0,16}\$[./A-Za-z0-9]{43,}$")),
@@ -63,6 +62,25 @@ _SEQUENCES: tuple[str, ...] = (
 )
 
 _GUESSES_PER_SECOND: float = 1e10
+_MAX_ESTIMATED_SECONDS: float = 1e308
+_ENTROPY_SCALE: int = 80
+_RECOMMENDED_LENGTH: int = 12
+_UNIQUE_PENALTY: int = 20
+_SINGLE_CLASS_POOL: int = 26
+_SINGLE_CLASS_PENALTY: int = 15
+_VERY_STRONG_SCORE: int = 80
+_MEDIUM_SCORE: int = 35
+
+
+class _PasswordMetrics(NamedTuple):
+    """Raw password metrics returned by the fallback implementation."""
+
+    length: int
+    pool: int
+    common: bool
+    too_few_unique: bool
+    repeated_run: bool
+    sequence_penalty: int
 
 
 def _identify_hash_python(value: str) -> str | None:
@@ -87,15 +105,19 @@ def identify_hash(value: str) -> str | None:
 
 def _charset_size(password: str) -> int:
     """Estimate the character pool used by a password."""
+    lower_pool = 26
+    upper_pool = 26
+    digit_pool = 10
+    other_pool = 33
     size = 0
     if re.search(r"[a-z]", password):
-        size += 26
+        size += lower_pool
     if re.search(r"[A-Z]", password):
-        size += 26
+        size += upper_pool
     if re.search(r"\d", password):
-        size += 10
+        size += digit_pool
     if re.search(r"[^A-Za-z0-9]", password):
-        size += 33
+        size += other_pool
     return max(size, 1)
 
 
@@ -105,24 +127,26 @@ def _sequence_penalty(password: str) -> int:
     penalty = 0
     for sequence in _SEQUENCES:
         for length in (5, 4, 3):
-            for index in range(len(sequence) - length + 1):
-                if sequence[index : index + length] in lowered:
-                    penalty += 10
-                    break
-            else:
-                continue
-            break
+            has_match = any(
+                sequence[index : index + length] in lowered
+                for index in range(len(sequence) - length + 1)
+            )
+            if has_match:
+                penalty += 10
+                break
     return penalty
 
 
 def _estimate_seconds(pool: int, length: int) -> float:
     """Estimate brute-force time without building huge integer powers."""
+    max_log_seconds = 308
+    log_base = 10.0
     if length == 0:
-        return 0.0
+        return 0
     log_seconds = length * math.log10(pool) - math.log10(_GUESSES_PER_SECOND) - math.log10(2)
-    if log_seconds >= 308:
-        return 1e308
-    return float(10.0**log_seconds)
+    if log_seconds >= max_log_seconds:
+        return _MAX_ESTIMATED_SECONDS
+    return float(log_base**log_seconds)
 
 
 def _password_metrics_python(password: str) -> tuple[int, int, bool, bool, bool, int]:
@@ -133,7 +157,7 @@ def _password_metrics_python(password: str) -> tuple[int, int, bool, bool, bool,
     too_few_unique = len(set(password)) <= max(2, length // 3)
     repeated_run = bool(re.search(r"(.)\1{2,}", password))
     sequence_penalty = _sequence_penalty(password)
-    return length, pool, common, too_few_unique, repeated_run, sequence_penalty
+    return _PasswordMetrics(length, pool, common, too_few_unique, repeated_run, sequence_penalty)
 
 
 def _password_strength(password: str) -> dict[str, Any]:
@@ -143,34 +167,34 @@ def _password_strength(password: str) -> dict[str, Any]:
         _password_metrics_python,
         password,
     )
-    entropy = round(length * math.log2(pool), 2) if length else 0.0
-    score = min(100, round(entropy / 80 * 100))
+    entropy = round(length * math.log2(pool), 2) if length else 0
+    score = min(100, round(entropy / _ENTROPY_SCALE * 100))
 
     issues: list[str] = []
     if common:
         score = min(score, 5)
         issues.append("Password is in a common-password list")
-    if length < 12:
+    if length < _RECOMMENDED_LENGTH:
         issues.append("Shorter than 12 characters")
         score = min(score, 60)
     if too_few_unique:
         issues.append("Too few unique characters")
-        score = max(0, score - 20)
+        score = max(0, score - _UNIQUE_PENALTY)
     if repeated_run:
         issues.append("Contains a repeated character run")
         score = max(0, score - 10)
     if sequence_penalty:
         issues.append("Contains a predictable sequence")
         score = max(0, score - sequence_penalty)
-    if pool < 26:
+    if pool < _SINGLE_CLASS_POOL:
         issues.append("Uses a single character class")
-        score = max(0, score - 15)
+        score = max(0, score - _SINGLE_CLASS_PENALTY)
 
-    if score >= 80:
+    if score >= _VERY_STRONG_SCORE:
         label = "very strong"
     elif score >= 60:
         label = "strong"
-    elif score >= 35:
+    elif score >= _MEDIUM_SCORE:
         label = "medium"
     else:
         label = "weak"
@@ -208,8 +232,8 @@ def analyze_secret(value: str) -> dict[str, Any]:
             "label": "empty",
             "length": 0,
             "charset_size": 0,
-            "entropy_bits": 0.0,
-            "estimated_seconds": 0.0,
+            "entropy_bits": 0,
+            "estimated_seconds": 0,
             "issues": ["Input is empty"],
         }
 
@@ -222,8 +246,8 @@ def analyze_secret(value: str) -> dict[str, Any]:
             "label": "unknown",
             "length": len(value),
             "charset_size": 0,
-            "entropy_bits": 0.0,
-            "estimated_seconds": 0.0,
+            "entropy_bits": 0,
+            "estimated_seconds": 0,
             "issues": [
                 "Hash input detected: the strength of the original password cannot be estimated from a digest",
             ],
@@ -245,8 +269,8 @@ def password_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
         {"metric": "label", "value": report.get("label", "")},
         {"metric": "score", "value": report.get("score", 0)},
         {"metric": "length", "value": report.get("length", 0)},
-        {"metric": "entropy_bits", "value": report.get("entropy_bits", 0.0)},
-        {"metric": "estimated_seconds", "value": report.get("estimated_seconds", 0.0)},
+        {"metric": "entropy_bits", "value": report.get("entropy_bits", 0)},
+        {"metric": "estimated_seconds", "value": report.get("estimated_seconds", 0)},
     ]
     if report.get("hash_type"):
         rows.append({"metric": "hash_type", "value": report["hash_type"]})

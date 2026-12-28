@@ -38,6 +38,12 @@ PARTICIPANT_NAMES: tuple[str, ...] = (
 )
 _MAX_NAME_LENGTH: int = 32
 _MAX_MESSAGE_LENGTH: int = 500
+_MIN_PRINTABLE_CODE: int = 32
+_RSA_KEY_SIZE: int = 2048
+_ENCRYPTED_PREVIEW_LENGTH: int = 40
+_PUBLIC_KEY_PREVIEW_LENGTH: int = 96
+_SIGNATURE_PREVIEW_LENGTH: int = 56
+_FINGERPRINT_LENGTH: int = 16
 
 
 def random_participants(count: int = 2) -> list[str]:
@@ -62,7 +68,7 @@ def _participant_names(participants: list[str] | None) -> list[str]:
         name = raw.strip()
         if not name:
             raise ValueError("Participant names must not be empty")
-        if len(name) > _MAX_NAME_LENGTH or any(ord(char) < 32 for char in name):
+        if len(name) > _MAX_NAME_LENGTH or any(ord(char) < _MIN_PRINTABLE_CODE for char in name):
             raise ValueError(f"Participant names must be 1-{_MAX_NAME_LENGTH} printable characters")
         names.append(name)
     if names[0].casefold() == names[1].casefold():
@@ -84,7 +90,274 @@ def _message_value(message: str) -> str:
 
 def _preview(token: str, limit: int = 72) -> str:
     """Return a shortened token preview for display."""
-    return token if len(token) <= limit else f"{token[:limit]}…"
+    short = token[:limit]
+    return token if len(token) <= limit else f"{short}…"
+
+
+class _CryptoWorkflow:
+    """Stateful executor for one cryptographic workflow scenario."""
+
+    def __init__(self, alice_name: str, bob_name: str, text: str, hash_algorithm: str) -> None:
+        self._alice_name = alice_name
+        self._bob_name = bob_name
+        self._text = text
+        self._hash_algorithm = hash_algorithm
+        self._nodes: list[dict[str, Any]] = []
+        self._chart: list[dict[str, Any]] = []
+        self._alice_keys: dict[str, Any] = {}
+        self._bob_keys: dict[str, Any] = {}
+        self._encrypted: dict[str, str] = {}
+        self._signed: dict[str, str] = {}
+        self._verified = False
+
+    def record(
+        self,
+        node_id: str,
+        actor: str,
+        kind: str,
+        label: str,
+        detail_fn: Callable[[], tuple[str, dict[str, Any]]],
+        *,
+        label_key: str,
+        label_params: dict[str, Any] | None = None,
+        detail_key: str,
+    ) -> None:
+        """Run one workflow step and record its node and chart point."""
+        started = perf_counter()
+        detail, detail_params = detail_fn()
+        duration = round((perf_counter() - started) * 1000, 3)
+        params = label_params or {}
+        self._nodes.append({
+            "id": node_id,
+            "actor": actor,
+            "kind": kind,
+            "label": label,
+            "label_key": label_key,
+            "label_params": params,
+            "status": "ok",
+            "duration_ms": duration,
+            "detail": detail,
+            "detail_key": detail_key,
+            "detail_params": detail_params,
+        })
+        self._chart.append({
+            "id": node_id,
+            "actor": actor,
+            "kind": kind,
+            "label": label,
+            "label_key": label_key,
+            "label_params": params,
+            "duration_ms": duration,
+        })
+
+    def keygen_alice(self) -> tuple[str, dict[str, Any]]:
+        """Generate Alice's Ed25519 signing key pair."""
+        pair = generate_keypair("ed25519")
+        self._alice_keys.update(pair)
+        return "Ed25519 signing key", {"algorithm": "Ed25519"}
+
+    def keygen_bob(self) -> tuple[str, dict[str, Any]]:
+        """Generate Bob's RSA encryption key pair."""
+        pair = generate_keypair("rsa", key_size=_RSA_KEY_SIZE)
+        self._bob_keys.update(pair)
+        return "RSA-2048 OAEP encryption key", {"algorithm": "RSA-2048 OAEP"}
+
+    def encrypt_message(self) -> tuple[str, dict[str, Any]]:
+        """Encrypt the scenario message for Bob."""
+        token = asymmetric_encrypt(
+            self._text.encode("utf-8"),
+            self._bob_keys["public_key_pem"],
+            hash_algorithm=self._hash_algorithm,
+        )
+        self._encrypted["token"] = token
+        preview = _preview(token, _ENCRYPTED_PREVIEW_LENGTH)
+        length = len(token)
+        label = f"{preview} · {length} симв."
+        return label, {
+            "preview": preview,
+            "length": length,
+        }
+
+    def decrypt_message(self) -> tuple[str, dict[str, Any]]:
+        """Decrypt the ciphertext with Bob's private key."""
+        data = asymmetric_decrypt(self._encrypted["token"], self._bob_keys["private_key_pem"])
+        byte_count = len(data)
+        return f"Расшифровано {byte_count} байт", {"bytes": byte_count}
+
+    def sign_message(self) -> tuple[str, dict[str, Any]]:
+        """Sign the scenario message with Alice's private key."""
+        signature = sign_data(self._text.encode("utf-8"), self._alice_keys["private_key_pem"])
+        self._signed["signature"] = signature
+        length = len(signature)
+        label = f"Ed25519 · {length} симв."
+        return label, {"algorithm": "Ed25519", "length": length}
+
+    def verify_message(self) -> tuple[str, dict[str, Any]]:
+        """Verify the signature with Alice's public key."""
+        self._verified = verify_signature(
+            self._text.encode("utf-8"),
+            self._signed["signature"],
+            self._alice_keys["public_key_pem"],
+        )
+        label = "Подпись подтверждена" if self._verified else "Подпись не подтверждена"
+        return label, {"verified": self._verified}
+
+    def register_steps(self) -> None:
+        """Execute and record all workflow steps in order."""
+        self.record(
+            "keygen-alice",
+            "alice",
+            "keygen",
+            f"{self._alice_name}: ключи подписи",
+            self.keygen_alice,
+            label_key="crypto.node.keygen_signing",
+            label_params={"name": self._alice_name},
+            detail_key="crypto.detail.signing_key",
+        )
+        self.record(
+            "keygen-bob",
+            "bob",
+            "keygen",
+            f"{self._bob_name}: ключи шифрования",
+            self.keygen_bob,
+            label_key="crypto.node.keygen_encryption",
+            label_params={"name": self._bob_name},
+            detail_key="crypto.detail.encryption_key",
+        )
+        self.record(
+            "encrypt",
+            "alice",
+            "encrypt",
+            "Шифрование сообщения",
+            self.encrypt_message,
+            label_key="crypto.node.encrypt",
+            detail_key="crypto.detail.ciphertext",
+        )
+        self.record(
+            "decrypt",
+            "bob",
+            "decrypt",
+            "Расшифровка сообщения",
+            self.decrypt_message,
+            label_key="crypto.node.decrypt",
+            detail_key="crypto.detail.decrypted",
+        )
+        self.record(
+            "sign",
+            "alice",
+            "sign",
+            "Цифровая подпись",
+            self.sign_message,
+            label_key="crypto.node.sign",
+            detail_key="crypto.detail.signature",
+        )
+        self.record(
+            "verify",
+            "bob",
+            "verify",
+            "Проверка подписи",
+            self.verify_message,
+            label_key="crypto.node.verify",
+            detail_key="crypto.detail.verification",
+        )
+
+    def result(self) -> dict[str, Any]:
+        """Return the complete workflow result document."""
+        alice_fingerprint = hashlib.sha256(
+            self._alice_keys["public_key_pem"].encode("utf-8")
+        ).hexdigest()[:_FINGERPRINT_LENGTH]
+        bob_fingerprint = hashlib.sha256(
+            self._bob_keys["public_key_pem"].encode("utf-8")
+        ).hexdigest()[:_FINGERPRINT_LENGTH]
+        edges = [
+            {
+                "from": "keygen-alice",
+                "to": "sign",
+                "label": "private key",
+                "label_key": "crypto.edge.signing_secret",
+            },
+            {
+                "from": "keygen-alice",
+                "to": "verify",
+                "label": "public key",
+                "label_key": "crypto.edge.signing_public_key",
+            },
+            {
+                "from": "keygen-bob",
+                "to": "encrypt",
+                "label": "public key",
+                "label_key": "crypto.edge.encryption_public_key",
+            },
+            {
+                "from": "encrypt",
+                "to": "decrypt",
+                "label": "nzasym:v1 token",
+                "label_key": "crypto.edge.token",
+            },
+            {
+                "from": "sign",
+                "to": "verify",
+                "label": "signature",
+                "label_key": "crypto.edge.signature",
+            },
+            {
+                "from": "decrypt",
+                "to": "verify",
+                "label": "message",
+                "label_key": "crypto.edge.message",
+            },
+        ]
+        return {
+            "ok": True,
+            "title": f"{self._alice_name} → {self._bob_name}",
+            "generated_at": utc_now(),
+            "participants": [
+                {
+                    "id": "alice",
+                    "name": self._alice_name,
+                    "role": "Отправитель",
+                    "role_key": "crypto.role.sender",
+                    "algorithm": "Ed25519",
+                    "fingerprint": alice_fingerprint,
+                    "public_key_preview": _preview(
+                        self._alice_keys["public_key_pem"],
+                        _PUBLIC_KEY_PREVIEW_LENGTH,
+                    ),
+                },
+                {
+                    "id": "bob",
+                    "name": self._bob_name,
+                    "role": "Получатель",
+                    "role_key": "crypto.role.recipient",
+                    "algorithm": "RSA-2048 + AES-256-GCM",
+                    "fingerprint": bob_fingerprint,
+                    "public_key_preview": _preview(
+                        self._bob_keys["public_key_pem"],
+                        _PUBLIC_KEY_PREVIEW_LENGTH,
+                    ),
+                },
+            ],
+            "nodes": self._nodes,
+            "edges": edges,
+            "chart": self._chart,
+            "preview": {
+                "message": self._text,
+                "hash_algorithm": self._hash_algorithm,
+                "ciphertext_preview": _preview(
+                    self._encrypted["token"],
+                    _PUBLIC_KEY_PREVIEW_LENGTH,
+                ),
+                "ciphertext_length": len(self._encrypted["token"]),
+                "decrypted": self._text,
+                "signature_preview": _preview(
+                    self._signed["signature"],
+                    _SIGNATURE_PREVIEW_LENGTH,
+                ),
+                "signature_algorithm": "Ed25519",
+                "verified": self._verified,
+            },
+            "total_duration_ms": round(sum(float(item["duration_ms"]) for item in self._chart), 3),
+        }
 
 
 def run_crypto_workflow(
@@ -113,228 +386,6 @@ def run_crypto_workflow(
     names = _participant_names(participants)
     text = _message_value(message)
     alice_name, bob_name = names
-    nodes: list[dict[str, Any]] = []
-    chart: list[dict[str, Any]] = []
-
-    def record(
-        node_id: str,
-        actor: str,
-        kind: str,
-        label: str,
-        detail_fn: Callable[[], tuple[str, dict[str, Any]]],
-        *,
-        label_key: str,
-        label_params: dict[str, Any] | None = None,
-        detail_key: str,
-    ) -> None:
-        started = perf_counter()
-        detail, detail_params = detail_fn()
-        duration = round((perf_counter() - started) * 1000, 3)
-        params = label_params or {}
-        nodes.append({
-            "id": node_id,
-            "actor": actor,
-            "kind": kind,
-            "label": label,
-            "label_key": label_key,
-            "label_params": params,
-            "status": "ok",
-            "duration_ms": duration,
-            "detail": detail,
-            "detail_key": detail_key,
-            "detail_params": detail_params,
-        })
-        chart.append({
-            "id": node_id,
-            "actor": actor,
-            "kind": kind,
-            "label": label,
-            "label_key": label_key,
-            "label_params": params,
-            "duration_ms": duration,
-        })
-
-    alice_keys: dict[str, Any] = {}
-
-    def alice_keygen() -> tuple[str, dict[str, Any]]:
-        pair = generate_keypair("ed25519")
-        alice_keys.update(pair)
-        return "Ed25519 signing key", {"algorithm": "Ed25519"}
-
-    record(
-        "keygen-alice",
-        "alice",
-        "keygen",
-        f"{alice_name}: ключи подписи",
-        alice_keygen,
-        label_key="crypto.node.keygen_signing",
-        label_params={"name": alice_name},
-        detail_key="crypto.detail.signing_key",
-    )
-    bob_keys: dict[str, Any] = {}
-
-    def bob_keygen() -> tuple[str, dict[str, Any]]:
-        pair = generate_keypair("rsa", key_size=2048)
-        bob_keys.update(pair)
-        return "RSA-2048 OAEP encryption key", {"algorithm": "RSA-2048 OAEP"}
-
-    record(
-        "keygen-bob",
-        "bob",
-        "keygen",
-        f"{bob_name}: ключи шифрования",
-        bob_keygen,
-        label_key="crypto.node.keygen_encryption",
-        label_params={"name": bob_name},
-        detail_key="crypto.detail.encryption_key",
-    )
-    encrypted: dict[str, str] = {}
-
-    def encrypt_message() -> tuple[str, dict[str, Any]]:
-        token = asymmetric_encrypt(text.encode("utf-8"), bob_keys["public_key_pem"], hash_algorithm=hash_algorithm)
-        encrypted["token"] = token
-        return f"{_preview(token, 40)} · {len(token)} симв.", {
-            "preview": _preview(token, 40),
-            "length": len(token),
-        }
-
-    record(
-        "encrypt",
-        "alice",
-        "encrypt",
-        "Шифрование сообщения",
-        encrypt_message,
-        label_key="crypto.node.encrypt",
-        detail_key="crypto.detail.ciphertext",
-    )
-
-    def decrypt_message() -> tuple[str, dict[str, Any]]:
-        data = asymmetric_decrypt(encrypted["token"], bob_keys["private_key_pem"])
-        return f"Расшифровано {len(data)} байт", {"bytes": len(data)}
-
-    record(
-        "decrypt",
-        "bob",
-        "decrypt",
-        "Расшифровка сообщения",
-        decrypt_message,
-        label_key="crypto.node.decrypt",
-        detail_key="crypto.detail.decrypted",
-    )
-    signed: dict[str, str] = {}
-
-    def sign_message() -> tuple[str, dict[str, Any]]:
-        signature = sign_data(text.encode("utf-8"), alice_keys["private_key_pem"])
-        signed["signature"] = signature
-        return f"Ed25519 · {len(signature)} симв.", {"algorithm": "Ed25519", "length": len(signature)}
-
-    record(
-        "sign",
-        "alice",
-        "sign",
-        "Цифровая подпись",
-        sign_message,
-        label_key="crypto.node.sign",
-        detail_key="crypto.detail.signature",
-    )
-
-    verified = False
-
-    def verify_message() -> tuple[str, dict[str, Any]]:
-        nonlocal verified
-        verified = verify_signature(
-            text.encode("utf-8"),
-            signed["signature"],
-            alice_keys["public_key_pem"],
-        )
-        return ("Подпись подтверждена" if verified else "Подпись не подтверждена"), {"verified": verified}
-
-    record(
-        "verify",
-        "bob",
-        "verify",
-        "Проверка подписи",
-        verify_message,
-        label_key="crypto.node.verify",
-        detail_key="crypto.detail.verification",
-    )
-
-    alice_fingerprint = hashlib.sha256(alice_keys["public_key_pem"].encode("utf-8")).hexdigest()[:16]
-    bob_fingerprint = hashlib.sha256(bob_keys["public_key_pem"].encode("utf-8")).hexdigest()[:16]
-    edges = [
-        {
-            "from": "keygen-alice",
-            "to": "sign",
-            "label": "private key",
-            "label_key": "crypto.edge.signing_secret",
-        },
-        {
-            "from": "keygen-alice",
-            "to": "verify",
-            "label": "public key",
-            "label_key": "crypto.edge.signing_public_key",
-        },
-        {
-            "from": "keygen-bob",
-            "to": "encrypt",
-            "label": "public key",
-            "label_key": "crypto.edge.encryption_public_key",
-        },
-        {
-            "from": "encrypt",
-            "to": "decrypt",
-            "label": "nzasym:v1 token",
-            "label_key": "crypto.edge.token",
-        },
-        {
-            "from": "sign",
-            "to": "verify",
-            "label": "signature",
-            "label_key": "crypto.edge.signature",
-        },
-        {
-            "from": "decrypt",
-            "to": "verify",
-            "label": "message",
-            "label_key": "crypto.edge.message",
-        },
-    ]
-    return {
-        "ok": True,
-        "title": f"{alice_name} → {bob_name}",
-        "generated_at": utc_now(),
-        "participants": [
-            {
-                "id": "alice",
-                "name": alice_name,
-                "role": "Отправитель",
-                "role_key": "crypto.role.sender",
-                "algorithm": "Ed25519",
-                "fingerprint": alice_fingerprint,
-                "public_key_preview": _preview(alice_keys["public_key_pem"], 96),
-            },
-            {
-                "id": "bob",
-                "name": bob_name,
-                "role": "Получатель",
-                "role_key": "crypto.role.recipient",
-                "algorithm": "RSA-2048 + AES-256-GCM",
-                "fingerprint": bob_fingerprint,
-                "public_key_preview": _preview(bob_keys["public_key_pem"], 96),
-            },
-        ],
-        "nodes": nodes,
-        "edges": edges,
-        "chart": chart,
-        "preview": {
-            "message": text,
-            "hash_algorithm": hash_algorithm,
-            "ciphertext_preview": _preview(encrypted["token"], 96),
-            "ciphertext_length": len(encrypted["token"]),
-            "decrypted": text,
-            "signature_preview": _preview(signed["signature"], 56),
-            "signature_algorithm": "Ed25519",
-            "verified": verified,
-        },
-        "total_duration_ms": round(sum(float(item["duration_ms"]) for item in chart), 3),
-    }
+    workflow = _CryptoWorkflow(alice_name, bob_name, text, hash_algorithm)
+    workflow.register_steps()
+    return workflow.result()

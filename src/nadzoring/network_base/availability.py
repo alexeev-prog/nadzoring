@@ -10,6 +10,8 @@ from nadzoring.history import filter_history, utc_now
 from nadzoring.network_base.http_ping import http_ping
 from nadzoring.utils.timeout import TimeoutConfig
 
+_HTTP_SERVER_ERROR_THRESHOLD = 500
+
 
 def _resolve(target: str) -> str | None:
     """Resolve a hostname to IPv4, returning ``None`` on failure."""
@@ -32,7 +34,7 @@ def _probe_url(url: str, config: TimeoutConfig) -> dict[str, Any]:
             "error": result.error,
         }
     code = result.status_code or 0
-    status = "up" if code < 500 else "degraded"
+    status = "up" if code < _HTTP_SERVER_ERROR_THRESHOLD else "degraded"
     return {
         "scheme": urlparse(url).scheme,
         "status": status,
@@ -125,5 +127,5 @@ def availability_history(
     successes = sum(1 for record in filtered if record.get("status") in {"up", "degraded"})
     return {
         "samples": len(filtered),
-        "uptime_pct": round(successes / len(filtered) * 100, 1) if filtered else 0.0,
+        "uptime_pct": round(successes / len(filtered) * 100, 1) if filtered else float(0),
     }

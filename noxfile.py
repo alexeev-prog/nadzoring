@@ -32,6 +32,13 @@ def lint(session):
 
 
 @nox.session(venv_backend="uv")
+def wps(session):
+    """Run wemake-python-styleguide linter."""
+    session.run_always("uv", "sync", "--all-groups", external=True)
+    session.run("uv", "run", "flake8", "--config", "setup.cfg", "src/nadzoring/")
+
+
+@nox.session(venv_backend="uv")
 def mypy_typing(session):
     """Run mypy type checking."""
     session.run_always("uv", "sync", "--all-groups", external=True)

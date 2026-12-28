@@ -11,8 +11,10 @@ from __future__ import annotations
 import json
 import math
 import secrets
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from nadzoring.history import Observation, utc_now
@@ -39,8 +41,17 @@ WIDGET_INTERVAL_MAX: int = 3600
 MAX_WIDGETS: int = 50
 _MAX_TITLE: int = 80
 _MAX_GROUP: int = 40
+_CONTROL_CHAR_LIMIT: int = 32
+_DEFAULT_INTERVAL_SECONDS: int = 30
+_MAX_WIDGET_ID: int = 64
+_WIDGET_FILE_MODE: int = 0o600
+_KIND_LIMIT: int = 32
+_HTTP_OK_MIN: int = 200
+_HTTP_REDIRECT_MAX: int = 400
+_HTTP_CLIENT_ERROR_MAX: int = 500
+_MISSING: object = object()
 
-_STRIP_PARAMS: frozenset[str] = frozenset({
+_STRIP_PARAMS: frozenset[str] = frozenset((
     "cycles",
     "interval",
     "no_history",
@@ -51,14 +62,14 @@ _STRIP_PARAMS: frozenset[str] = frozenset({
     "proxy",
     "quiet",
     "verbose",
-})
-_FORBIDDEN_PARAMS: frozenset[str] = frozenset({
+))
+_FORBIDDEN_PARAMS: frozenset[str] = frozenset((
     "history_file",
     "log_file",
     "webhook_url",
     "config_file",
-})
-_CREATE_FIELDS: frozenset[str] = frozenset({
+))
+_CREATE_FIELDS: frozenset[str] = frozenset((
     "command",
     "values",
     "title",
@@ -66,15 +77,15 @@ _CREATE_FIELDS: frozenset[str] = frozenset({
     "group",
     "enabled",
     "chart_type",
-})
-_UPDATE_FIELDS: frozenset[str] = frozenset({
+))
+_UPDATE_FIELDS: frozenset[str] = frozenset((
     "values",
     "title",
     "interval_seconds",
     "group",
     "enabled",
     "chart_type",
-})
+))
 _TARGET_KEYS: tuple[str, ...] = (
     "url",
     "target",
@@ -105,7 +116,7 @@ _LATENCY_KEYS: tuple[str, ...] = (
     "ttfb_ms",
     "duration_ms",
 )
-_KIND_BY_COMMAND: dict[str, str] = {
+_KIND_BY_COMMAND: Mapping[str, str] = MappingProxyType({
     "network-base http-ping": "http",
     "network-base ping": "ping",
     "network-base latency-trend": "latency",
@@ -113,7 +124,7 @@ _KIND_BY_COMMAND: dict[str, str] = {
     "monitor http": "http",
     "monitor tcp": "tcp",
     "monitor cert": "cert",
-}
+})
 
 
 @dataclass(frozen=True)
@@ -200,7 +211,7 @@ def _string_value(
         return default
     if len(text) > max_length:
         raise ValueError(f"{key} must be at most {max_length} characters")
-    if any(ord(character) < 32 for character in text):
+    if any(ord(character) < _CONTROL_CHAR_LIMIT for character in text):
         raise ValueError(f"{key} contains control characters")
     return text
 
@@ -263,19 +274,9 @@ def _chart_type_value(payload: dict[str, Any], current: str) -> str:
     if not isinstance(value, str):
         raise TypeError("chart_type must be a string")
     if value not in CHART_TYPES:
-        raise ValueError(f"chart_type must be one of: {', '.join(CHART_TYPES)}")
+        chart_types = ", ".join(CHART_TYPES)
+        raise ValueError(f"chart_type must be one of: {chart_types}")
     return value
-
-
-def _group_value(payload: dict[str, Any], current: str) -> str:
-    """Validate a widget group name."""
-    return _string_value(
-        payload,
-        "group",
-        current=current,
-        default=DEFAULT_GROUP,
-        max_length=_MAX_GROUP,
-    )
 
 
 def _widget_values(
@@ -286,20 +287,24 @@ def _widget_values(
     current: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """Validate and clean command values stored on a widget."""
-    if "values" not in payload:
+    raw_value = payload.get("values", _MISSING)
+    if raw_value is _MISSING:
         if current is not None:
             return current
         raw: dict[str, Any] = {}
     else:
-        raw_value = payload["values"]
         if not isinstance(raw_value, dict):
             raise TypeError("'values' must be an object")
         raw = raw_value
-    for key in _FORBIDDEN_PARAMS:
-        value = raw.get(key)
+    for forbidden_key in _FORBIDDEN_PARAMS:
+        value = raw.get(forbidden_key)
         if value not in (None, "", [], False):
-            raise ValueError(f"{key} is not allowed in monitoring widgets")
-    cleaned = {key: value for key, value in raw.items() if key not in _STRIP_PARAMS and key not in _FORBIDDEN_PARAMS}
+            raise ValueError(f"{forbidden_key} is not allowed in monitoring widgets")
+    cleaned = {
+        param_key: value
+        for param_key, value in raw.items()
+        if param_key not in _STRIP_PARAMS and param_key not in _FORBIDDEN_PARAMS
+    }
     return validate_values(entries[command], cleaned)
 
 
@@ -310,26 +315,43 @@ def _parse_fields(
     current: MonitoringWidget | None = None,
 ) -> dict[str, Any]:
     """Validate editable widget fields for create, update and load."""
-    command = current.command if current is not None else _command_value(payload, entries)
-    values = _widget_values(
-        payload,
-        command,
-        entries,
-        current=None if current is None else current.values,
-    )
+    current_title: str | None = None
+    if current is None:
+        command = _command_value(payload, entries)
+        current_values = None
+        interval = _DEFAULT_INTERVAL_SECONDS
+        group = DEFAULT_GROUP
+        enabled = True
+        chart_type = "line"
+    else:
+        command = current.command
+        current_values = current.values
+        current_title = current.title
+        interval = current.interval_seconds
+        group = current.group
+        enabled = current.enabled
+        chart_type = current.chart_type
+    values = _widget_values(payload, command, entries, current=current_values)
+    title_default = _default_title(command, values)
     return {
         "title": _title_value(
             payload,
             command,
             values,
-            current.title if current is not None else _default_title(command, values),
+            title_default if current_title is None else current_title,
         ),
         "command": command,
         "values": values,
-        "interval_seconds": _interval_value(payload, current.interval_seconds if current is not None else 30),
-        "group": _group_value(payload, current.group if current is not None else DEFAULT_GROUP),
-        "enabled": _enabled_value(payload, current=current.enabled if current is not None else True),
-        "chart_type": _chart_type_value(payload, current.chart_type if current is not None else "line"),
+        "interval_seconds": _interval_value(payload, interval),
+        "group": _string_value(
+            payload,
+            "group",
+            current=group,
+            default=DEFAULT_GROUP,
+            max_length=_MAX_GROUP,
+        ),
+        "enabled": _enabled_value(payload, current=enabled),
+        "chart_type": _chart_type_value(payload, chart_type),
     }
 
 
@@ -430,11 +452,12 @@ def load_widgets(
         if (
             not isinstance(widget_id, str)
             or not widget_id
-            or len(widget_id) > 64
+            or len(widget_id) > _MAX_WIDGET_ID
             or widget_id in seen
-            or not isinstance(created_at, str)
-            or not created_at
         ):
+            logger.warning("Skipping malformed monitoring widget entry in %s", destination)
+            continue
+        if not isinstance(created_at, str) or not created_at:
             logger.warning("Skipping malformed monitoring widget entry in %s", destination)
             continue
         try:
@@ -460,7 +483,7 @@ def save_widgets(widgets: list[MonitoringWidget], path: str | Path) -> Path:
     return atomic_write_json(
         Path(path).expanduser(),
         {"version": 1, "widgets": [widget.to_dict() for widget in widgets]},
-        mode=0o600,
+        mode=_WIDGET_FILE_MODE,
     )
 
 
@@ -496,7 +519,18 @@ def reorder_widgets(widgets: list[MonitoringWidget], payload: Any) -> list[Monit
         if not isinstance(widget_id, str) or widget_id not in by_id or widget_id in seen:
             raise ValueError("Layout contains an unknown or duplicate widget id")
         widget = by_id[widget_id]
-        ordered.append(replace(widget, group=_group_value(item, widget.group)))
+        ordered.append(
+            replace(
+                widget,
+                group=_string_value(
+                    item,
+                    "group",
+                    current=widget.group,
+                    default=DEFAULT_GROUP,
+                    max_length=_MAX_GROUP,
+                ),
+            )
+        )
         seen.add(widget_id)
     return ordered
 
@@ -527,7 +561,7 @@ def execution_values(widget: MonitoringWidget, entry: dict[str, Any]) -> dict[st
     if "cycles" in names:
         values["cycles"] = 1
     if "interval" in names:
-        values["interval"] = 0.0
+        values["interval"] = float(0)
     if "no_history" in names:
         values["no_history"] = True
     for key in _FORBIDDEN_PARAMS:
@@ -553,9 +587,9 @@ def _finite_number(value: Any) -> float | None:
 
 def _http_status(code: int) -> str:
     """Map an HTTP status code to an observation status."""
-    if 200 <= code < 400:
+    if _HTTP_OK_MIN <= code < _HTTP_REDIRECT_MAX:
         return "ok"
-    if 400 <= code < 500:
+    if _HTTP_REDIRECT_MAX <= code < _HTTP_CLIENT_ERROR_MAX:
         return "degraded"
     return "down"
 
@@ -612,7 +646,7 @@ def _kind_for_row(row: dict[str, Any], widget: MonitoringWidget) -> str:
     """Return the observation kind for a result row."""
     raw = row.get("kind")
     if isinstance(raw, str) and raw.strip():
-        return raw.strip()[:32]
+        return raw.strip()[:_KIND_LIMIT]
     return _KIND_BY_COMMAND.get(widget.command, "network")
 
 

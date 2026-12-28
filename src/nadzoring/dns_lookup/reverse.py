@@ -20,12 +20,13 @@ Typical usage::
 from logging import Logger
 from time import time
 
-import dns.exception
-import dns.resolver
-import dns.reversename
+from dns import exception as dns_exception
+from dns import resolver as dns_resolver
+from dns import reversename
 from dns.name import Name
 from dns.resolver import Answer, Resolver
 
+from nadzoring.dns_lookup.errors import DNSReverseError
 from nadzoring.dns_lookup.types import ReverseDNSResult
 from nadzoring.dns_lookup.utils import create_resolver
 from nadzoring.logger import get_logger
@@ -111,29 +112,30 @@ def reverse_dns(
         timeout_config = TimeoutConfig()
 
     result: ReverseDNSResult = _make_result(ip_address)
+    error: DNSReverseError | None = None
 
     try:
         resolver: Resolver = create_resolver(nameserver, timeout_config)
-        reverse_name: Name = dns.reversename.from_address(ip_address)
+        reverse_name: Name = reversename.from_address(ip_address)
 
         start_time: float = time()
         answers: Answer = resolver.resolve(reverse_name, "PTR")
-    except dns.resolver.NoAnswer:
-        result["error"] = "No PTR record"
-    except dns.resolver.NXDOMAIN:
-        result["error"] = "No reverse DNS"
-    except dns.exception.Timeout:
-        result["error"] = "Query timeout"
-        logger.debug("Reverse DNS timeout for %s", ip_address)
-    except ValueError:
-        result["error"] = "Invalid IP address"
-        logger.debug("Invalid IP for reverse lookup: %s", ip_address)
+    except (dns_resolver.NoAnswer, dns_resolver.NXDOMAIN) as exc:
+        error = "No reverse DNS" if isinstance(exc, dns_resolver.NXDOMAIN) else "No PTR record"
+    except (dns_exception.Timeout, ValueError) as exc:
+        if isinstance(exc, dns_exception.Timeout):
+            error = "Query timeout"
+            logger.debug("Reverse DNS timeout for %s", ip_address)
+        else:
+            error = "Invalid IP address"
+            logger.debug("Invalid IP for reverse lookup: %s", ip_address)
     except Exception:
-        result["error"] = "Resolver error"
+        error = "Resolver error"
         logger.debug("Reverse DNS failed for %s", ip_address)
     else:
         result["response_time"] = round((time() - start_time) * 1000, 2)
         if answers:
             result["hostname"] = str(answers[0]).rstrip(".")
+    result["error"] = error
 
     return result

@@ -33,7 +33,12 @@ def completion_items(command: click.Group, text: str) -> tuple[list[CompletionIt
     args = split_arg_string(text)
     incomplete = args.pop() if args and not text.endswith((" ", "\t")) else ""
     if args[:1] == ["set"]:
-        choices = ["output"] if len(args) == 1 else _output_choices(command) if args == ["set", "output"] else []
+        if len(args) == 1:
+            choices = ["output"]
+        elif args == ["set", "output"]:
+            choices = _output_choices(command)
+        else:
+            choices = []
         return [CompletionItem(value) for value in choices if value.startswith(incomplete)], incomplete
     if args[:1] == ["help"]:
         args = args[1:]
@@ -54,6 +59,7 @@ def _output_choices(command: click.Command) -> list[str]:
             return list(param.type.choices)
     if isinstance(command, click.Group):
         for child in command.commands.values():
-            if choices := _output_choices(child):
+            choices = _output_choices(child)
+            if choices:
                 return choices
     return []

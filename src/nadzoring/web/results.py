@@ -31,6 +31,9 @@ MAX_SAVED_RESULTS: int = 100
 MAX_RESULT_BYTES: int = 1_500_000
 _RESULT_ID_RE = re.compile(r"^[a-f0-9]{12}$")
 _MAX_COMMAND_LENGTH: int = 160
+_MIN_PRINTABLE_CHAR: int = 32
+_RESULT_ID_LENGTH: int = 12
+_RESULT_FILE_MODE: int = 0o600
 
 
 def results_path(log_file: str | Path) -> Path:
@@ -44,14 +47,14 @@ def _command_value(payload: dict[str, Any]) -> str:
     if not isinstance(command, str) or not command.strip():
         raise TypeError("'command' must be a string")
     cleaned = command.strip()
-    if len(cleaned) > _MAX_COMMAND_LENGTH or any(ord(char) < 32 for char in cleaned):
+    if len(cleaned) > _MAX_COMMAND_LENGTH or any(ord(char) < _MIN_PRINTABLE_CHAR for char in cleaned):
         raise ValueError(f"command must be at most {_MAX_COMMAND_LENGTH} printable characters")
     return cleaned
 
 
 def _duration_value(payload: dict[str, Any]) -> float:
     """Validate a result duration in milliseconds."""
-    duration = payload.get("duration_ms", 0.0)
+    duration = payload.get("duration_ms", 0)
     if isinstance(duration, bool) or not isinstance(duration, int | float):
         raise TypeError("'duration_ms' must be a number")
     numeric_duration = float(duration)
@@ -141,6 +144,22 @@ def _valid_records(raw: Any) -> list[dict[str, Any]]:
     ]
 
 
+def _read_result_records(destination: Path, key: bytes | None) -> Any:
+    """Read raw saved-result records, tolerating missing or corrupt stores."""
+    try:
+        return load_storage_json_auto(destination, key=key, aad="command-results")
+    except FileNotFoundError:
+        return []
+    except StorageDataError as exc:
+        logger.warning("Cannot read saved command results %s: %s", destination, exc)
+        return []
+    except (OSError, ValueError) as exc:
+        if isinstance(exc, StorageEncryptionError):
+            raise
+        logger.warning("Cannot read saved command results %s: %s", destination, exc)
+        return []
+
+
 def load_results(
     log_file: str | Path,
     *,
@@ -166,20 +185,9 @@ def load_results(
         raise TypeError("limit must be an integer")
     if limit < 1:
         raise ValueError("limit must be at least 1")
-    wanted = _command_value({"command": command}) if command is not None else None
+    wanted = None if command is None else _command_value({"command": command})
     destination = results_path(log_file)
-    try:
-        raw = load_storage_json_auto(destination, key=key, aad="command-results")
-    except FileNotFoundError:
-        return []
-    except StorageDataError as exc:
-        logger.warning("Cannot read saved command results %s: %s", destination, exc)
-        return []
-    except StorageEncryptionError:
-        raise
-    except (OSError, ValueError) as exc:
-        logger.warning("Cannot read saved command results %s: %s", destination, exc)
-        return []
+    raw = _read_result_records(destination, key)
     records = _valid_records(raw)
     if wanted is not None:
         records = [item for item in records if item.get("command") == wanted]
@@ -218,18 +226,7 @@ def _load_results_for_write(
 ) -> list[dict[str, Any]]:
     """Load existing results for append, refusing to overwrite undecryptable data."""
     destination = results_path(log_file)
-    try:
-        raw = load_storage_json_auto(destination, key=key, aad="command-results")
-    except FileNotFoundError:
-        return []
-    except StorageDataError as exc:
-        logger.warning("Cannot read saved command results %s: %s", destination, exc)
-        return []
-    except StorageEncryptionError:
-        raise
-    except (OSError, ValueError) as exc:
-        logger.warning("Cannot read saved command results %s: %s", destination, exc)
-        return []
+    raw = _read_result_records(destination, key)
     return _valid_records(raw)[:limit]
 
 
@@ -259,7 +256,7 @@ def save_result(
     resolved_key = _resolve_key(log_file, key, create=True)
     existing = _load_results_for_write(log_file, resolved_key, limit=limit)
     record = {
-        "id": uuid.uuid4().hex[:12],
+        "id": uuid.uuid4().hex[:_RESULT_ID_LENGTH],
         "timestamp": utc_now(),
         **clean,
     }
@@ -270,7 +267,7 @@ def save_result(
         key=resolved_key,
         aad="command-results",
         encrypted=True,
-        mode=0o600,
+        mode=_RESULT_FILE_MODE,
     )
     return record
 
@@ -307,7 +304,7 @@ def delete_result(
         key=resolved_key,
         aad="command-results",
         encrypted=True,
-        mode=0o600,
+        mode=_RESULT_FILE_MODE,
     )
     return True
 
@@ -324,7 +321,7 @@ def result_metadata(record: dict[str, Any]) -> dict[str, Any]:
         "command": record.get("command", ""),
         "ok": bool(record.get("ok")),
         "exit_code": record.get("exit_code"),
-        "duration_ms": record.get("duration_ms", 0.0),
+        "duration_ms": record.get("duration_ms", float(0)),
         "error": record.get("error"),
         "timed_out": bool(record.get("timed_out")),
         "size": size,

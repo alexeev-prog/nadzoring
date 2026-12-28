@@ -9,6 +9,7 @@ import json
 import os
 import secrets
 from datetime import UTC, datetime, timedelta
+from types import MappingProxyType
 from typing import Any
 
 from cryptography import x509
@@ -30,8 +31,21 @@ from nadzoring.security.crypto import (
 _SYMMETRIC_PREFIX = "nzsym:v1:"
 _ASYMMETRIC_PREFIX = "nzasym:v1:"
 _AAD = b"nadzoring-crypto-v1"
-_CURVES = {"secp256r1": ec.SECP256R1(), "secp384r1": ec.SECP384R1(), "secp521r1": ec.SECP521R1()}
-_HASHES = {"sha256": hashes.SHA256, "sha384": hashes.SHA384, "sha512": hashes.SHA512}
+_CURVES = MappingProxyType({
+    "secp256r1": ec.SECP256R1(),
+    "secp384r1": ec.SECP384R1(),
+    "secp521r1": ec.SECP521R1(),
+})
+_HASHES = MappingProxyType({"sha256": hashes.SHA256, "sha384": hashes.SHA384, "sha512": hashes.SHA512})
+_SYMMETRIC_SALT_LENGTH: int = 16
+_SYMMETRIC_NONCE_LENGTH: int = 12
+_SCRYPT_N: int = 16384
+_KEY_LENGTH: int = 32
+_MIN_RSA_KEY_SIZE: int = 2048
+_MAX_RSA_KEY_SIZE: int = 8192
+_RSA_PUBLIC_EXPONENT: int = 65537
+_MAX_COMMON_NAME_LENGTH: int = 253
+_MAX_CERT_DAYS: int = 3650
 _ENCODING_DER: Any = serialization.Encoding.DER
 _ENCODING_PEM: Any = serialization.Encoding.PEM
 
@@ -95,7 +109,7 @@ def _decode(token: str, prefix: str) -> dict[str, Any]:
 def _symmetric_key(passphrase: str, salt: bytes) -> bytes:
     if not passphrase:
         raise ValueError("Passphrase must not be empty")
-    return hashlib.scrypt(passphrase.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=32)
+    return hashlib.scrypt(passphrase.encode("utf-8"), salt=salt, n=_SCRYPT_N, r=8, p=1, dklen=_KEY_LENGTH)
 
 
 def _symmetric_cipher(algorithm: str, key: bytes) -> Any:
@@ -110,8 +124,8 @@ def symmetric_encrypt(data: bytes, passphrase: str, *, algorithm: str = "aes-256
     """Encrypt bytes with an authenticated symmetric cipher and scrypt KDF."""
     if algorithm not in SUPPORTED_SYMMETRIC_CIPHERS:
         raise ValueError(f"Unsupported symmetric cipher: {algorithm}")
-    salt = os.urandom(16)
-    nonce = os.urandom(12)
+    salt = os.urandom(_SYMMETRIC_SALT_LENGTH)
+    nonce = os.urandom(_SYMMETRIC_NONCE_LENGTH)
     key = _symmetric_key(passphrase, salt)
     ciphertext = _symmetric_cipher(algorithm, key).encrypt(nonce, data, _AAD)
     return _encode(_SYMMETRIC_PREFIX, {
@@ -131,7 +145,7 @@ def symmetric_decrypt(token: str, passphrase: str) -> bytes:
     salt = _unb64(payload.get("salt"), "salt")
     nonce = _unb64(payload.get("nonce"), "nonce")
     ciphertext = _unb64(payload.get("ciphertext"), "ciphertext")
-    if len(salt) != 16 or len(nonce) != 12:
+    if len(salt) != _SYMMETRIC_SALT_LENGTH or len(nonce) != _SYMMETRIC_NONCE_LENGTH:
         raise ValueError("Invalid encrypted token parameters")
     key = _symmetric_key(passphrase, salt)
     try:
@@ -143,9 +157,13 @@ def symmetric_decrypt(token: str, passphrase: str) -> bytes:
 def _generate_private_key(algorithm: str, *, key_size: int = 2048, curve: str = "secp256r1") -> Any:
     selected = algorithm.strip().lower()
     if selected == "rsa":
-        if isinstance(key_size, bool) or not isinstance(key_size, int) or not 2048 <= key_size <= 8192:
+        if (
+            isinstance(key_size, bool)
+            or not isinstance(key_size, int)
+            or not _MIN_RSA_KEY_SIZE <= key_size <= _MAX_RSA_KEY_SIZE
+        ):
             raise ValueError("RSA key_size must be between 2048 and 8192 bits")
-        return rsa.generate_private_key(public_exponent=65537, key_size=key_size)
+        return rsa.generate_private_key(public_exponent=_RSA_PUBLIC_EXPONENT, key_size=key_size)
     if selected == "ec":
         if curve not in _CURVES:
             raise ValueError(f"Unsupported EC curve: {curve}")
@@ -210,9 +228,9 @@ def create_self_signed_certificate(
 ) -> dict[str, Any]:
     """Create a self-signed X.509 certificate with a fresh key pair."""
     name = common_name.strip()
-    if not name or len(name) > 253:
+    if not name or len(name) > _MAX_COMMON_NAME_LENGTH:
         raise ValueError("common_name must be 1-253 characters")
-    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 3650:
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= _MAX_CERT_DAYS:
         raise ValueError("days must be between 1 and 3650")
     if hash_algorithm not in SUPPORTED_HASHES:
         raise ValueError(f"Unsupported hash algorithm: {hash_algorithm}")
@@ -225,33 +243,31 @@ def create_self_signed_certificate(
     public_key = private_key.public_key()
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
     current = now or datetime.now(UTC)
-    builder = (
-        x509.CertificateBuilder()
-        .subject_name(subject)
-        .issuer_name(subject)
-        .public_key(public_key)
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(current - timedelta(minutes=1))
-        .not_valid_after(current + timedelta(days=days))
-        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-        .add_extension(
-            x509.KeyUsage(
-                digital_signature=True,
-                content_commitment=False,
-                key_encipherment=True,
-                data_encipherment=False,
-                key_agreement=False,
-                key_cert_sign=False,
-                crl_sign=False,
-                encipher_only=False,
-                decipher_only=False,
-            ),
-            critical=True,
-        )
-        .add_extension(
-            x509.SubjectAlternativeName([x509.DNSName(item.strip()) for item in names]),
-            critical=False,
-        )
+    builder = x509.CertificateBuilder()
+    builder = builder.subject_name(subject)
+    builder = builder.issuer_name(subject)
+    builder = builder.public_key(public_key)
+    builder = builder.serial_number(x509.random_serial_number())
+    builder = builder.not_valid_before(current - timedelta(minutes=1))
+    builder = builder.not_valid_after(current + timedelta(days=days))
+    builder = builder.add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+    builder = builder.add_extension(
+        x509.KeyUsage(
+            digital_signature=True,
+            content_commitment=False,
+            key_encipherment=True,
+            data_encipherment=False,
+            key_agreement=False,
+            key_cert_sign=False,
+            crl_sign=False,
+            encipher_only=False,
+            decipher_only=False,
+        ),
+        critical=True,
+    )
+    builder = builder.add_extension(
+        x509.SubjectAlternativeName([x509.DNSName(item.strip()) for item in names]),
+        critical=False,
     )
     signing_hash = None if algorithm in {"ed25519", "ed448"} else _hash_object(hash_algorithm)
     certificate = builder.sign(private_key, signing_hash)
@@ -334,7 +350,8 @@ def ssh_public_key_fingerprint(public_key_line: str) -> str:
     except (binascii.Error, UnicodeEncodeError, ValueError) as exc:
         raise ValueError("Invalid OpenSSH public key") from exc
     digest = hashlib.sha256(blob).digest()
-    return "SHA256:" + base64.b64encode(digest).decode("ascii").rstrip("=")
+    encoded = base64.b64encode(digest).decode("ascii").rstrip("=")
+    return f"SHA256:{encoded}"
 
 
 def asymmetric_encrypt(data: bytes, public_key_pem: str, *, hash_algorithm: str = "sha256") -> str:
@@ -346,8 +363,8 @@ def asymmetric_encrypt(data: bytes, public_key_pem: str, *, hash_algorithm: str 
         raise ValueError("Invalid public key PEM") from exc
     if not isinstance(public_key, rsa.RSAPublicKey):
         raise TypeError("Asymmetric encryption requires an RSA public key")
-    data_key = os.urandom(32)
-    nonce = os.urandom(12)
+    data_key = os.urandom(_KEY_LENGTH)
+    nonce = os.urandom(_SYMMETRIC_NONCE_LENGTH)
     wrapped = public_key.encrypt(
         data_key,
         padding.OAEP(mgf=padding.MGF1(algorithm=hash_object), algorithm=hash_object, label=None),
@@ -377,7 +394,7 @@ def asymmetric_decrypt(token: str, private_key_pem: str) -> bytes:
     wrapped = _unb64(payload.get("wrapped_key"), "wrapped_key")
     nonce = _unb64(payload.get("nonce"), "nonce")
     ciphertext = _unb64(payload.get("ciphertext"), "ciphertext")
-    if len(nonce) != 12:
+    if len(nonce) != _SYMMETRIC_NONCE_LENGTH:
         raise ValueError("Invalid encrypted token parameters")
     try:
         data_key = private_key.decrypt(

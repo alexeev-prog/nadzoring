@@ -38,7 +38,7 @@ Values:
     - ``DNSKEY``: DNSSEC key record
 """
 
-RECORD_TYPES: list[str] = [
+RECORD_TYPES: tuple[str, ...] = (
     "A",
     "AAAA",
     "CNAME",
@@ -48,10 +48,10 @@ RECORD_TYPES: list[str] = [
     "PTR",
     "SOA",
     "DNSKEY",
-]
-"""List of all supported DNS record type strings.
+)
+"""Tuple of all supported DNS record type strings.
 
-This list excludes ``"ALL"`` (a CLI convenience token) and includes only
+This collection excludes ``"ALL"`` (a CLI convenience token) and includes only
 concrete record types that can be queried directly.
 """
 

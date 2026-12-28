@@ -9,6 +9,7 @@ filtered name.
 
 import socket
 import ssl
+from contextlib import closing
 from ipaddress import ip_address
 from logging import Logger
 from time import perf_counter
@@ -34,8 +35,8 @@ from nadzoring.utils.timeout import (
 
 logger: Logger = get_logger(__name__)
 
-_FAILURE_STATUSES: frozenset[str] = frozenset({"reset", "timeout", "alert", "eof"})
-_FILTER_STATUSES: frozenset[str] = frozenset({"reset", "timeout"})
+_FAILURE_STATUSES: frozenset[str] = frozenset(("reset", "timeout", "alert", "eof"))
+_FILTER_STATUSES: frozenset[str] = frozenset(("reset", "timeout"))
 
 
 def _name_attribute(name: x509.Name, oid: x509.ObjectIdentifier) -> str:
@@ -170,9 +171,7 @@ def _handshake(
     stable attempt statuses.
     """
     family = socket.AF_INET6 if ":" in address else socket.AF_INET
-    sock: socket.socket | None = None
-    try:
-        sock = socket.socket(family, socket.SOCK_STREAM)
+    with closing(socket.socket(family, socket.SOCK_STREAM)) as sock:
         configure_socket_with_timeouts(sock, timeout_config, connect_mode=True)
         sock.connect((address, port))
         configure_socket_with_timeouts(sock, timeout_config)
@@ -191,9 +190,29 @@ def _handshake(
                 cipher=cipher[0] if cipher else None,
                 certificate=certificate,
             )
-    finally:
-        if sock is not None:
-            sock.close()
+
+
+def _error_result(
+    address: str,
+    port: int,
+    server_hostname: str | None,
+    start: float,
+    exc: Exception,
+) -> TlsAttempt:
+    """Map a handshake exception to an attempt status and message."""
+    if isinstance(exc, ConnectionResetError):
+        status = "reset"
+        message = "Connection reset during handshake"
+    elif isinstance(exc, TimeoutError):
+        status = "timeout"
+        message = "Handshake timed out"
+    elif isinstance(exc, ValueError):
+        status = "error"
+        message = str(exc)
+    else:
+        status = "tcp_error"
+        message = str(exc)
+    return _attempt_result(address, port, server_hostname, status, start, message)
 
 
 def _attempt(
@@ -222,23 +241,24 @@ def _attempt(
         return _attempt_result(address, port, server_hostname, "eof", start, str(exc))
     except ssl.SSLError as exc:
         return _attempt_result(address, port, server_hostname, "alert", start, str(exc))
-    except ConnectionResetError:
-        return _attempt_result(address, port, server_hostname, "reset", start, "Connection reset during handshake")
-    except TimeoutError:
-        return _attempt_result(address, port, server_hostname, "timeout", start, "Handshake timed out")
-    except OSError as exc:
-        return _attempt_result(address, port, server_hostname, "tcp_error", start, str(exc))
-    except ValueError as exc:
-        return _attempt_result(address, port, server_hostname, "error", start, str(exc))
+    except (ConnectionResetError, TimeoutError, OSError, ValueError) as exc:
+        return _error_result(address, port, server_hostname, start, exc)
+
+
+def _summarize_attempt(attempt: TlsAttempt) -> str:
+    """Render one attempt as a readable summary segment."""
+    address = attempt["address"]
+    port = attempt["port"]
+    sni = attempt["sni"] or "-"
+    status = attempt["status"]
+    error = attempt["error"]
+    suffix = f" ({error})" if error else ""
+    return f"{address}:{port} sni={sni} {status}{suffix}"
 
 
 def _summarize(attempts: list[TlsAttempt]) -> str:
     """Render attempt results for a human-readable detail line."""
-    return "; ".join(
-        f"{attempt['address']}:{attempt['port']} sni={attempt['sni'] or '-'} {attempt['status']}"
-        + (f" ({attempt['error']})" if attempt["error"] else "")
-        for attempt in attempts
-    )
+    return "; ".join(_summarize_attempt(attempt) for attempt in attempts)
 
 
 def _classify(with_sni: list[TlsAttempt], without_sni: list[TlsAttempt]) -> LayerReport:
@@ -257,7 +277,9 @@ def _classify(with_sni: list[TlsAttempt], without_sni: list[TlsAttempt]) -> Laye
     mismatch = any(
         attempt["certificate"] is not None and attempt["certificate"]["matches"] == "false" for attempt in successful
     )
-    detail = f"real SNI: {_summarize(with_sni)}; control: {_summarize(without_sni) or 'not attempted'}"
+    real_summary = _summarize(with_sni)
+    control_summary = _summarize(without_sni) or "not attempted"
+    detail = f"real SNI: {real_summary}; control: {control_summary}"
 
     if successful and mismatch:
         return _layer(
@@ -333,7 +355,7 @@ def check_tls(
     """
     config = timeout_config or TimeoutConfig()
     start = perf_counter()
-    resolved = addresses if addresses is not None else resolve_addresses(target, port, config, max_addresses)
+    resolved = resolve_addresses(target, port, config, max_addresses) if addresses is None else addresses
     server_name = _server_name(target)
     with_sni: list[TlsAttempt] = []
     without_sni: list[TlsAttempt] = []

@@ -14,6 +14,7 @@ from nadzoring.web.preferences import DashboardPreferences
 from nadzoring.web.reports import delete_report, load_reports
 
 _BYTES_PER_MB: int = 1024 * 1024
+_RUN_LOAD_LIMIT: int = 1_000_000
 
 
 def _timestamp(value: Any) -> datetime | None:
@@ -48,21 +49,21 @@ def prune_pipeline_runs(
     Returns:
         Tuple of removed run count and removed run identifiers.
     """
-    records = load_runs(path, limit=1_000_000)
+    records = load_runs(path, limit=_RUN_LOAD_LIMIT)
     kept: list[dict[str, Any]] = []
-    for record in records:
-        stamp = _timestamp(record.get("finished_at") or record.get("started_at"))
+    for record_item in records:
+        stamp = _timestamp(record_item.get("finished_at") or record_item.get("started_at"))
         if cutoff is not None and stamp is not None and stamp < cutoff:
             continue
-        kept.append(record)
+        kept.append(record_item)
     final = kept[:max(1, max_runs)]
-    removed = [record for record in records if record not in final]
+    removed = [record_entry for record_entry in records if record_entry not in final]
     if not removed:
         return 0, []
     save_runs(final, path)
     removed_ids: list[str] = []
-    for record in removed:
-        run_id = str(record.get("run_id") or record.get("id") or "")
+    for removed_record in removed:
+        run_id = str(removed_record.get("run_id") or removed_record.get("id") or "")
         if run_id:
             remove_run_artifacts(path, run_id)
             removed_ids.append(run_id)
@@ -106,7 +107,8 @@ def prune_jsonl(path: str | Path, *, cutoff: datetime | None) -> int:
         else:
             kept.append(line)
     if removed:
-        content = "\n".join(kept) + ("\n" if kept else "")
+        suffix = "\n" if kept else ""
+        content = "\n".join(kept) + suffix
         atomic_write_text(destination, content)
     return removed
 
@@ -122,18 +124,20 @@ def _artifact_size(candidate: Path) -> int:
 def _prune_artifact_files(root: Path, *, cutoff: datetime | None) -> tuple[list[Path], int]:
     """Remove artifacts older than cutoff and return remaining files."""
     removed = 0
-    cutoff_ts = cutoff.timestamp() if cutoff is not None else None
+    cutoff_ts = None if cutoff is None else cutoff.timestamp()
     remaining: list[Path] = []
-    for item in (candidate for candidate in root.rglob("*") if candidate.is_file()):
+    for artifact in root.rglob("*"):
+        if not artifact.is_file():
+            continue
         try:
-            modified = item.stat().st_mtime
+            modified = artifact.stat().st_mtime
         except OSError:
             continue
         if cutoff_ts is not None and modified < cutoff_ts:
-            item.unlink(missing_ok=True)
+            artifact.unlink(missing_ok=True)
             removed += 1
         else:
-            remaining.append(item)
+            remaining.append(artifact)
     return remaining, removed
 
 
@@ -159,14 +163,14 @@ def prune_artifacts(
     remaining, removed = _prune_artifact_files(root, cutoff=cutoff)
     budget = max(1, max_mb) * _BYTES_PER_MB
     total = sum(_artifact_size(item) for item in remaining)
-    for item in sorted(remaining, key=lambda candidate: candidate.stat().st_mtime):
+    for artifact in sorted(remaining, key=lambda candidate: candidate.stat().st_mtime):
         if total <= budget:
             break
-        size = _artifact_size(item)
-        item.unlink(missing_ok=True)
+        size = _artifact_size(artifact)
+        artifact.unlink(missing_ok=True)
         total -= size
         removed += 1
-    for directory in sorted((item for item in root.rglob("*") if item.is_dir()), reverse=True):
+    for directory in sorted((found for found in root.rglob("*") if found.is_dir()), reverse=True):
         with contextlib.suppress(OSError):
             directory.rmdir()
     return removed

@@ -13,7 +13,7 @@ from nadzoring.logger import get_logger
 
 logger = get_logger(__name__)
 
-_SENSITIVE_KEYS: frozenset[str] = frozenset({
+_SENSITIVE_KEYS: frozenset[str] = frozenset((
     "password",
     "secret",
     "token",
@@ -29,7 +29,7 @@ _SENSITIVE_KEYS: frozenset[str] = frozenset({
     "access_token",
     "credential",
     "signature",
-})
+))
 _SENSITIVE_SUFFIXES: tuple[str, ...] = (
     "_password",
     "_secret",
@@ -113,49 +113,14 @@ class EventLog:
             "message": message,
             "data": redact(data),
         }
-        line = json.dumps(record, ensure_ascii=False, default=str) + "\n"
+        encoded = json.dumps(record, ensure_ascii=False, default=str)
+        line = f"{encoded}\n"
         try:
             with self._lock:
                 self._write(line)
         except OSError as exc:
             logger.warning("Cannot write web event log %s: %s", self.path, exc)
         return record
-
-    def _write(self, line: str) -> None:
-        """Write one encoded line, rotating the log when it is full."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        if (
-            self.max_bytes > 0
-            and self.path.exists()
-            and self.path.stat().st_size + len(line.encode("utf-8")) > self.max_bytes
-        ):
-            backup = Path(f"{self.path}.1")
-            backup.unlink(missing_ok=True)
-            self.path.replace(backup)
-        with self.path.open("a", encoding="utf-8") as handle:
-            handle.write(line)
-            handle.flush()
-
-    def _iter_records(self) -> list[dict[str, Any]]:
-        """Read every valid record from disk, ignoring malformed lines."""
-        try:
-            lines = self.path.read_text(encoding="utf-8").splitlines()
-        except FileNotFoundError:
-            return []
-        except (OSError, UnicodeDecodeError) as exc:
-            logger.warning("Cannot read web event log %s: %s", self.path, exc)
-            return []
-        records: list[dict[str, Any]] = []
-        for line in lines:
-            if not line.strip():
-                continue
-            try:
-                parsed = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(parsed, dict):
-                records.append(parsed)
-        return records
 
     def read(
         self,
@@ -201,3 +166,39 @@ class EventLog:
         if event is None:
             return len(records)
         return sum(1 for record in records if record.get("event") == event)
+
+    def _write(self, line: str) -> None:
+        """Write one encoded line, rotating the log when it is full."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if (
+            self.max_bytes > 0
+            and self.path.exists()
+            and self.path.stat().st_size + len(line.encode("utf-8")) > self.max_bytes
+        ):
+            backup = Path(f"{self.path}.1")
+            backup.unlink(missing_ok=True)
+            self.path.replace(backup)
+        with self.path.open("a", encoding="utf-8") as handle:
+            handle.write(line)
+            handle.flush()
+
+    def _iter_records(self) -> list[dict[str, Any]]:
+        """Read every valid record from disk, ignoring malformed lines."""
+        try:
+            lines = self.path.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return []
+        except (OSError, UnicodeDecodeError) as exc:
+            logger.warning("Cannot read web event log %s: %s", self.path, exc)
+            return []
+        records: list[dict[str, Any]] = []
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                parsed = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict):
+                records.append(parsed)
+        return records

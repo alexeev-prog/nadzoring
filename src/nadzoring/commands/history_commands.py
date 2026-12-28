@@ -9,13 +9,20 @@ import click
 from nadzoring import history as history_module
 from nadzoring.utils.decorators import common_cli_options
 
+_DEFAULT_LIMIT: int = 50
+
 
 @click.group(name="history")
 def history_group() -> None:
     """Inspect stored monitoring observations and trends."""
 
 
-def _records(file: str | None, hours: float | None, kind: str | None, target: str | None) -> list[dict[str, Any]]:
+def _records(
+    file: str | None,
+    hours: float | None,
+    kind: str | None,
+    target: str | None,
+) -> list[dict[str, Any]]:
     """Load and filter history records."""
     loaded = history_module.load_history(file)
     return history_module.filter_history(loaded, hours=hours, kind=kind, target=target)
@@ -27,7 +34,7 @@ def _records(file: str | None, hours: float | None, kind: str | None, target: st
 @click.option("--hours", type=float, default=None, help="Only records from the last N hours.")
 @click.option("--kind", default=None, help="Filter by observation kind.")
 @click.option("--target", default=None, help="Filter by exact target.")
-@click.option("--limit", "-l", type=int, default=50, show_default=True, help="Maximum rows to print.")
+@click.option("--limit", "-l", type=int, default=_DEFAULT_LIMIT, show_default=True, help="Maximum rows to print.")
 def show_history(
     file: str | None,
     hours: float | None,

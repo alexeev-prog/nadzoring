@@ -34,6 +34,8 @@ from nadzoring.utils.storage import atomic_write_text
 logger = get_logger(__name__)
 
 MAX_RUNS: int = 100
+_PIPELINE_ID_LENGTH: int = 12
+_ARTIFACT_FILE_MODE: int = 0o600
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _ARTIFACT_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,96}$")
 
@@ -64,10 +66,10 @@ def _load_json(
         raw = load_storage_json_auto(path, key=key, aad=aad)
     except FileNotFoundError:
         return []
-    except StorageDataError as exc:
-        logger.warning("Cannot read pipelines %s: %s", path, exc)
-        return []
-    except StorageEncryptionError:
+    except StorageEncryptionError as exc:
+        if isinstance(exc, StorageDataError):
+            logger.warning("Cannot read pipelines %s: %s", path, exc)
+            return []
         raise
     except (OSError, ValueError) as exc:
         logger.warning("Cannot read pipelines %s: %s", path, exc)
@@ -84,13 +86,14 @@ def _load_json(
 
 
 def _load_json_for_write(
-    path: Path,
+    path: str | Path | None,
     *,
     run_records: bool = False,
     key: bytes | None = None,
     aad: str = "pipelines",
 ) -> list[dict[str, Any]]:
     """Load records for mutation, refusing to overwrite undecryptable data."""
+    path = pipelines_path(path)
     try:
         raw = load_storage_json_auto(path, key=key, aad=aad)
     except FileNotFoundError:
@@ -181,13 +184,13 @@ def create_pipeline(
     """
     if not isinstance(payload, dict):
         raise TypeError("Pipeline payload must be an object")
-    pipelines = _load_json_for_write(pipelines_path(path), key=key, aad="pipelines")
+    pipelines = _load_json_for_write(path, key=key, aad="pipelines")
     if len(pipelines) >= max_pipelines:
         raise ValueError(f"Pipeline limit of {max_pipelines} reached")
     normalised = normalise_pipeline(payload, index, max_steps=max_steps)
     now = utc_now()
     pipeline = {
-        "id": uuid.uuid4().hex[:12],
+        "id": uuid.uuid4().hex[:_PIPELINE_ID_LENGTH],
         **normalised,
         "created": now,
         "updated": now,
@@ -230,7 +233,7 @@ def update_pipeline(
     """
     if not isinstance(payload, dict):
         raise TypeError("Pipeline payload must be an object")
-    pipelines = _load_json_for_write(pipelines_path(path), key=key, aad="pipelines")
+    pipelines = _load_json_for_write(path, key=key, aad="pipelines")
     target = next((item for item in pipelines if item.get("id") == pipeline_id), None)
     if target is None:
         return None
@@ -262,7 +265,7 @@ def delete_pipeline(
     Returns:
         ``True`` when a record was removed.
     """
-    pipelines = _load_json_for_write(pipelines_path(path), key=key, aad="pipelines")
+    pipelines = _load_json_for_write(path, key=key, aad="pipelines")
     remaining = [item for item in pipelines if item.get("id") != pipeline_id]
     if len(remaining) == len(pipelines):
         return False
@@ -485,7 +488,7 @@ def save_run_artifacts(
             aad=f"artifact:{safe_run}:{name}",
             encrypted=bool(use_encrypted),
         )
-        atomic_write_text(directory / name, encoded.decode("utf-8"), mode=0o600)
+        atomic_write_text(directory / name, encoded.decode("utf-8"), mode=_ARTIFACT_FILE_MODE)
         metadata.append({
             "name": name,
             "step_id": str(artifact.get("step_id") or ""),

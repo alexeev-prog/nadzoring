@@ -57,12 +57,12 @@ def _parse_windows_network_config(config_lines: list[str]) -> str | None:
     parsed_devices: list[list[str]] = []
 
     for line in config_lines:
-        if not line.strip():
-            if current_device:
-                parsed_devices.append(current_device)
-                current_device = []
-        else:
-            current_device.append(line.strip())
+        stripped = line.strip()
+        if stripped:
+            current_device.append(stripped)
+        elif current_device:
+            parsed_devices.append(current_device)
+            current_device = []
 
     if current_device:
         parsed_devices.append(current_device)

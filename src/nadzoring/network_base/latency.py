@@ -14,6 +14,15 @@ from nadzoring.history import LatencySummary, summarize_latency
 from nadzoring.utils.timeout import TimeoutConfig
 
 
+def _latency_status(values: list[float], loss_pct: float) -> str:
+    """Map latency samples and loss to a status."""
+    if not values:
+        return "down"
+    if loss_pct > 0:
+        return "degraded"
+    return "ok"
+
+
 def measure_tcp_latency(
     host: str,
     *,
@@ -48,12 +57,7 @@ def measure_tcp_latency(
 
     summary: LatencySummary | None = summarize_latency(values)
     loss_pct = round((total - len(values)) / total * 100, 1)
-    if not values:
-        status = "down"
-    elif loss_pct > 0:
-        status = "degraded"
-    else:
-        status = "ok"
+    status = _latency_status(values, loss_pct)
     return {
         "host": host,
         "port": port,
@@ -61,7 +65,7 @@ def measure_tcp_latency(
         "received": len(values),
         "loss_pct": loss_pct,
         "samples_ms": values,
-        "summary": summary.as_dict() if summary is not None else None,
+        "summary": None if summary is None else summary.as_dict(),
         "status": status,
-        "error": errors[-1] if errors and not values else None,
+        "error": None if not errors or values else errors[-1],
     }

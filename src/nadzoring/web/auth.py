@@ -19,9 +19,13 @@ from nadzoring.history import utc_now
 from nadzoring.web.storage import atomic_write_json
 
 _SCHEME: str = "scrypt"
-_SCRYPT_N: int = 2**14
+_SCRYPT_N: int = 16384
+_SCRYPT_MIN_N: int = 1024
+_SCRYPT_MAX_N: int = 1048576
 _SCRYPT_R: int = 8
 _SCRYPT_P: int = 1
+_SCRYPT_MAX_R: int = 16
+_MIN_HASH_BYTES: int = 16
 _SCRYPT_DKLEN: int = 32
 _SCRYPT_SALT_BYTES: int = 16
 _MIN_PASSWORD_LENGTH: int = 8
@@ -30,7 +34,11 @@ _USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 _TOTP_PERIOD: int = 30
 _TOTP_DIGITS: int = 6
 _TOTP_SECRET_BYTES: int = 20
+_MIN_TOTP_SECRET_BYTES: int = 16
+_TOTP_OFFSET_MASK: int = 0xF
+_TOTP_BINARY_MASK: int = 0x7FFFFFFF
 _TOTP_ISSUER: str = "Nadzoring"
+_PRIVATE_FILE_MODE: int = 0o600
 
 
 class AuthError(ValueError):
@@ -146,7 +154,7 @@ def hash_password(password: str, *, salt: bytes | None = None) -> str:
         raise ValueError(
             f"Password must be between {_MIN_PASSWORD_LENGTH} and {_MAX_PASSWORD_LENGTH} characters",
         )
-    password_salt = salt if salt is not None else secrets.token_bytes(_SCRYPT_SALT_BYTES)
+    password_salt = secrets.token_bytes(_SCRYPT_SALT_BYTES) if salt is None else salt
     derived = hashlib.scrypt(
         password.encode("utf-8"),
         salt=password_salt,
@@ -158,20 +166,31 @@ def hash_password(password: str, *, salt: bytes | None = None) -> str:
     return f"{_SCHEME}${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}${_b64encode(password_salt)}${_b64encode(derived)}"
 
 
+def _decode_hash_bytes(parts: list[str]) -> tuple[bytes, bytes]:
+    salt = base64.b64decode(parts[4], validate=True)
+    expected = base64.b64decode(parts[5], validate=True)
+    return salt, expected
+
+
 def _parse_password_hash(encoded: str) -> tuple[int, int, int, bytes, bytes]:
     """Parse an encoded password hash, rejecting unsafe parameters."""
     parts = encoded.split("$")
     if len(parts) != 6 or parts[0] != _SCHEME:
         raise ValueError("Unsupported password hash format")
     try:
-        n_value, r_value, p_value = int(parts[1]), int(parts[2]), int(parts[3])
-        salt = base64.b64decode(parts[4], validate=True)
-        expected = base64.b64decode(parts[5], validate=True)
+        n_value = int(parts[1])
+        r_value = int(parts[2])
+        p_value = int(parts[3])
+        salt, expected = _decode_hash_bytes(parts)
     except (ValueError, binascii.Error) as exc:
         raise ValueError("Malformed password hash") from exc
-    if not (2**10 <= n_value <= 2**20 and 1 <= r_value <= 16 and 1 <= p_value <= 4):
+    if not (
+        _SCRYPT_MIN_N <= n_value <= _SCRYPT_MAX_N
+        and 1 <= r_value <= _SCRYPT_MAX_R
+        and 1 <= p_value <= 4
+    ):
         raise ValueError("Unsafe password hash parameters")
-    if len(salt) < 8 or len(expected) < 16:
+    if len(salt) < 8 or len(expected) < _MIN_HASH_BYTES:
         raise ValueError("Malformed password hash")
     return n_value, r_value, p_value, salt, expected
 
@@ -215,8 +234,8 @@ def generate_totp_secret(length: int = _TOTP_SECRET_BYTES) -> str:
     Raises:
         ValueError: When ``length`` is too small.
     """
-    if length < 16:
-        raise ValueError("TOTP secret length must be at least 16 bytes")
+    if length < _MIN_TOTP_SECRET_BYTES:
+        raise ValueError(f"TOTP secret length must be at least {_MIN_TOTP_SECRET_BYTES} bytes")
     return base64.b32encode(secrets.token_bytes(length)).decode("ascii").rstrip("=")
 
 
@@ -251,8 +270,8 @@ def totp_code(
     key = _decode_secret(secret)
     counter = int(now // period)
     digest = hmac.new(key, counter.to_bytes(8, "big"), hashlib.sha1).digest()
-    offset = digest[-1] & 0x0F
-    binary = int.from_bytes(digest[offset : offset + 4], "big") & 0x7FFFFFFF
+    offset = digest[-1] & _TOTP_OFFSET_MASK
+    binary = int.from_bytes(digest[offset : offset + 4], "big") & _TOTP_BINARY_MASK
     return str(binary % (10**digits)).zfill(digits)
 
 
@@ -315,29 +334,40 @@ def totp_uri(secret: str, username: str, *, issuer: str = _TOTP_ISSUER) -> str:
     )
 
 
-def _config_from_mapping(data: object) -> AuthConfig:
-    """Validate a parsed auth-store mapping."""
-    if not isinstance(data, dict):
-        raise AuthError("Authentication store must be a JSON object")
-    username = data.get("username")
-    password_hash = data.get("password_hash")
-    totp_secret = data.get("totp_secret")
-    updated_at = data.get("updated_at", "")
-    if not isinstance(username, str) or not _USERNAME_PATTERN.fullmatch(username):
-        raise AuthError("Authentication store has an invalid username")
+def _validated_password_hash(password_hash: object) -> str:
+    """Validate a stored password hash and return it as text."""
     if not isinstance(password_hash, str):
         raise AuthError("Authentication store has no password hash")
     try:
         _parse_password_hash(password_hash)
     except ValueError as exc:
         raise AuthError("Authentication store has an invalid password hash") from exc
-    if totp_secret is not None:
-        if not isinstance(totp_secret, str):
-            raise AuthError("Authentication store has an invalid TOTP secret")
-        try:
-            _decode_secret(totp_secret)
-        except ValueError as exc:
-            raise AuthError("Authentication store has an invalid TOTP secret") from exc
+    return password_hash
+
+
+def _validated_totp_secret(totp_secret: object) -> str | None:
+    """Validate an optional stored TOTP secret."""
+    if totp_secret is None:
+        return None
+    if not isinstance(totp_secret, str):
+        raise AuthError("Authentication store has an invalid TOTP secret")
+    try:
+        _decode_secret(totp_secret)
+    except ValueError as exc:
+        raise AuthError("Authentication store has an invalid TOTP secret") from exc
+    return totp_secret
+
+
+def _config_from_mapping(data: object) -> AuthConfig:
+    """Validate a parsed auth-store mapping."""
+    if not isinstance(data, dict):
+        raise AuthError("Authentication store must be a JSON object")
+    username = data.get("username")
+    updated_at = data.get("updated_at", "")
+    if not isinstance(username, str) or not _USERNAME_PATTERN.fullmatch(username):
+        raise AuthError("Authentication store has an invalid username")
+    password_hash = _validated_password_hash(data.get("password_hash"))
+    totp_secret = _validated_totp_secret(data.get("totp_secret"))
     if not isinstance(updated_at, str):
         raise AuthError("Authentication store has an invalid timestamp")
     return AuthConfig(username=username, password_hash=password_hash, totp_secret=totp_secret, updated_at=updated_at)
@@ -355,7 +385,7 @@ def load_auth(path: str | Path | None = None) -> AuthConfig | None:
     Raises:
         AuthError: When an existing file is unreadable or invalid.
     """
-    destination = Path(path).expanduser() if path is not None else default_auth_path()
+    destination = default_auth_path() if path is None else Path(path).expanduser()
     try:
         raw = destination.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -381,8 +411,8 @@ def save_auth(config: AuthConfig, path: str | Path | None = None) -> Path:
     Returns:
         The written path.
     """
-    destination = Path(path).expanduser() if path is not None else default_auth_path()
-    return atomic_write_json(destination, config.to_dict(), mode=0o600)
+    destination = default_auth_path() if path is None else Path(path).expanduser()
+    return atomic_write_json(destination, config.to_dict(), mode=_PRIVATE_FILE_MODE)
 
 
 def setup_auth(

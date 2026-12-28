@@ -19,15 +19,14 @@ Callers that prefer exceptions should wrap the result themselves or
 use :mod:`nadzoring.utils.result` helpers like :func:`~nadzoring.utils.result.unwrap`.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from logging import Logger
 from time import time
+from types import MappingProxyType
 
-import dns.asyncresolver
-import dns.exception
-import dns.resolver
-from dns.asyncresolver import Resolver as AsyncResolver
-from dns.resolver import Answer, Resolver
+from dns import asyncresolver as dns_asyncresolver
+from dns import exception as dns_exception
+from dns import resolver as dns_resolver
 
 from nadzoring._native import dispatch
 from nadzoring.dns_lookup.types import DNSResult, RecordType
@@ -43,7 +42,7 @@ logger: Logger = get_logger(__name__)
 _DEFAULT_TIMEOUT: float = 5.0
 _DEFAULT_LIFETIME: float = 10.0
 
-_PUBLIC_DNS_SERVERS: list[str] = [
+_PUBLIC_DNS_SERVERS: tuple[str, ...] = (
     "8.8.8.8",  # Google
     "8.8.4.4",  # Google
     "1.1.1.1",  # Cloudflare
@@ -54,13 +53,18 @@ _PUBLIC_DNS_SERVERS: list[str] = [
     "149.112.112.112",  # Quad9
     "64.6.64.6",  # Verisign
     "64.6.65.6",  # Verisign
-]
+)
+
+
+def _default_timeout_config() -> TimeoutConfig:
+    """Return the default timeout configuration for DNS queries."""
+    return TimeoutConfig(connect=_DEFAULT_TIMEOUT, read=_DEFAULT_TIMEOUT, lifetime=_DEFAULT_LIFETIME)
 
 
 def create_resolver(
     nameserver: str | None = None,
     timeout_config: TimeoutConfig | None = None,
-) -> Resolver:
+) -> dns_resolver.Resolver:
     """Create and configure a ``dnspython`` resolver instance.
 
     Args:
@@ -76,9 +80,9 @@ def create_resolver(
         >>> answers = resolver.resolve("example.com", "A")
     """
     if timeout_config is None:
-        timeout_config = TimeoutConfig(connect=5.0, read=5.0, lifetime=10.0)
+        timeout_config = _default_timeout_config()
 
-    resolver = dns.resolver.Resolver()
+    resolver = dns_resolver.Resolver()
     resolver.timeout = timeout_config.read
     resolver.lifetime = timeout_config.lifetime
 
@@ -90,7 +94,7 @@ def create_resolver(
 def create_async_resolver(
     nameserver: str | None = None,
     timeout_config: TimeoutConfig | None = None,
-) -> AsyncResolver:
+) -> dns_asyncresolver.Resolver:
     """Create and configure an async ``dnspython`` resolver instance.
 
     Args:
@@ -111,9 +115,9 @@ def create_async_resolver(
         True
     """
     if timeout_config is None:
-        timeout_config = TimeoutConfig(connect=5.0, read=5.0, lifetime=10.0)
+        timeout_config = _default_timeout_config()
 
-    resolver = dns.asyncresolver.Resolver()
+    resolver = dns_asyncresolver.Resolver()
     resolver.timeout = timeout_config.read
     resolver.lifetime = timeout_config.lifetime
     if nameserver:
@@ -121,12 +125,16 @@ def create_async_resolver(
     return resolver
 
 
-def _extract_mx_records(answers: Answer) -> list[str]:
+def _extract_mx_records(answers: dns_resolver.Answer) -> list[str]:
     """Extract and format MX records from a resolver answer."""
-    return [f"{answer.preference} {str(answer.exchange).rstrip('.')}" for answer in answers]
+    records: list[str] = []
+    for answer in answers:
+        exchange = str(answer.exchange).rstrip(".")
+        records.append(f"{answer.preference} {exchange}")
+    return records
 
 
-def _extract_txt_records(answers: Answer) -> list[str]:
+def _extract_txt_records(answers: dns_resolver.Answer) -> list[str]:
     """Extract and format TXT records, joining multi-part strings."""
     records: list[str] = []
     for answer in answers:
@@ -135,27 +143,36 @@ def _extract_txt_records(answers: Answer) -> list[str]:
     return records
 
 
-def _extract_soa_records(answers: Answer) -> list[str]:
+def _extract_soa_records(answers: dns_resolver.Answer) -> list[str]:
     """Extract and format SOA records into a single space-joined string."""
-    return [
-        (f"{soa.mname} {soa.rname} {soa.serial} {soa.refresh} {soa.retry} {soa.expire} {soa.minimum}")
-        for soa in answers
-    ]
+    records: list[str] = []
+    for soa in answers:
+        fields = (
+            soa.mname,
+            soa.rname,
+            soa.serial,
+            soa.refresh,
+            soa.retry,
+            soa.expire,
+            soa.minimum,
+        )
+        records.append(" ".join(str(field) for field in fields))
+    return records
 
 
-def _extract_default_records(answers: Answer) -> list[str]:
+def _extract_default_records(answers: dns_resolver.Answer) -> list[str]:
     """Extract generic DNS records, stripping trailing dots."""
     return [str(answer).rstrip(".") for answer in answers]
 
 
-_EXTRACTORS: dict[str, Callable[[Answer], list[str]]] = {
+_EXTRACTORS: Mapping[str, Callable[[dns_resolver.Answer], list[str]]] = MappingProxyType({
     "MX": _extract_mx_records,
     "TXT": _extract_txt_records,
     "SOA": _extract_soa_records,
-}
+})
 
 
-def extract_records(answers: Answer, record_type: str) -> list[str]:
+def extract_records(answers: dns_resolver.Answer, record_type: str) -> list[str]:
     """Extract and format DNS records from a resolver answer.
 
     Applies record-type-specific formatting:
@@ -181,9 +198,12 @@ def extract_records(answers: Answer, record_type: str) -> list[str]:
     return dispatch("extract_dns_records", _extract_records_python, answers, record_type)
 
 
-def _extract_records_python(answers: Answer, record_type: str) -> list[str]:
+def _extract_records_python(answers: dns_resolver.Answer, record_type: str) -> list[str]:
     """Format DNS answers with the pure-Python fallback."""
-    extractor: Callable[[Answer], list[str]] = _EXTRACTORS.get(record_type, _extract_default_records)
+    extractor: Callable[[dns_resolver.Answer], list[str]] = _EXTRACTORS.get(
+        record_type,
+        _extract_default_records,
+    )
     return extractor(answers)
 
 
@@ -200,6 +220,86 @@ def _make_empty_result(
         "error": None,
         "response_time": None,
     }
+
+
+def _perform_sync_query(
+    result: DNSResult,
+    domain: str,
+    record_type: RecordType,
+    nameserver: str | None,
+    timeout_config: TimeoutConfig,
+    *,
+    include_ttl: bool,
+) -> None:
+    """Run one synchronous DNS query and populate result fields."""
+    resolver: dns_resolver.Resolver = create_resolver(nameserver, timeout_config)
+    start_time: float = time()
+    answers: dns_resolver.Answer = resolver.resolve(domain, record_type)
+    result["response_time"] = round((time() - start_time) * 1000, 2)
+    if answers.rrset and include_ttl:
+        result["ttl"] = answers.rrset.ttl
+    result["records"] = extract_records(answers, record_type)
+
+
+async def _perform_async_query(
+    result: DNSResult,
+    domain: str,
+    record_type: RecordType,
+    nameserver: str | None,
+    timeout_config: TimeoutConfig,
+    *,
+    include_ttl: bool,
+) -> None:
+    """Run one asynchronous DNS query and populate result fields."""
+    resolver: dns_asyncresolver.Resolver = create_async_resolver(nameserver, timeout_config)
+    start_time: float = time()
+    answers: dns_resolver.Answer = await resolver.resolve(domain, record_type)
+    result["response_time"] = round((time() - start_time) * 1000, 2)
+    if answers.rrset and include_ttl:
+        result["ttl"] = answers.rrset.ttl
+    result["records"] = extract_records(answers, record_type)
+
+
+def _apply_resolver_error(
+    result: DNSResult,
+    domain: str,
+    record_type: RecordType,
+    exc: Exception,
+) -> None:
+    """Store a resolver error message and optional debug log."""
+    if isinstance(exc, dns_resolver.NoAnswer):
+        result["error"] = "No records of requested type"
+    elif isinstance(exc, dns_resolver.NXDOMAIN):
+        result["error"] = "Domain does not exist"
+    elif isinstance(exc, dns_exception.Timeout):
+        result["error"] = "Query timeout"
+        logger.debug("DNS query timeout for %s %s", domain, record_type)
+    else:
+        result["error"] = "Resolver error"
+        logger.debug("DNS resolution failed for %s %s: %s", domain, record_type, exc)
+
+
+def _run_sync_query(
+    result: DNSResult,
+    domain: str,
+    record_type: RecordType,
+    nameserver: str | None,
+    timeout_config: TimeoutConfig,
+    *,
+    include_ttl: bool,
+) -> None:
+    """Execute a synchronous query, capturing resolver errors."""
+    try:
+        _perform_sync_query(
+            result,
+            domain,
+            record_type,
+            nameserver,
+            timeout_config,
+            include_ttl=include_ttl,
+        )
+    except Exception as exc:
+        _apply_resolver_error(result, domain, record_type, exc)
 
 
 def resolve_with_timer(
@@ -263,37 +363,18 @@ def resolve_with_timer(
     result: DNSResult = _make_empty_result(domain, record_type)
 
     if timeout_config is None:
-        timeout_config = TimeoutConfig(connect=5.0, read=5.0, lifetime=10.0)
-
-    def resolve() -> None:
-        """Resolve records while retaining resolver-specific errors."""
-
-        def query() -> None:
-            """Populate the timed DNS answer."""
-            resolver: Resolver = create_resolver(nameserver, timeout_config)
-            start_time: float = time()
-            answers: Answer = resolver.resolve(domain, record_type)
-            result["response_time"] = round((time() - start_time) * 1000, 2)
-            if answers.rrset and include_ttl:
-                result["ttl"] = answers.rrset.ttl
-            result["records"] = extract_records(answers, record_type)
-
-        with timeout_context(timeout_config):
-            try:
-                query()
-            except dns.resolver.NoAnswer:
-                result["error"] = "No records of requested type"
-            except dns.resolver.NXDOMAIN:
-                result["error"] = "Domain does not exist"
-            except dns.exception.Timeout:
-                result["error"] = "Query timeout"
-                logger.debug("DNS query timeout for %s %s", domain, record_type)
-            except Exception as exc:
-                result["error"] = "Resolver error"
-                logger.debug("DNS resolution failed for %s %s: %s", domain, record_type, exc)
+        timeout_config = _default_timeout_config()
 
     try:
-        resolve()
+        with timeout_context(timeout_config):
+            _run_sync_query(
+                result,
+                domain,
+                record_type,
+                nameserver,
+                timeout_config,
+                include_ttl=include_ttl,
+            )
     except OperationTimeoutError:
         result["error"] = "Operation exceeded lifetime timeout"
 
@@ -356,34 +437,21 @@ async def resolve_with_timer_async(
             asyncio.run(_run())
     """
     if timeout_config is None:
-        timeout_config = TimeoutConfig(connect=5.0, read=5.0, lifetime=10.0)
+        timeout_config = _default_timeout_config()
 
     result: DNSResult = _make_empty_result(domain, record_type)
 
-    async def query() -> None:
-        """Populate the timed asynchronous DNS answer."""
-        resolver: AsyncResolver = create_async_resolver(nameserver, timeout_config)
-        start_time: float = time()
-        answers: Answer = await resolver.resolve(domain, record_type)
-        result["response_time"] = round((time() - start_time) * 1000, 2)
-
-        if answers.rrset and include_ttl:
-            result["ttl"] = answers.rrset.ttl
-
-        result["records"] = extract_records(answers, record_type)
-
     try:
-        await query()
-    except dns.resolver.NoAnswer:
-        result["error"] = "No records of requested type"
-    except dns.resolver.NXDOMAIN:
-        result["error"] = "Domain does not exist"
-    except dns.exception.Timeout:
-        result["error"] = "Query timeout"
-        logger.debug("DNS query timeout for %s %s", domain, record_type)
+        await _perform_async_query(
+            result,
+            domain,
+            record_type,
+            nameserver,
+            timeout_config,
+            include_ttl=include_ttl,
+        )
     except Exception as exc:
-        result["error"] = "Resolver error"
-        logger.debug("DNS resolution failed for %s %s: %s", domain, record_type, exc)
+        _apply_resolver_error(result, domain, record_type, exc)
 
     return result
 

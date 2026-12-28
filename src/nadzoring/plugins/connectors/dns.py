@@ -12,6 +12,7 @@ from nadzoring.utils.timeout import TimeoutConfig
 
 # Re-used tag tuple
 _TAGS = ("dns", "network")
+_BENCHMARK_MAX_WORKERS: int = 20
 
 
 def _ok(data: Any, latency_ms: float | None = None) -> ProbeResult:
@@ -77,7 +78,7 @@ class DnsResolveConnector(ConnectorBase):
         if errors and not results:
             return _err("; ".join(errors))
         return ProbeResult(
-            status="ok" if not errors else "degraded",
+            status="degraded" if errors else "ok",
             error="; ".join(errors) if errors else None,
             details={"data": results},
         )
@@ -126,7 +127,7 @@ class DnsReverseConnector(ConnectorBase):
         if errors and not results:
             return _err("; ".join(errors))
         return ProbeResult(
-            status="ok" if not errors else "degraded",
+            status="degraded" if errors else "ok",
             error="; ".join(errors) if errors else None,
             details={"data": results},
         )
@@ -217,14 +218,14 @@ class DnsBenchmarkConnector(ConnectorBase):
             self.servers,
             cast(RecordType, self.record_type),
             self.queries,
-            20,
+            _BENCHMARK_MAX_WORKERS,
             None,
             parallel=self.parallel,
             timeout_config=self.timeout_config,
         )
-        degraded = any(r["failed_queries"] > 0 for r in results)
+        degraded = any(result["failed_queries"] > 0 for result in results)
         return ProbeResult(
-            status="ok" if not degraded else "degraded",
+            status="degraded" if degraded else "ok",
             error="One or more benchmark servers reported failed queries" if degraded else None,
             details={"data": results},
         )

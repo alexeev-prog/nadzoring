@@ -21,6 +21,7 @@ logger: Logger = get_logger(__name__)
 _DEFAULT_DOMAIN = "google.com"
 _DEFAULT_DELAY = 0.1
 _DEFAULT_MAX_WORKERS = 5
+_ZERO_FLOAT: float = float(0)
 
 
 def benchmark_single_server(
@@ -62,8 +63,8 @@ def benchmark_single_server(
     responses: list[float] = []
     failed = 0
 
-    for i in range(queries):
-        if i > 0 and delay > 0:
+    for query_index in range(queries):
+        if query_index > 0 and delay > 0:
             sleep(delay)
 
         try:
@@ -81,13 +82,13 @@ def benchmark_single_server(
             logger.debug("Benchmark query failed for %s: %s", server, exc)
             failed += 1
 
-    success_rate: float = ((queries - failed) / queries) * 100 if queries > 0 else 0.0
+    success_rate: float = ((queries - failed) / queries) * 100 if queries > 0 else _ZERO_FLOAT
 
     return {
         "server": server,
-        "avg_response_time": statistics.mean(responses) if responses else 0.0,
-        "min_response_time": min(responses) if responses else 0.0,
-        "max_response_time": max(responses) if responses else 0.0,
+        "avg_response_time": statistics.mean(responses) if responses else _ZERO_FLOAT,
+        "min_response_time": min(responses) if responses else _ZERO_FLOAT,
+        "max_response_time": max(responses) if responses else _ZERO_FLOAT,
         "success_rate": round(success_rate, 2),
         "total_queries": queries,
         "failed_queries": failed,
@@ -142,24 +143,21 @@ def benchmark_dns_servers(
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        pass
-    else:
-        raise RuntimeError(
-            "benchmark_dns_servers() cannot run inside an active event loop; "
-            "use 'await benchmark_dns_servers_async(...)' instead."
+        return asyncio.run(
+            benchmark_dns_servers_async(
+                domain=domain,
+                servers=servers,
+                record_type=record_type,
+                queries=queries,
+                max_workers=max_workers,
+                progress_callback=progress_callback,
+                parallel=parallel,
+                timeout_config=timeout_config,
+            )
         )
-
-    return asyncio.run(
-        benchmark_dns_servers_async(
-            domain=domain,
-            servers=servers,
-            record_type=record_type,
-            queries=queries,
-            max_workers=max_workers,
-            progress_callback=progress_callback,
-            parallel=parallel,
-            timeout_config=timeout_config,
-        )
+    raise RuntimeError(
+        "benchmark_dns_servers() cannot run inside an active event loop; "
+        "use 'await benchmark_dns_servers_async(...)' instead."
     )
 
 
@@ -249,9 +247,10 @@ async def _benchmark_single_server_async(
 
     responses: list[float] = []
     failed = 0
+    query_index = 0
 
-    for i in range(queries):
-        if i > 0 and delay > 0:
+    while query_index < queries:
+        if query_index > 0 and delay > 0:
             await asyncio.sleep(delay)
 
         try:
@@ -268,19 +267,46 @@ async def _benchmark_single_server_async(
         except Exception as exc:
             logger.debug("Benchmark query failed for %s: %s", server, exc)
             failed += 1
+        query_index += 1
 
-    success_rate: float = ((queries - failed) / queries) * 100 if queries > 0 else 0.0
+    success_rate: float = ((queries - failed) / queries) * 100 if queries > 0 else _ZERO_FLOAT
 
     return {
         "server": server,
-        "avg_response_time": statistics.mean(responses) if responses else 0.0,
-        "min_response_time": min(responses) if responses else 0.0,
-        "max_response_time": max(responses) if responses else 0.0,
+        "avg_response_time": statistics.mean(responses) if responses else _ZERO_FLOAT,
+        "min_response_time": min(responses) if responses else _ZERO_FLOAT,
+        "max_response_time": max(responses) if responses else _ZERO_FLOAT,
         "success_rate": round(success_rate, 2),
         "total_queries": queries,
         "failed_queries": failed,
         "responses": responses,
     }
+
+
+async def _safe_benchmark(
+    server: str,
+    semaphore: asyncio.Semaphore,
+    domain: str,
+    record_type: RecordType,
+    queries: int,
+    timeout_config: TimeoutConfig,
+) -> tuple[str, BenchmarkResult]:
+    """Run one server benchmark, returning a fallback result on failure."""
+    try:
+        async with semaphore:
+            return (
+                server,
+                await _benchmark_single_server_async(
+                    server,
+                    domain,
+                    record_type,
+                    queries,
+                    timeout_config=timeout_config,
+                ),
+            )
+    except Exception:
+        logger.exception("Benchmark failed for %s", server)
+        return (server, _make_failed_benchmark_result(server, queries))
 
 
 async def _benchmark_parallel_async(
@@ -313,33 +339,23 @@ async def _benchmark_parallel_async(
 
     semaphore = asyncio.Semaphore(max_workers)
     results: list[BenchmarkResult] = []
-
-    async def _safe_benchmark(server: str) -> tuple[str, BenchmarkResult]:
-        try:
-            async with semaphore:
-                return (
-                    server,
-                    await _benchmark_single_server_async(
-                        server,
-                        domain,
-                        record_type,
-                        queries,
-                        timeout_config=timeout_config,
-                    ),
-                )
-        except Exception:
-            logger.exception("Benchmark failed for %s", server)
-            return (server, _make_failed_benchmark_result(server, queries))
-
     tasks: list[asyncio.Task[tuple[str, BenchmarkResult]]] = [
-        asyncio.create_task(_safe_benchmark(server)) for server in servers
+        asyncio.create_task(
+            _safe_benchmark(server, semaphore, domain, record_type, queries, timeout_config)
+        )
+        for server in servers
     ]
 
-    for i, task in enumerate(asyncio.as_completed(tasks)):
-        server, result = await task
-        results.append(result)
-        if progress_callback:
-            progress_callback(server, i + 1)
+    pending = set(tasks)
+    completed_count = 0
+    while pending:
+        done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            server, result = task.result()
+            results.append(result)
+            completed_count += 1
+            if progress_callback:
+                progress_callback(server, completed_count)
 
     return results
 
@@ -368,8 +384,10 @@ async def _benchmark_sequential_async(
 
     """
     results: list[BenchmarkResult] = []
+    index = 0
 
-    for i, server in enumerate(servers):
+    while index < len(servers):
+        server = servers[index]
         try:
             result: BenchmarkResult = await _benchmark_single_server_async(
                 server,
@@ -384,7 +402,8 @@ async def _benchmark_sequential_async(
         results.append(result)
 
         if progress_callback:
-            progress_callback(server, i + 1)
+            progress_callback(server, index + 1)
+        index += 1
 
     return results
 
@@ -393,10 +412,10 @@ def _make_failed_benchmark_result(server: str, queries: int) -> BenchmarkResult:
     """Create a deterministic fallback result for a failed server benchmark."""
     return {
         "server": server,
-        "avg_response_time": 0.0,
-        "min_response_time": 0.0,
-        "max_response_time": 0.0,
-        "success_rate": 0.0,
+        "avg_response_time": _ZERO_FLOAT,
+        "min_response_time": _ZERO_FLOAT,
+        "max_response_time": _ZERO_FLOAT,
+        "success_rate": _ZERO_FLOAT,
         "total_queries": queries,
         "failed_queries": queries,
         "responses": [],
