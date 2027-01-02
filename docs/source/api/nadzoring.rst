@@ -16,6 +16,7 @@ Subpackages
    nadzoring.commands
    nadzoring.core
    nadzoring.dns_lookup
+   nadzoring.mcp
    nadzoring.network_base
    nadzoring.pipeline
    nadzoring.security

@@ -167,7 +167,7 @@ def test_tcp_ping_and_mtr_commands(monkeypatch: pytest.MonkeyPatch):
         ["ok.example", "down.example", "--port", "8443", "--samples", "3", "-o", "json"],
     )
     assert result.exit_code == 0
-    assert calls == [("ok.example", 8443, 3), ("down.example", 8443, 3)]
+    assert sorted(calls) == [("down.example", 8443, 3), ("ok.example", 8443, 3)]
     rows = json.loads(result.output)
     assert [row["host"] for row in rows] == ["ok.example", "down.example"]
     assert rows[1]["error"] == "connection refused"

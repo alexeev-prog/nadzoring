@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 
 import requests
 
+from nadzoring.blocking.budget import bounded_timeout, deadline_for
 from nadzoring.blocking.constants import (
     _BLOCK_PAGE_NETWORKS,
     BLOCK_PAGE_HOSTS,
@@ -176,6 +177,8 @@ def _fetch(url: str, timeout_config: TimeoutConfig) -> HttpAttempt:
     try:
         response = _request(url, timeout_config)
         return _process_response(response, url, start)
+    except OperationTimeoutError:
+        raise
     except (requests.exceptions.RequestException, OSError, ValueError) as exc:
         return _empty_attempt(url, f"{_request_error_prefix(exc)}: {exc}", _elapsed_ms(start))
     finally:
@@ -267,12 +270,15 @@ def check_http(
     https_port = normalized.port if normalized.scheme == "https" else _HTTPS_PORT
     https_url = build_url(normalized, scheme="https", port=https_port)
     http_url = build_url(normalized, scheme="http", port=_HTTP_PORT)
+    deadline = deadline_for(config)
 
     try:
         with timeout_context(config):
-            https = _fetch(https_url, config)
+            https = _fetch(https_url, bounded_timeout(config, deadline))
             http = (
-                _fetch(http_url, config) if check_plain_http else _empty_attempt(http_url, "plain HTTP probe disabled")
+                _fetch(http_url, bounded_timeout(config, deadline))
+                if check_plain_http
+                else _empty_attempt(http_url, "plain HTTP probe disabled")
             )
     except OperationTimeoutError:
         duration = _elapsed_ms(start)

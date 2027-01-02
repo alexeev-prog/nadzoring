@@ -27,7 +27,24 @@ Package Layout
    │   ├── http_commands.py      #   http group
    │   ├── trace_commands.py     #   trace group
    │   ├── asn_commands.py       #   asn group
+   │   ├── mcp_commands.py       #   mcp group (lazy SDK import)
    │   └── isitup_commands.py    #   isitup / is-down
+   │
+   ├── mcp/                      # Optional MCP server package
+   │   ├── server.py             #   MCPServer, stdio and loopback HTTP
+   │   ├── tools.py              #   curated tools, run_command, mutating tools
+   │   ├── allowlist.py          #   fail-closed read-only command registry
+   │   ├── inputs_*.py           #   strict Pydantic input models
+   │   ├── adapters_*.py         #   in-process domain adapters
+   │   ├── validation.py         #   envelope, JSON safety, truncation, catalog models
+   │   ├── resources.py          #   catalogue, llms.txt and result-schema resources
+   │   ├── prompts.py            #   workflow prompts
+   │   ├── tokens.py             #   purpose-aware MCP token checks and roles
+   │   ├── loopback.py           #   loopback host validation and endpoint URLs
+   │   ├── port_spec.py          #   shared port-range parser for scans and schemas
+   │   ├── sdk.py                #   optional MCP SDK availability probe
+   │   ├── inspector.py          #   MCP Inspector command builder and launcher
+   │   └── snippets.py           #   Claude Desktop/Cursor/OpenCode snippets
    │
    ├── dns_lookup/               # Domain layer — DNS
    │
@@ -65,6 +82,16 @@ Layer Responsibilities
     Contains all business logic.  Modules are scoped to a single concern
     (SRP).  Functions return typed dicts or dataclasses; they never print
     or call Click.
+
+**Optional MCP layer** (``mcp/``, ``commands/mcp_commands.py``, ``web/mcp_control.py``)
+    Wraps domain functions and the guarded CLI runner as MCP tools.  The
+    package is imported lazily only by ``nadzoring mcp ...`` and the dashboard
+    MCP endpoints; core imports and non-MCP commands never require the optional
+    SDK.  Input models validate arguments strictly, adapters stay thin, and the
+    server layer owns transports, bearer authentication and role filtering.
+    ``web/mcp_control.py`` manages the dashboard-started loopback HTTP server
+    process, preflight checks, state snapshots and bounded logs without
+    importing the SDK at dashboard startup.
 
 **Integrations** (``plugins/``)
     Optional connector classes for Python embedders (monitoring, tests).

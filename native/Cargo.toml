@@ -1,6 +1,6 @@
 [package]
 name = "nadzoring-native"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "Optional Rust acceleration helpers for the Nadzoring CLI and dashboard"
 license = "GPL-3.0-or-later"

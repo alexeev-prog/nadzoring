@@ -218,3 +218,11 @@ def test_check_quic_uses_supplied_addresses(monkeypatch):
     )
     assert result["attempts"][0]["address"] == "192.0.2.9"
     assert called is False
+
+
+def test_attempt_operation_timeout_propagates(monkeypatch):
+    """Lifetime timeout errors are re-raised instead of mapped to probe timeouts."""
+    sock = FakeUdpSocket(recv_error=OperationTimeoutError())
+    monkeypatch.setattr(quic_module.socket, "socket", lambda *args: sock)
+    with pytest.raises(OperationTimeoutError):
+        _attempt("192.0.2.1", 443, TimeoutConfig(lifetime=1))

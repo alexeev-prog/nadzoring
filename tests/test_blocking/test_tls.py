@@ -380,3 +380,13 @@ def test_check_tls_success_no_control(monkeypatch):
     )
     assert result["layer"]["status"] == "ok"
     assert result["certificate_mismatch"] is False
+
+
+def test_attempt_operation_timeout_propagates(monkeypatch):
+    """Lifetime timeout errors are re-raised instead of mapped to handshake timeouts."""
+    def fail(*args):
+        raise OperationTimeoutError
+
+    monkeypatch.setattr(tls_module, "_handshake", fail)
+    with pytest.raises(OperationTimeoutError):
+        _attempt("192.0.2.1", 443, "example.com", "example.com", TimeoutConfig(lifetime=1))

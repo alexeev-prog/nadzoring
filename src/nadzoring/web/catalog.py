@@ -52,6 +52,7 @@ _GROUP_METADATA: Mapping[str, Mapping[str, str]] = MappingProxyType({
     "completion": {_DESCRIPTION: "Shell completion script generation", _ICON: "command"},
     "thirdparty": {_DESCRIPTION: "Manage and run external tools with argument policies", _ICON: "tool"},
     "pipeline": {_DESCRIPTION: "Portable pipelines, templates, versions and CI/CD export", _ICON: "pipeline"},
+    "mcp": {_DESCRIPTION: "Model Context Protocol server, client config and tool catalogue", _ICON: "graph"},
     "general": {_DESCRIPTION: "Top-level utility commands", _ICON: "command"},
 })
 

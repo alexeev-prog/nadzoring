@@ -46,6 +46,8 @@ from nadzoring.history import (
     utc_now,
 )
 from nadzoring.logger import get_logger
+from nadzoring.mcp.sdk import mcp_sdk_installed
+from nadzoring.mcp.snippets import client_config_snippets
 from nadzoring.pipeline.converters import convert_pipeline
 from nadzoring.pipeline.files import parse_pipeline_text
 from nadzoring.pipeline.library import get_template as get_pipeline_template
@@ -98,6 +100,7 @@ from nadzoring.web.backup import BACKUP_FORMAT, BACKUP_VERSION, collect_backup, 
 from nadzoring.web.catalog import build_catalog, catalog_groups
 from nadzoring.web.export import EXPORT_FORMATS, export_result
 from nadzoring.web.logs import EventLog, default_log_path
+from nadzoring.web.mcp_control import McpServerManager
 from nadzoring.web.metrics import render_metrics
 from nadzoring.web.notifications import (
     NOTIFICATION_EVENTS,
@@ -279,6 +282,9 @@ class WebSettings:
         disable_auth: Run without authentication even if a credential store exists.
         metrics_enabled: Expose Prometheus metrics on ``/metrics``.
         metrics_token: Optional bearer token protecting ``/metrics``.
+        mcp_host: Loopback host advertised for the MCP HTTP transport.
+        mcp_port: Loopback port advertised for the MCP HTTP transport.
+        mcp_allow_mutating: Whether mutating MCP tools are enabled.
     """
 
     static_dir: Path
@@ -294,6 +300,9 @@ class WebSettings:
     metrics_enabled: bool = True
     metrics_token: str | None = None
     config_file: Path | None = None
+    mcp_host: str = "127.0.0.1"
+    mcp_port: int = 8766
+    mcp_allow_mutating: bool = False
 
 
 @dataclass
@@ -346,7 +355,10 @@ def settings_from_config(
         disable_auth=disable_auth,
         metrics_enabled=config.web_metrics_enabled,
         metrics_token=config.web_metrics_token,
-        config_file=resolve_config_path(),
+        config_file=config.source or resolve_config_path(),
+        mcp_host=config.mcp_host,
+        mcp_port=config.mcp_port,
+        mcp_allow_mutating=config.mcp_allow_mutating,
     )
 
 
@@ -488,14 +500,13 @@ def _requested_timeout(payload: dict[str, Any], default: float) -> float:
     value = payload.get("timeout")
     if value is None:
         return default
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, int | float)
-        or not math.isfinite(float(value))
-        or value <= 0
-    ):
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise TypeError("'timeout' must be a positive number")
+    if value <= 0:
         raise ValueError("'timeout' must be a positive number")
-    return float(value)
+    if math.isfinite(float(value)):
+        return float(value)
+    raise ValueError("'timeout' must be a positive number")
 
 
 def _owasp_framework(request: web.Request) -> str:
@@ -599,6 +610,13 @@ class Dashboard:
                 except (TypeError, ValueError):
                     self.notifications = NotificationConfig()
         self.tokens_file = tokens_path(settings.log_file)
+        self.mcp_manager = McpServerManager(
+            host=settings.mcp_host,
+            port=settings.mcp_port,
+            allow_mutating=settings.mcp_allow_mutating,
+            tokens_file=self.tokens_file,
+            config_file=settings.config_file,
+        )
         self.active_pipeline_runs: dict[str, dict[str, Any]] = {}
         self.startup_retention = apply_retention(settings, self.preferences)
         self.widgets_path = monitoring_path(settings.log_file)
@@ -1969,6 +1987,92 @@ class Dashboard:
         self.events.append("api_token", "API token revoked", token_id=token_id)
         return _json({"deleted": True})
 
+    async def mcp_status_view(self, _request: web.Request) -> web.Response:
+        """Return MCP availability, loopback endpoint settings and client snippets."""
+        sdk_installed = mcp_sdk_installed()
+        return _json({
+            "sdk_installed": sdk_installed,
+            "transport": "stdio",
+            "host": self.settings.mcp_host,
+            "port": self.settings.mcp_port,
+            "endpoint": "/mcp",
+            "loopback_only": True,
+            "allow_mutating": self.settings.mcp_allow_mutating,
+            "server": self.mcp_manager.snapshot(),
+            "snippets": client_config_snippets(
+                host=self.settings.mcp_host,
+                port=self.settings.mcp_port,
+            ),
+        })
+
+    async def mcp_preflight_view(self, _request: web.Request) -> web.Response:
+        """Check whether the MCP HTTP server can be started."""
+        return _json(self.mcp_manager.preflight())
+
+    async def mcp_server_start_view(self, _request: web.Request) -> web.Response:
+        """Start the MCP HTTP server in the background."""
+        if self.mcp_manager.snapshot()["state"] in {"starting", "running", "stopping"}:
+            return _error("MCP server is already running", status=_HTTP_CONFLICT)
+        preflight = self.mcp_manager.preflight()
+        if not preflight["ok"]:
+            return _json(
+                {"error": "MCP server preflight failed", "preflight": preflight},
+                status=_HTTP_BAD_REQUEST,
+            )
+        snapshot = await asyncio.to_thread(self.mcp_manager.start)
+        if snapshot["state"] != "running":
+            return _json(
+                {"error": snapshot.get("last_error") or "MCP server failed to start", "server": snapshot},
+                status=_HTTP_INTERNAL_SERVER_ERROR,
+            )
+        self.events.append(
+            "mcp_server",
+            "MCP server started",
+            host=snapshot["host"],
+            port=snapshot["port"],
+        )
+        return _json({"server": snapshot})
+
+    async def mcp_server_stop_view(self, _request: web.Request) -> web.Response:
+        """Stop the dashboard-managed MCP HTTP server."""
+        was_active = self.mcp_manager.snapshot()["state"] in {"starting", "running"}
+        snapshot = await asyncio.to_thread(self.mcp_manager.stop)
+        if snapshot["state"] != "stopped":
+            return _json(
+                {"error": snapshot.get("last_error") or "MCP server did not stop", "server": snapshot},
+                status=_HTTP_INTERNAL_SERVER_ERROR,
+            )
+        if was_active:
+            self.events.append("mcp_server", "MCP server stopped")
+        return _json({"server": snapshot})
+
+    async def mcp_logs_view(self, request: web.Request) -> web.Response:
+        """Return recent MCP server log entries."""
+        raw_limit = request.query.get("limit", "200")
+        try:
+            limit = int(raw_limit)
+        except ValueError as exc:
+            raise ValueError("limit must be an integer") from exc
+        if not 1 <= limit <= _MAX_LOGS_LIMIT:
+            raise ValueError(f"limit must be between 1 and {_MAX_LOGS_LIMIT}")
+        lines = self.mcp_manager.logs(limit)
+        return _json({"lines": lines, "total": len(lines)})
+
+    async def mcp_catalog_view(self, _request: web.Request) -> web.Response:
+        """Return the read-only MCP tool, prompt and resource catalogue."""
+        try:
+            from nadzoring.mcp.resources import build_catalog_payload
+        except ImportError:
+            return _json({
+                "available": False,
+                "allow_mutating": self.settings.mcp_allow_mutating,
+                "tools": [],
+                "prompts": [],
+                "resources": [],
+            })
+        payload = build_catalog_payload(allow_mutating=self.settings.mcp_allow_mutating)
+        return _json({**payload, "available": True})
+
     async def prune_retention_view(self, _request: web.Request) -> web.Response:
         """Run configured retention pruning immediately."""
         report = apply_retention(self.settings, self.preferences)
@@ -2354,7 +2458,7 @@ class Dashboard:
         if not authorization.startswith("Bearer "):
             return None
         raw_token = authorization[7:].strip()
-        token_record = authenticate_token(self.tokens_file, raw_token)
+        token_record = authenticate_token(self.tokens_file, raw_token, purpose="web")
         if token_record is None:
             return _error("Invalid or expired API token", status=_HTTP_UNAUTHORIZED)
         if not role_allows(token_record["role"], request.method, request.path):
@@ -2438,9 +2542,10 @@ class Dashboard:
             cleaned = dict(step)
             if isinstance(step.get("artifacts"), list):
                 cleaned["artifacts"] = [
-                    metadata_by_name.get(str(item.get(_FIELD_NAME) or ""), {
-                        key: value for key, value in item.items() if key != "content"
-                    })
+                    metadata_by_name.get(
+                        str(item.get(_FIELD_NAME) or ""),
+                        {key: value for key, value in item.items() if key != "content"},
+                    )
                     for item in step["artifacts"]
                     if isinstance(item, dict)
                 ]
@@ -2490,11 +2595,7 @@ class Dashboard:
     def _find_run(self, run_id: str) -> dict[str, Any] | None:
         """Find a persisted pipeline run by id."""
         return next(
-            (
-                item
-                for item in self._load_runs()
-                if (item.get("run_id") or item.get(_FIELD_ID)) == run_id
-            ),
+            (item for item in self._load_runs() if (item.get("run_id") or item.get(_FIELD_ID)) == run_id),
             None,
         )
 
@@ -2542,7 +2643,9 @@ class Dashboard:
             "series": history_series(selected, max_points=self.preferences.chart_points),
             "samples": samples,
             "success_pct": success_pct,
-            "last_observation": None if last is None else {
+            "last_observation": None
+            if last is None
+            else {
                 "timestamp": last.get("timestamp"),
                 "status": last.get("status"),
                 "latency_ms": last.get("latency_ms"),
@@ -2722,14 +2825,14 @@ class Dashboard:
         self._monitor_task = asyncio.create_task(self._monitoring_loop())
 
     async def _on_cleanup(self, _app: web.Application) -> None:
-        """Stop the background monitoring scheduler cleanly."""
+        """Stop the background monitoring scheduler and MCP server cleanly."""
         task = self._monitor_task
         self._monitor_task = None
-        if task is None:
-            return
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        await asyncio.to_thread(self.mcp_manager.stop)
 
     def _integrations_info(self) -> dict[str, Any]:
         """Describe integration endpoints without exposing secret values."""
@@ -3054,6 +3157,12 @@ class Dashboard:
         app.router.add_put("/api/tokens/{token_id}", self.update_token_view)
         app.router.add_delete("/api/tokens/{token_id}", self.delete_token_view)
         app.router.add_post("/api/retention/prune", self.prune_retention_view)
+        app.router.add_get("/api/mcp/status", self.mcp_status_view)
+        app.router.add_get("/api/mcp/catalog", self.mcp_catalog_view)
+        app.router.add_post("/api/mcp/preflight", self.mcp_preflight_view)
+        app.router.add_post("/api/mcp/server/start", self.mcp_server_start_view)
+        app.router.add_post("/api/mcp/server/stop", self.mcp_server_stop_view)
+        app.router.add_get("/api/mcp/logs", self.mcp_logs_view)
 
     def _register_platform_routes(self, app: web.Application) -> None:
         """Register dashboard API routes."""

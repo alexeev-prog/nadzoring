@@ -12,6 +12,7 @@ const PALETTE_VIEWS = [
   { view: "owasp", title: "OWASP Top 10", icon: "shield" },
   { view: "tools", title: "External tools", icon: "tool" },
   { view: "automation", title: "Automation", icon: "bell" },
+  { view: "mcp", title: "MCP server", icon: "graph" },
   { view: "help", title: "Help & security guide", icon: "help" },
   { view: "settings", title: "Dashboard settings", icon: "settings" },
 ];
@@ -164,6 +165,9 @@ async function refreshCurrent() {
     } else if (state.view === "automation") {
       await loadAutomation();
       renderAutomation();
+    } else if (state.view === "mcp") {
+      await loadMcp();
+      renderMcp();
     } else {
       renderHelp();
     }
@@ -176,7 +180,7 @@ async function route() {
   const app = $("#app");
   if (!app || app.classList.contains("hidden")) return;
   const { view } = parseRoute();
-  const allowed = ["dashboard", "console", "monitoring", "crypto", "pipelines", "reports", "history", "logs", "owasp", "tools", "automation", "help", "settings"];
+  const allowed = ["dashboard", "console", "monitoring", "crypto", "pipelines", "reports", "history", "logs", "owasp", "tools", "automation", "mcp", "help", "settings"];
   const nextView = allowed.includes(view) ? view : "dashboard";
   if (state.view === "monitoring" && nextView !== "monitoring" && typeof stopMonitoringPolling === "function") {
     stopMonitoringPolling();
@@ -235,6 +239,10 @@ async function route() {
       if (!state.automation) renderLoading();
       await loadAutomation();
       renderAutomation();
+    } else if (state.view === "mcp") {
+      if (!state.mcpStatus) renderLoading();
+      await loadMcp();
+      renderMcp();
     } else {
       renderHelp();
     }

@@ -15,4 +15,6 @@ Submodules
    nadzoring.utils.decorators
    nadzoring.utils.errors
    nadzoring.utils.formatters
+   nadzoring.utils.parallel
+   nadzoring.utils.timeout
    nadzoring.utils.validators

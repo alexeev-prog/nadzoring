@@ -62,6 +62,11 @@ const state = {
   thirdparty: null,
   automation: null,
   automationHistory: null,
+  mcpStatus: null,
+  mcpCatalog: null,
+  mcpTokens: [],
+  mcpRoles: [],
+  mcpQuery: "",
   cryptoStatus: null,
   cryptoResult: null,
   cryptoTemplates: null,
@@ -84,6 +89,7 @@ const WORKSPACE_VIEWS = [
   { view: "owasp", title: "OWASP Top 10", icon: "shield" },
   { view: "tools", title: "External tools", icon: "tool" },
   { view: "automation", title: "Automation", icon: "bell" },
+  { view: "mcp", title: "MCP server", icon: "graph" },
   { view: "help", title: "Help & security guide", icon: "help" },
   { view: "settings", title: "Dashboard settings", icon: "settings" },
 ];
@@ -1314,7 +1320,7 @@ function bindGlobalUI() {
     }
     if (isModalOpen()) return;
     if (event.altKey && !event.ctrlKey && !event.metaKey && /^[0-9]$/.test(event.key)) {
-      const views = ["dashboard", "console", "monitoring", "crypto", "pipelines", "reports", "history", "logs", "tools", "automation", "settings"];
+      const views = ["dashboard", "console", "monitoring", "crypto", "pipelines", "reports", "history", "logs", "tools", "automation", "mcp", "settings"];
       const index = Number(event.key) - 1;
       if (views[index]) {
         event.preventDefault();

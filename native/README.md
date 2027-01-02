@@ -6,7 +6,7 @@ maturin. Install it alongside the core package to enable the compiled backend
 (it is published as a separate wheel with the same version as `nadzoring`):
 
 ```bash
-pip install nadzoring-native==1.0.0
+pip install nadzoring-native==1.1.0
 # or from a repository checkout:
 pip install maturin
 maturin develop --release --manifest-path native/Cargo.toml

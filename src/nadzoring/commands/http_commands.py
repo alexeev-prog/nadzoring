@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 import click
@@ -16,6 +17,7 @@ from nadzoring.network_base.http_tools import (
 from nadzoring.security.crypto import CryptoPolicy, audit_tls
 from nadzoring.security.http_headers import check_http_security_headers
 from nadzoring.utils.decorators import common_cli_options
+from nadzoring.utils.parallel import run_parallel
 from nadzoring.utils.timeout import TimeoutConfig
 
 _DEFAULT_MAX_URLS: int = 50
@@ -25,6 +27,34 @@ _DEFAULT_TLS_PORT: int = 443
 @click.group(name="http")
 def http_group() -> None:
     """HTTP status, headers, methods and sitemap inspection."""
+
+
+def _status_row(
+    url: str,
+    timeout_config: TimeoutConfig,
+    method: str,
+    *,
+    no_redirects: bool,
+    no_verify: bool,
+) -> dict[str, Any]:
+    """Fetch one URL and build its status row."""
+    report = http_status(
+        url,
+        method=method,
+        follow_redirects=not no_redirects,
+        verify_ssl=not no_verify,
+        timeout_config=timeout_config,
+    )
+    redirects = report.get("redirects") or []
+    return {
+        "url": report["url"],
+        "method": report["method"],
+        "status_code": report["status_code"] or report["error"] or "error",
+        "final_url": report["final_url"] or "—",
+        "redirects": len(redirects),
+        "size_bytes": "—" if report["size_bytes"] is None else report["size_bytes"],
+        "elapsed_ms": "—" if report["elapsed_ms"] is None else report["elapsed_ms"],
+    }
 
 
 @http_group.command(name="status")
@@ -42,26 +72,40 @@ def http_status_command(
     no_verify: bool,
 ) -> list[dict[str, Any]]:
     """Fetch URLs and report status, timing and redirects."""
-    results = []
-    for url in urls:
-        report = http_status(
+    checker = partial(_status_row, method=method, no_redirects=no_redirects, no_verify=no_verify)
+    return run_parallel(checker, urls, timeout_config)
+
+
+def _headers_rows(
+    url: str,
+    timeout_config: TimeoutConfig,
+    *,
+    security: bool,
+    no_verify: bool,
+) -> list[dict[str, Any]]:
+    """Inspect one URL and build its header rows."""
+    if security:
+        analysis = check_http_security_headers(
             url,
-            method=method,
-            follow_redirects=not no_redirects,
-            verify_ssl=not no_verify,
             timeout_config=timeout_config,
+            verify_ssl=not no_verify,
         )
-        redirects = report.get("redirects") or []
-        results.append({
-            "url": report["url"],
-            "method": report["method"],
-            "status_code": report["status_code"] or report["error"] or "error",
-            "final_url": report["final_url"] or "—",
-            "redirects": len(redirects),
-            "size_bytes": "—" if report["size_bytes"] is None else report["size_bytes"],
-            "elapsed_ms": "—" if report["elapsed_ms"] is None else report["elapsed_ms"],
-        })
-    return results
+        return [{
+            "url": analysis["url"],
+            "status_code": analysis["status_code"] or analysis["error"] or "error",
+            "score": analysis["score"],
+            "missing": ", ".join(analysis["missing"]),
+            "deprecated": ", ".join(analysis["deprecated"]),
+        }]
+    report = http_headers(url, verify_ssl=not no_verify, timeout_config=timeout_config)
+    if report["error"]:
+        return [{"url": report["url"], "header": "error", "value": report["error"]}]
+    rows = [{"url": report["final_url"], "header": ":status", "value": report["status_code"]}]
+    rows.extend(
+        {"url": report["final_url"], "header": header, "value": value}
+        for header, value in report["headers"].items()
+    )
+    return rows
 
 
 @http_group.command(name="headers")
@@ -77,32 +121,23 @@ def http_headers_command(
     no_verify: bool,
 ) -> list[dict[str, Any]]:
     """List all response headers, or security-header analysis with --security."""
-    rows: list[dict[str, Any]] = []
-    for url in urls:
-        if security:
-            analysis = check_http_security_headers(
-                url,
-                timeout_config=timeout_config,
-                verify_ssl=not no_verify,
-            )
-            rows.append({
-                "url": analysis["url"],
-                "status_code": analysis["status_code"] or analysis["error"] or "error",
-                "score": analysis["score"],
-                "missing": ", ".join(analysis["missing"]),
-                "deprecated": ", ".join(analysis["deprecated"]),
-            })
-            continue
-        report = http_headers(url, verify_ssl=not no_verify, timeout_config=timeout_config)
-        if report["error"]:
-            rows.append({"url": report["url"], "header": "error", "value": report["error"]})
-            continue
-        rows.append({"url": report["final_url"], "header": ":status", "value": report["status_code"]})
-        rows.extend(
-            {"url": report["final_url"], "header": header, "value": value}
-            for header, value in report["headers"].items()
-        )
-    return rows
+    checker = partial(_headers_rows, security=security, no_verify=no_verify)
+    groups = run_parallel(checker, urls, timeout_config)
+    return [row for rows in groups for row in rows]
+
+
+def _methods_row(url: str, timeout_config: TimeoutConfig, *, no_verify: bool) -> dict[str, Any]:
+    """Probe methods for one URL and build its row."""
+    report = http_methods(url, verify_ssl=not no_verify, timeout_config=timeout_config)
+    probed = report.get("probed", {})
+    return {
+        "url": report["url"],
+        "allow": ", ".join(report.get("allow", [])) or "—",
+        "options": probed.get("OPTIONS", "—"),
+        "head": probed.get("HEAD", "—"),
+        "get": probed.get("GET", "—"),
+        "error": report.get("error") or "",
+    }
 
 
 @http_group.command(name="methods")
@@ -116,19 +151,24 @@ def http_methods_command(
     no_verify: bool,
 ) -> list[dict[str, Any]]:
     """Probe OPTIONS/HEAD/GET and report the advertised Allow header."""
-    rows: list[dict[str, Any]] = []
-    for url in urls:
-        report = http_methods(url, verify_ssl=not no_verify, timeout_config=timeout_config)
-        probed = report.get("probed", {})
-        rows.append({
-            "url": report["url"],
-            "allow": ", ".join(report.get("allow", [])) or "—",
-            "options": probed.get("OPTIONS", "—"),
-            "head": probed.get("HEAD", "—"),
-            "get": probed.get("GET", "—"),
-            "error": report.get("error") or "",
-        })
-    return rows
+    checker = partial(_methods_row, no_verify=no_verify)
+    return run_parallel(checker, urls, timeout_config)
+
+
+def _sitemap_rows(
+    url: str,
+    timeout_config: TimeoutConfig,
+    *,
+    max_urls: int,
+    no_verify: bool,
+) -> list[dict[str, Any]]:
+    """Read one sitemap and return its rows."""
+    return http_sitemap(
+        url,
+        max_urls=max_urls,
+        verify_ssl=not no_verify,
+        timeout_config=timeout_config,
+    )
 
 
 @http_group.command(name="sitemap")
@@ -150,17 +190,9 @@ def http_sitemap_command(
     no_verify: bool,
 ) -> list[dict[str, Any]]:
     """Read sitemap.xml files and check the listed URLs."""
-    rows: list[dict[str, Any]] = []
-    for url in urls:
-        rows.extend(
-            http_sitemap(
-                url,
-                max_urls=max_urls,
-                verify_ssl=not no_verify,
-                timeout_config=timeout_config,
-            )
-        )
-    return rows
+    checker = partial(_sitemap_rows, max_urls=max_urls, no_verify=no_verify)
+    groups = run_parallel(checker, urls, timeout_config)
+    return [row for rows in groups for row in rows]
 
 
 @http_group.command(name="tls")

@@ -28,6 +28,7 @@ function groupIcon(group) {
     completion: "command",
     thirdparty: "tool",
     pipeline: "pipeline",
+    mcp: "graph",
     general: "command",
   };
   return map[group] || "command";
@@ -1673,6 +1674,7 @@ const SETTINGS_VIEW_OPTIONS = [
   ["owasp", "OWASP Top 10"],
   ["tools", "External tools"],
   ["automation", "Automation"],
+  ["mcp", "MCP server"],
   ["help", "Help"],
 ];
 

@@ -10,8 +10,6 @@ sys.path.insert(0, os.path.abspath(".."))
 sys.path.insert(0, os.path.abspath(os.path.join("..", "..")))
 sys.path.insert(0, os.path.abspath("../src"))
 sys.path.insert(0, os.path.abspath("src"))
-sys.path.insert(0, os.path.abspath("../src/nadzoring"))
-sys.path.insert(0, os.path.abspath("src/nadzoring"))
 
 
 if "POLYVERSION_DATA" in os.environ:
@@ -58,6 +56,9 @@ napoleon_numpy_docstring = False
 napoleon_include_init_with_doc = True
 autodoc_typehints = "description"
 autodoc_typehints_format = "short"
+# MCP signatures use the builtin ``type[...]`` alias, which conflicts with
+# unrelated attributes named ``type`` in other autodoc-generated pages.
+suppress_warnings = ["ref.python"]
 autodoc_member_order = "bysource"
 autodoc_preserve_defaults = True
 

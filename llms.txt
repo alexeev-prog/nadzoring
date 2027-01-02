@@ -10,6 +10,8 @@ monitoring, website block detection, and network analysis.
 - [Command Reference](https://alexeev-prog.github.io/nadzoring/main/source/commands/all_commands.html): Available CLI commands and usage.
 - [Python API Reference](https://alexeev-prog.github.io/nadzoring/main/source/api_examples.html): Python API documentation.
 - [Examples](https://alexeev-prog.github.io/nadzoring/main/source/code_examples.html): Usage and code examples.
+- [MCP Server](https://alexeev-prog.github.io/nadzoring/main/source/mcp.html): Optional `nadzoring[mcp]` server, 26 read-only tools, guarded `run_command`, gated mutating tools, prompts, resources, loopback HTTP authentication, absolute-path Claude Desktop/Cursor/OpenCode snippets with bearer headers, MCP Inspector launcher and dashboard server lifecycle controls (preflight/start/stop/status/logs).
+- [MCP Commands](https://alexeev-prog.github.io/nadzoring/main/source/commands/mcp.html): `nadzoring mcp serve`, `tools`, `config` and `inspector`.
 
 ## Overview
 
@@ -24,3 +26,4 @@ security auditing, ARP monitoring, SSL/TLS certificate inspection, and subdomain
 - [Network](https://alexeev-prog.github.io/nadzoring/main/source/commands/all_commands.html): Network diagnostics including ping, HTTP probing, port scanning, WHOIS, traceroute, and routing.
 - [Security](https://alexeev-prog.github.io/nadzoring/main/source/commands/all_commands.html): SSL/TLS, HTTP security headers, email security, subdomain discovery, and certificate monitoring.
 - [ARP](https://alexeev-prog.github.io/nadzoring/main/source/commands/all_commands.html): ARP cache inspection, spoofing detection, and monitoring.
+- [MCP](https://alexeev-prog.github.io/nadzoring/main/source/commands/mcp.html): Optional Model Context Protocol server over stdio or loopback Streamable HTTP with MCP-purpose bearer tokens.

@@ -12,6 +12,7 @@ import socket
 from logging import Logger
 from time import perf_counter
 
+from nadzoring.blocking.budget import bounded_timeout, deadline_for
 from nadzoring.blocking.constants import (
     DEFAULT_MAX_ADDRESSES,
     QUIC_PROBE_SIZE,
@@ -22,6 +23,7 @@ from nadzoring.blocking.models import (
     QuicAttempt,
     QuicCheckReport,
 )
+from nadzoring.blocking.parallel import parallel_map
 from nadzoring.blocking.tcp import resolve_addresses
 from nadzoring.logger import get_logger
 from nadzoring.utils.timeout import (
@@ -97,11 +99,13 @@ def _attempt(address: str, port: int, timeout_config: TimeoutConfig) -> QuicAtte
         sock = socket.socket(family, socket.SOCK_DGRAM)
         _send_quic_probe(sock, address, port, timeout_config)
         payload = sock.recv(_QUIC_RECV_SIZE)
-    except TimeoutError:
-        return _attempt_result(address, port, "timeout", start, "No UDP response")
+    except OperationTimeoutError:
+        raise
     except ConnectionRefusedError:
         return _attempt_result(address, port, "refused", start, "ICMP port unreachable")
     except OSError as exc:
+        if isinstance(exc, TimeoutError):
+            return _attempt_result(address, port, "timeout", start, "No UDP response")
         status = "unreachable" if exc.errno in {101, 113} else "error"
         return _attempt_result(address, port, status, start, str(exc))
     finally:
@@ -199,9 +203,12 @@ def check_quic(
         layer = _layer("error", "quic_no_addresses", f"Could not resolve {target}.", "high")
         return {"layer": layer, "target": target, "port": port, "attempts": attempts}
 
+    deadline = deadline_for(config)
     try:
-        with timeout_context(config):
-            attempts = [_attempt(address, port, config) for address in resolved[:max_addresses]]
+        attempt_config = bounded_timeout(config, deadline)
+        selected = resolved[:max_addresses]
+        with timeout_context(attempt_config):
+            attempts = parallel_map(lambda address: _attempt(address, port, attempt_config), selected)
     except OperationTimeoutError:
         duration = round((perf_counter() - start) * 1000, 2)
         layer = _layer("error", "quic_probe_timeout", "QUIC probe exceeded its lifetime timeout.", "high", duration)

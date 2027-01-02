@@ -686,6 +686,42 @@ def check_ssl_certificate(
     return result
 
 
+def compact_ssl_result(result: dict[str, Any]) -> dict[str, Any]:
+    """Build the compact certificate summary shared by CLI and MCP outputs.
+
+    Args:
+        result: Full certificate result mapping.
+
+    Returns:
+        Filtered summary with key, issuer, subject and protocol fields.
+    """
+    public_key = result.get("public_key") or {}
+    key_text: str | None = None
+    if public_key:
+        key_text = "{algorithm}/{curve_or_size}".format(
+            algorithm=public_key.get("algorithm", "?"),
+            curve_or_size=public_key.get("curve") or str(public_key.get("key_size", "?")),
+        )
+    filtered: dict[str, Any] = {
+        "domain": result.get("domain"),
+        "status": result.get("status", "unknown"),
+        "remaining_days": result.get("remaining_days"),
+        "expiry_date": result.get("expiry_date"),
+        "verification": result.get("verification"),
+        "issuer_cn": (result.get("issuer") or {}).get("CN", "Unknown"),
+        "subject_cn": (result.get("subject") or {}).get("CN", "Unknown"),
+        "key": key_text,
+        "domain_match": result.get("domain_match"),
+        "protocols_supported": ", ".join((result.get("protocols") or {}).get("supported", [])) or None,
+        "has_outdated_protocols": (result.get("protocols") or {}).get("has_outdated"),
+    }
+    if result.get("warning") is not None:
+        filtered["warning"] = result["warning"]
+    if result.get("error") is not None:
+        filtered["error"] = result["error"]
+    return {key: value for key, value in filtered.items() if value is not None}
+
+
 def _ssl_error_message(error: Exception) -> str:
     """Map an SSL check exception to its user-facing error message."""
     if isinstance(error, ssl.SSLCertVerificationError):

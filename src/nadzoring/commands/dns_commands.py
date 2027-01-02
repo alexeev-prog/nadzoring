@@ -53,6 +53,7 @@ from nadzoring.utils.formatters import (
     format_dns_record,
     format_dns_trace,
 )
+from nadzoring.utils.parallel import run_parallel
 from nadzoring.utils.timeout import TimeoutConfig
 
 logger: Logger = get_logger(__name__)
@@ -879,6 +880,38 @@ def poisoning_command(
     return format_dns_poisoning(dict(result))
 
 
+def _zone_rows_for(
+    domain: str,
+    timeout_config: TimeoutConfig,
+    *,
+    nameserver: str | None,
+) -> list[dict[str, Any]]:
+    """Build zone rows for one domain."""
+    return zone_rows(check_zone(domain, nameserver=nameserver, timeout_config=timeout_config))
+
+
+def _dnssec_rows_for(
+    domain: str,
+    timeout_config: TimeoutConfig,
+    *,
+    nameserver: str | None,
+) -> list[dict[str, Any]]:
+    """Build DNSSEC rows for one domain."""
+    return dnssec_rows(check_dnssec(domain, nameserver=nameserver, timeout_config=timeout_config))
+
+
+def _doh_rows_for(
+    domain: str,
+    timeout_config: TimeoutConfig,
+    *,
+    server: str | None,
+    record_type: str,
+) -> list[dict[str, Any]]:
+    """Resolve one domain over DoH and build rows."""
+    report = query_doh(domain, record_type, server=server, timeout_config=timeout_config)
+    return doh_rows(report)
+
+
 @dns_group.command(name="zone")
 @common_cli_options(include_quiet=True, include_timeout=True)
 @click.argument("domains", nargs=-1, required=True)
@@ -889,10 +922,9 @@ def zone_command(
     timeout_config: TimeoutConfig,
 ) -> list[dict[str, Any]]:
     """Show SOA, NS, address, MX and TXT records plus parent-zone info."""
-    rows: list[dict[str, Any]] = []
-    for domain in domains:
-        rows.extend(zone_rows(check_zone(domain, nameserver=_nameserver(nameserver), timeout_config=timeout_config)))
-    return rows
+    checker = partial(_zone_rows_for, nameserver=_nameserver(nameserver))
+    groups = run_parallel(checker, domains, timeout_config)
+    return [row for rows in groups for row in rows]
 
 
 @dns_group.command(name="dnssec")
@@ -905,12 +937,9 @@ def dnssec_command(
     timeout_config: TimeoutConfig,
 ) -> list[dict[str, Any]]:
     """Check whether DNSKEY and DS records are published."""
-    rows: list[dict[str, Any]] = []
-    for domain in domains:
-        rows.extend(
-            dnssec_rows(check_dnssec(domain, nameserver=_nameserver(nameserver), timeout_config=timeout_config))
-        )
-    return rows
+    checker = partial(_dnssec_rows_for, nameserver=_nameserver(nameserver))
+    groups = run_parallel(checker, domains, timeout_config)
+    return [row for rows in groups for row in rows]
 
 
 @dns_group.command(name="doh")
@@ -937,16 +966,9 @@ def doh_command(
     timeout_config: TimeoutConfig,
 ) -> list[dict[str, Any]]:
     """Resolve names through a DNS-over-HTTPS JSON endpoint."""
-    rows: list[dict[str, Any]] = []
-    for domain in domains:
-        report = query_doh(
-            domain,
-            record_type,
-            server=server,
-            timeout_config=timeout_config,
-        )
-        rows.extend(doh_rows(report))
-    return rows
+    checker = partial(_doh_rows_for, server=server, record_type=record_type)
+    groups = run_parallel(checker, domains, timeout_config)
+    return [row for rows in groups for row in rows]
 
 
 @dns_group.command(name="validate-email-format")

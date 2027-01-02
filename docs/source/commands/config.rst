@@ -89,6 +89,11 @@ Supported keys
    host = "127.0.0.1"
    port = 8765
 
+   [mcp]
+   allow_mutating = false
+   host = "127.0.0.1"
+   port = 8766
+
 Proxy and timeout precedence
 ----------------------------
 

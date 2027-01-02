@@ -12,6 +12,7 @@ from nadzoring.commands.history_commands import history_group
 from nadzoring.commands.http_commands import http_group
 from nadzoring.commands.infosec_commands import infosec_group
 from nadzoring.commands.isitup_commands import is_down_command, isitup_group
+from nadzoring.commands.mcp_commands import mcp_group
 from nadzoring.commands.monitor_commands import monitor_group
 from nadzoring.commands.network_commands import network_group
 from nadzoring.commands.networking_commands import networking_group
@@ -36,6 +37,7 @@ __all__: list[str] = [
     "infosec_group",
     "is_down_command",
     "isitup_group",
+    "mcp_group",
     "monitor_group",
     "network_group",
     "networking_group",
