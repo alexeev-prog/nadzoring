@@ -1617,7 +1617,26 @@ html[data-animations="on"] .workflow-edge { animation: edgeFlow 1.8s linear infi
 .console-encrypt-switch .switch-label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .console-encrypt-switch .switch-label .icon { width: 14px; height: 14px; }
 .console-encrypt-switch input:checked ~ .switch-label { color: var(--text); }
+.info-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.info-grid > div { display: flex; flex-direction: column; gap: 3px; padding: 9px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elevated); }
+.mcp-badges { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.mcp-snippet-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; }
+.mcp-snippet { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elevated); overflow: hidden; }
+.mcp-snippet pre { margin: 0; padding: 10px; overflow: auto; font-size: 11.5px; max-height: 220px; }
+.mcp-tool-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.mcp-tool-card { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elevated); padding: 10px 12px; }
+.mcp-tool-card p { margin: 6px 0; color: var(--text-muted); font-size: 12.5px; }
+.mcp-tool-card details { margin-top: 6px; font-size: 12px; }
+.mcp-tool-card details pre { margin-top: 6px; max-height: 240px; overflow: auto; padding: 8px; background: var(--surface); border-radius: var(--radius-sm); }
+.mcp-catalog-row { display: grid; grid-template-columns: minmax(180px, 240px) 1fr auto; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--border); align-items: center; }
+.mcp-server-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.mcp-server-error { margin: 0 0 10px; color: var(--err); font-size: 12px; overflow-wrap: anywhere; }
+.mcp-preflight { margin: 4px 0 14px; }
+.mcp-log-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 6px; }
+.mcp-log-toolbar h3 { margin: 0; }
+.mcp-logs { margin: 8px 0 0; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elevated); font-family: var(--mono); font-size: 11.5px; line-height: 1.45; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
+  .mcp-catalog-row { grid-template-columns: 1fr; gap: 3px; }
   .console-encrypt-switch { width: 100%; justify-content: space-between; }
   .console-encrypt-switch .switch-label { flex: 1; }
   .saved-results-actions > .custom-select { flex: 1; max-width: none; }

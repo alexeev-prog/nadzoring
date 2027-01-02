@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from logging import Logger
 from time import sleep
 from typing import Any, Literal, Never, cast
@@ -65,6 +66,7 @@ from nadzoring.network_base.service_detector import (
 )
 from nadzoring.utils.decorators import common_cli_options
 from nadzoring.utils.formatters import format_scan_results
+from nadzoring.utils.parallel import run_parallel
 from nadzoring.utils.timeout import OperationTimeoutError, TimeoutConfig
 
 logger: Logger = get_logger(__name__)
@@ -1015,6 +1017,32 @@ def mac_command(address: str) -> list[dict[str, Any]]:
         raise click.ClickException(str(exc)) from exc
 
 
+def _tcp_ping_row(
+    host: str,
+    timeout_config: TimeoutConfig,
+    *,
+    port: int,
+    samples: int,
+) -> dict[str, Any]:
+    """Measure TCP latency for one host and build its row."""
+    report = measure_tcp_latency(host, port=port, samples=samples, timeout_config=timeout_config)
+    summary = report["summary"] or {}
+    return {
+        "host": host,
+        "port": port,
+        "status": report["status"],
+        "sent": report["sent"],
+        "received": report["received"],
+        "loss_pct": report["loss_pct"],
+        "min_ms": summary.get("min_ms", _EMPTY_VALUE),
+        "avg_ms": summary.get("avg_ms", _EMPTY_VALUE),
+        "p95_ms": summary.get("p95_ms", _EMPTY_VALUE),
+        "max_ms": summary.get("max_ms", _EMPTY_VALUE),
+        "jitter_ms": summary.get("jitter_ms", _EMPTY_VALUE),
+        "error": report["error"] or "",
+    }
+
+
 @network_group.command(name="tcp-ping")
 @common_cli_options(include_quiet=True, include_timeout=True)
 @click.argument("hosts", nargs=-1, required=True)
@@ -1036,25 +1064,8 @@ def tcp_ping_command(
     quiet: bool,
 ) -> list[dict[str, Any]]:
     """Measure TCP connect latency and loss for one or more hosts."""
-    rows: list[dict[str, Any]] = []
-    for host in hosts:
-        report = measure_tcp_latency(host, port=port, samples=samples, timeout_config=timeout_config)
-        summary = report["summary"] or {}
-        rows.append({
-            "host": host,
-            "port": port,
-            "status": report["status"],
-            "sent": report["sent"],
-            "received": report["received"],
-            "loss_pct": report["loss_pct"],
-            "min_ms": summary.get("min_ms", _EMPTY_VALUE),
-            "avg_ms": summary.get("avg_ms", _EMPTY_VALUE),
-            "p95_ms": summary.get("p95_ms", _EMPTY_VALUE),
-            "max_ms": summary.get("max_ms", _EMPTY_VALUE),
-            "jitter_ms": summary.get("jitter_ms", _EMPTY_VALUE),
-            "error": report["error"] or "",
-        })
-    return rows
+    checker = partial(_tcp_ping_row, port=port, samples=samples)
+    return run_parallel(checker, hosts, timeout_config)
 
 
 @network_group.command(name="mtr")

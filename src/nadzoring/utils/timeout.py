@@ -12,6 +12,7 @@ import socket
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from functools import wraps
+from time import perf_counter
 from typing import Any, TypeVar, cast
 
 CallableT = TypeVar("CallableT", bound=Callable[..., Any])
@@ -48,9 +49,48 @@ class TimeoutConfig:
         This is typically used after a connection is established.
 
         Args:
-            sock: The socket to configure.
+            sock: Socket to configure.
         """
         sock.settimeout(self.read)
+
+
+_MIN_TIMEOUT_SECONDS: float = 0.05
+
+
+def deadline_for(timeout_config: TimeoutConfig) -> float:
+    """Return a monotonic deadline for a timeout configuration.
+
+    Args:
+        timeout_config: Configuration containing the lifetime budget.
+
+    Returns:
+        Monotonic deadline, or infinity when the lifetime is unlimited.
+    """
+    lifetime = timeout_config.lifetime
+    if lifetime is None:
+        return float("inf")
+    return perf_counter() + max(0, lifetime)
+
+
+def bounded_timeout(timeout_config: TimeoutConfig, deadline: float) -> TimeoutConfig:
+    """Clip phase and lifetime timeouts to the remaining budget.
+
+    Args:
+        timeout_config: Original timeout configuration.
+        deadline: Monotonic deadline from :func:`deadline_for`.
+
+    Returns:
+        Configuration whose timeout values fit the remaining budget.
+    """
+    remaining = max(_MIN_TIMEOUT_SECONDS, deadline - perf_counter())
+    lifetime = timeout_config.lifetime
+    if lifetime is None:
+        return timeout_config
+    return TimeoutConfig(
+        connect=max(_MIN_TIMEOUT_SECONDS, min(timeout_config.connect, remaining)),
+        read=max(_MIN_TIMEOUT_SECONDS, min(timeout_config.read, remaining)),
+        lifetime=max(_MIN_TIMEOUT_SECONDS, min(lifetime, remaining)),
+    )
 
 
 class OperationTimeoutError(TimeoutError):
@@ -116,12 +156,14 @@ def timeout_context(timeout: TimeoutConfig) -> Generator[None, None, None]:
         OperationTimeoutError: If the operation exceeds the configured lifetime timeout.
 
     Example:
-        config = TimeoutConfig(lifetime=5.0)
-        try:
-            with timeout_context(config):
-                long_running_operation()
-        except OperationTimeoutError:
-            handle_timeout()
+        .. code-block:: python
+
+            config = TimeoutConfig(lifetime=5.0)
+            try:
+                with timeout_context(config):
+                    long_running_operation()
+            except OperationTimeoutError:
+                handle_timeout()
 
     Note:
         On Unix systems, this uses SIGALRM which can interrupt system calls.
@@ -204,16 +246,18 @@ def with_lifetime_timeout(timeout_config: TimeoutConfig) -> Callable[[CallableT]
         A decorator that adds lifetime timeout protection to functions.
 
     Example:
-        config = TimeoutConfig(lifetime=10.0)
+        .. code-block:: python
 
-        @with_lifetime_timeout(config)
-        def fetch_data():
-            return expensive_network_operation()
+            config = TimeoutConfig(lifetime=10.0)
 
-        try:
-            result = fetch_data()
-        except OperationTimeoutError:
-            print("Operation timed out after 10 seconds")
+            @with_lifetime_timeout(config)
+            def fetch_data():
+                return expensive_network_operation()
+
+            try:
+                result = fetch_data()
+            except OperationTimeoutError:
+                print("Operation timed out after 10 seconds")
 
     Note:
         On Unix systems, this can interrupt blocking system calls. On Windows,

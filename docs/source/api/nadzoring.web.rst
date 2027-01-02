@@ -19,6 +19,7 @@ Submodules
    nadzoring.web.catalog
    nadzoring.web.export
    nadzoring.web.logs
+   nadzoring.web.mcp_control
    nadzoring.web.metrics
    nadzoring.web.notifications
    nadzoring.web.pipelines

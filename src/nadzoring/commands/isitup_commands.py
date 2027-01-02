@@ -10,7 +10,13 @@ from nadzoring.config import active_config, default_history_path
 from nadzoring.history import load_history, record_probe
 from nadzoring.network_base.availability import availability_history, check_availability
 from nadzoring.utils.decorators import common_cli_options
+from nadzoring.utils.parallel import run_parallel
 from nadzoring.utils.timeout import TimeoutConfig
+
+
+def _probe_availability(target: str, timeout_config: TimeoutConfig) -> dict[str, Any]:
+    """Probe one availability target."""
+    return check_availability(target, timeout_config=timeout_config)
 
 
 @click.group(name="isitup")
@@ -31,8 +37,7 @@ def _run_is_down(
     destination = None if no_history else (history_file or config.history_file or str(default_history_path()))
     records = load_history(destination) if destination else []
     rows: list[dict[str, Any]] = []
-    for target in targets:
-        report = check_availability(target, timeout_config=timeout_config)
+    for report in run_parallel(_probe_availability, targets, timeout_config):
         if destination:
             observation = record_probe(
                 kind="availability",

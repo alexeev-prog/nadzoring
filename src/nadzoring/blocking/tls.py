@@ -17,6 +17,7 @@ from time import perf_counter
 from cryptography import x509
 from cryptography.x509.oid import NameOID
 
+from nadzoring.blocking.budget import bounded_timeout, deadline_for
 from nadzoring.blocking.constants import DEFAULT_MAX_ADDRESSES
 from nadzoring.blocking.models import (
     LayerReport,
@@ -24,6 +25,7 @@ from nadzoring.blocking.models import (
     TlsCheckReport,
 )
 from nadzoring.blocking.normalize import is_ip_address
+from nadzoring.blocking.parallel import parallel_map
 from nadzoring.blocking.tcp import resolve_addresses
 from nadzoring.logger import get_logger
 from nadzoring.utils.timeout import (
@@ -237,10 +239,11 @@ def _attempt(
     start = perf_counter()
     try:
         return _handshake(address, port, server_hostname, host, timeout_config, start)
-    except ssl.SSLEOFError as exc:
-        return _attempt_result(address, port, server_hostname, "eof", start, str(exc))
+    except OperationTimeoutError:
+        raise
     except ssl.SSLError as exc:
-        return _attempt_result(address, port, server_hostname, "alert", start, str(exc))
+        status = "eof" if isinstance(exc, ssl.SSLEOFError) else "alert"
+        return _attempt_result(address, port, server_hostname, status, start, str(exc))
     except (ConnectionResetError, TimeoutError, OSError, ValueError) as exc:
         return _error_result(address, port, server_hostname, start, exc)
 
@@ -329,6 +332,37 @@ def _layer(status: str, reason: str, detail: str, confidence: str, duration_ms: 
     }
 
 
+def _probe_tls(
+    target: str,
+    port: int,
+    selected: list[str],
+    server_name: str | None,
+    control_sni: str | None,
+    config: TimeoutConfig,
+) -> tuple[list[TlsAttempt], list[TlsAttempt]]:
+    """Run real-SNI and control handshakes for the selected addresses."""
+    deadline = deadline_for(config)
+    with_config = bounded_timeout(config, deadline)
+    with_sni = parallel_map(
+        lambda address: _attempt(address, port, server_name, target, with_config),
+        selected,
+    )
+    if server_name is None or not any(attempt["status"] in _FAILURE_STATUSES for attempt in with_sni):
+        return with_sni, []
+    failed_addresses = [
+        address
+        for address in selected
+        if any(failed["address"] == address and failed["status"] in _FAILURE_STATUSES for failed in with_sni)
+    ]
+    control_name = control_sni or None
+    control_config = bounded_timeout(config, deadline)
+    without_sni = parallel_map(
+        lambda address: _attempt(address, port, control_name, target, control_config),
+        failed_addresses,
+    )
+    return with_sni, without_sni
+
+
 def check_tls(
     target: str,
     port: int = 443,
@@ -373,16 +407,14 @@ def check_tls(
 
     try:
         with timeout_context(config):
-            with_sni = [_attempt(address, port, server_name, target, config) for address in resolved[:max_addresses]]
-            if server_name is not None and any(attempt["status"] in _FAILURE_STATUSES for attempt in with_sni):
-                control_name = control_sni or None
-                without_sni = [
-                    _attempt(address, port, control_name, target, config)
-                    for address in resolved[:max_addresses]
-                    if any(
-                        failed["address"] == address and failed["status"] in _FAILURE_STATUSES for failed in with_sni
-                    )
-                ]
+            with_sni, without_sni = _probe_tls(
+                target,
+                port,
+                resolved[:max_addresses],
+                server_name,
+                control_sni,
+                config,
+            )
     except OperationTimeoutError:
         duration = round((perf_counter() - start) * 1000, 2)
         layer = _layer("error", "tls_timeout", "TLS probe exceeded its lifetime timeout.", "high", duration)

@@ -182,6 +182,23 @@ apply bounded timeouts, so no browser request can hang forever. Running
 ``nadzoring monitor`` without a subcommand prints the CLI monitoring menu and
 exits with status zero.
 
+**MCP server** — a dedicated view showing SDK availability, loopback endpoint
+settings, mutating-tool status, ready-to-paste Claude Desktop/Cursor/OpenCode
+snippets for stdio and HTTP with resolved absolute local executable paths,
+copyable MCP Inspector commands, MCP-purpose token management (create,
+enable/disable, revoke; plaintext shown once) and a searchable
+tool/prompt/resource catalogue with descriptions, input schemas and
+annotations.  The view also controls the loopback HTTP server: preflight check
+(SDK, loopback host, free port), start and stop buttons, live server state and
+uptime, last error and captured server logs.  Backed by
+``GET /api/mcp/status``, ``GET /api/mcp/catalog``, ``POST /api/mcp/preflight``,
+``POST /api/mcp/server/start``, ``POST /api/mcp/server/stop`` and
+``GET /api/mcp/logs``.  Server preflight, start and stop require an admin API
+token.  If a stop exceeds its deadline the API returns HTTP 500 with the last
+error while keeping the server state active for a retry.
+`/api/tokens` includes a ``purpose`` field (``web``, ``mcp`` or ``both``,
+default ``web``) and the MCP view lists only tokens whose purpose includes MCP.
+
 **Automation** — a tabbed view (Alerts, Notifications, API tokens, Alert
 history and Backup) for alert rules, Telegram delivery, API tokens and backups:
 

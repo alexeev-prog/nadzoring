@@ -1651,6 +1651,7 @@ The following groups have dedicated reference pages:
 - :doc:`pipeline` — portable staged pipelines, conditions, data passing and artifacts
 - :doc:`config` — ``nadzoring.toml`` reference and precedence rules
 - :doc:`web` — local web dashboard, authentication setup, reports, logs and CI/CD pipelines
+- :doc:`mcp` — optional MCP server, catalogue inspection and client configuration snippets
 
 New commands in existing groups are documented on their group pages:
 ``dns zone``, ``dns dnssec``, ``dns doh``, ``dns validate-email-format``,

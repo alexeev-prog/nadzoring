@@ -329,3 +329,13 @@ def test_process_response_skips_empty_chunks():
     result = _process_response(response, "https://example.com/", 0.0)
     assert result["status"] == "ok"
     assert result["body_preview"] == "hello"
+
+
+def test_fetch_operation_timeout_propagates(monkeypatch):
+    """Lifetime timeout errors are re-raised out of HTTP fetches."""
+    def fail(*args):
+        raise OperationTimeoutError
+
+    monkeypatch.setattr(http_module, "_request", fail)
+    with pytest.raises(OperationTimeoutError):
+        _fetch("https://example.com/", TimeoutConfig(lifetime=1))

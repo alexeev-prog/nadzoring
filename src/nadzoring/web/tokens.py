@@ -9,7 +9,7 @@ import re
 import secrets
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from nadzoring.history import utc_now
 from nadzoring.logger import get_logger
@@ -18,6 +18,8 @@ from nadzoring.web.storage import atomic_write_json
 logger = get_logger(__name__)
 
 TOKEN_ROLES: tuple[str, ...] = ("admin", "operator", "viewer")
+TOKEN_PURPOSES: tuple[str, ...] = ("web", "mcp", "both")
+_DEFAULT_PURPOSE: str = "web"
 _MAX_TOKENS: int = 100
 _NAME_LIMIT: int = 64
 _LEGACY_NAME_LIMIT: int = 80
@@ -37,6 +39,8 @@ _ADMIN_PATH_PREFIXES: tuple[str, ...] = (
     "/api/thirdparty",
     "/api/retention",
     "/api/crypto",
+    "/api/mcp/preflight",
+    "/api/mcp/server",
 )
 
 
@@ -77,8 +81,13 @@ def _valid_record(raw: Any) -> dict[str, Any] | None:
     if role not in TOKEN_ROLES or not isinstance(token_hash, str) or not re.fullmatch(r"[a-f0-9]{64}", token_hash):
         return None
     prefix = raw.get("prefix")
-    if not isinstance(prefix, str) or not prefix:
+    purpose = raw.get("purpose", _DEFAULT_PURPOSE)
+    invalid_prefix = not isinstance(prefix, str) or not prefix
+    invalid_purpose = not isinstance(purpose, str) or purpose not in TOKEN_PURPOSES
+    if invalid_prefix or invalid_purpose:
         return None
+    prefix = cast(str, prefix)
+    purpose = cast(str, purpose)
     enabled = raw.get("enabled", True)
     if not isinstance(enabled, bool):
         return None
@@ -95,6 +104,7 @@ def _valid_record(raw: Any) -> dict[str, Any] | None:
         "created_at": str(raw.get("created_at") or ""),
         "expires_at": expires_at,
         "enabled": enabled,
+        "purpose": purpose,
         "last_used_at": raw.get("last_used_at") if isinstance(raw.get("last_used_at"), str) else None,
     }
 
@@ -152,6 +162,29 @@ def _role_value(payload: dict[str, Any], current: str | None = None) -> str:
     return str(value)
 
 
+def _purpose_value(payload: dict[str, Any], current: str = _DEFAULT_PURPOSE) -> str:
+    if "purpose" not in payload:
+        return current
+    value = payload.get("purpose")
+    if value not in TOKEN_PURPOSES:
+        purposes_text = ", ".join(TOKEN_PURPOSES)
+        raise ValueError(f"purpose must be one of: {purposes_text}")
+    return str(value)
+
+
+def purpose_allows(purpose: str, scope: str) -> bool:
+    """Return whether a token purpose is valid for a service scope.
+
+    Args:
+        purpose: Token purpose (``web``, ``mcp`` or ``both``).
+        scope: Requested scope (``web`` or ``mcp``).
+
+    Returns:
+        ``True`` when ``purpose`` is ``both`` or matches ``scope``.
+    """
+    return purpose in {"both", scope}
+
+
 def _expiry_value(payload: dict[str, Any]) -> str | None:
     if "expires_days" not in payload or payload["expires_days"] is None:
         return None
@@ -167,13 +200,14 @@ def create_token(payload: Any, existing: list[dict[str, Any]]) -> tuple[dict[str
     """Create a new API token and return its record and one-time plaintext."""
     if not isinstance(payload, dict):
         raise TypeError("'token' must be an object")
-    unknown = set(payload) - {"name", "role", "expires_days"}
+    unknown = set(payload) - {"name", "role", "expires_days", "purpose"}
     if unknown:
         raise ValueError(f"Unknown token field: {min(unknown)}")
     if len(existing) >= _MAX_TOKENS:
         raise ValueError(f"API token limit of {_MAX_TOKENS} reached")
     name = _name_value(payload)
     role = _role_value(payload)
+    purpose = _purpose_value(payload)
     plaintext = _TOKEN_PREFIX + secrets.token_urlsafe(_TOKEN_ENTROPY_BYTES)
     record = {
         "id": secrets.token_hex(6),
@@ -184,6 +218,7 @@ def create_token(payload: Any, existing: list[dict[str, Any]]) -> tuple[dict[str
         "created_at": utc_now(),
         "expires_at": _expiry_value(payload),
         "enabled": True,
+        "purpose": purpose,
         "last_used_at": None,
     }
     return record, plaintext
@@ -193,7 +228,7 @@ def update_token(token: dict[str, Any], payload: Any) -> dict[str, Any]:
     """Update a token's role, name or enabled flag."""
     if not isinstance(payload, dict):
         raise TypeError("'token' must be an object")
-    unknown = set(payload) - {"name", "role", "enabled"}
+    unknown = set(payload) - {"name", "role", "enabled", "purpose"}
     if unknown:
         raise ValueError(f"Unknown token field: {min(unknown)}")
     enabled = token.get("enabled", True)
@@ -207,6 +242,7 @@ def update_token(token: dict[str, Any], payload: Any) -> dict[str, Any]:
         "name": _name_value(payload, token["name"]),
         "role": _role_value(payload, token["role"]),
         "enabled": enabled,
+        "purpose": _purpose_value(payload, str(token.get("purpose", _DEFAULT_PURPOSE))),
     }
 
 
@@ -220,8 +256,20 @@ def authenticate_token(
     raw_token: str,
     *,
     now: datetime | None = None,
+    purpose: str | None = None,
 ) -> dict[str, Any] | None:
-    """Validate a bearer token, updating its last-used timestamp."""
+    """Validate a bearer token, updating its last-used timestamp.
+
+    Args:
+        path: Token store path.
+        raw_token: Plaintext bearer token.
+        now: Optional clock override for tests.
+        purpose: Optional service scope (``web``/``mcp``); tokens must allow it.
+
+    Returns:
+        Matching token record, or ``None`` when invalid, expired, disabled or
+        outside the requested purpose.
+    """
     if not isinstance(raw_token, str) or not raw_token.startswith((_TOKEN_PREFIX, _LEGACY_TOKEN_PREFIX)):
         return None
     tokens = load_tokens(path)
@@ -231,6 +279,8 @@ def authenticate_token(
     matched: dict[str, Any] | None = None
     for record in tokens:
         if not record["enabled"] or not hmac.compare_digest(record["token_hash"], candidate_hash):
+            continue
+        if purpose is not None and not purpose_allows(record["purpose"], purpose):
             continue
         expiry = record.get("expires_at")
         if expiry is not None and datetime.fromisoformat(expiry) <= current:

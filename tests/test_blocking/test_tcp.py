@@ -190,3 +190,25 @@ def test_check_tcp_uses_supplied_addresses(monkeypatch):
     )
     assert result["addresses"] == ["192.0.2.9"]
     assert called is False
+
+
+def test_attempt_operation_timeout_propagates(monkeypatch):
+    """Lifetime timeout errors are not converted into ordinary TCP failures."""
+    monkeypatch.setattr(tcp_module.socket, "socket", lambda *args: FakeSocket(OperationTimeoutError()))
+    with pytest.raises(OperationTimeoutError):
+        _attempt("192.0.2.1", 443, TimeoutConfig(lifetime=1))
+
+
+def test_check_tcp_clips_probe_config_to_lifetime(monkeypatch):
+    """Attempt configs are clipped to the remaining layer budget."""
+    seen: list[TimeoutConfig] = []
+
+    def fake_attempt(address, port, config):
+        seen.append(config)
+        return attempt(address)
+
+    monkeypatch.setattr(tcp_module, "resolve_addresses", lambda *args: ["192.0.2.1", "192.0.2.2"])
+    monkeypatch.setattr(tcp_module, "_attempt", fake_attempt)
+    check_tcp("example.com", timeout_config=TimeoutConfig(connect=5, read=10, lifetime=0.5))
+    assert len(seen) == 2
+    assert all(config.connect <= 0.5 and config.lifetime <= 0.5 for config in seen)

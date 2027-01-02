@@ -23,6 +23,7 @@ Submodules
    nadzoring.commands.history_commands
    nadzoring.commands.http_commands
    nadzoring.commands.isitup_commands
+   nadzoring.commands.mcp_commands
    nadzoring.commands.monitor_commands
    nadzoring.commands.network_commands
    nadzoring.commands.pipeline_commands

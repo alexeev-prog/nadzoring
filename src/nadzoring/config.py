@@ -50,6 +50,7 @@ _MAX_PORT: int = 65535
 _DEFAULT_MIN_KEY_BITS: int = 2048
 _MAX_KEY_BITS: int = 16384
 _DEFAULT_WEB_PORT: int = 8765
+_DEFAULT_MCP_PORT: int = 8766
 
 DEFAULT_RESOLVERS: tuple[str, ...] = ()
 SUPPORTED_HASHES: tuple[str, ...] = ("sha256", "sha384", "sha512")
@@ -135,6 +136,13 @@ cookie_secure = false
 metrics_enabled = true
 # Optional bearer token for /metrics. Prefer NADZORING_METRICS_TOKEN in production.
 # metrics_token = "change-me-to-a-long-random-token"
+
+[mcp]
+# Expose mutating tools (crypto, config init, pipeline) over MCP. Off by default.
+allow_mutating = false
+# Streamable HTTP bind address; only loopback addresses are accepted.
+host = "127.0.0.1"
+port = 8766
 """
 
 
@@ -169,6 +177,9 @@ class NadzoringConfig:
         web_cookie_secure: Mark dashboard cookies Secure (HTTPS deployments).
         web_metrics_enabled: Expose Prometheus metrics on ``/metrics``.
         web_metrics_token: Optional bearer token protecting ``/metrics``.
+        mcp_allow_mutating: Expose mutating MCP tools when enabled.
+        mcp_host: Default Streamable HTTP bind address (loopback only).
+        mcp_port: Default Streamable HTTP port.
         source: Path the configuration was loaded from, if any.
     """
 
@@ -198,6 +209,9 @@ class NadzoringConfig:
     web_cookie_secure: bool = False
     web_metrics_enabled: bool = True
     web_metrics_token: str | None = None
+    mcp_allow_mutating: bool = False
+    mcp_host: str = "127.0.0.1"
+    mcp_port: int = _DEFAULT_MCP_PORT
     source: Path | None = None
 
 
@@ -300,9 +314,7 @@ def _hash_algorithms(section: dict[str, Any]) -> tuple[str, ...]:
     value = section.get("allowed_hashes")
     if isinstance(value, list):
         selected = tuple(
-            item.strip().lower()
-            for item in value
-            if isinstance(item, str) and item.strip().lower() in SUPPORTED_HASHES
+            item.strip().lower() for item in value if isinstance(item, str) and item.strip().lower() in SUPPORTED_HASHES
         )
         if selected:
             return tuple(dict.fromkeys(selected))
@@ -341,6 +353,7 @@ def config_from_mapping(data: dict[str, Any], *, source: Path | None = None) -> 
     thirdparty = _section(data, "thirdparty")
     security = _section(data, "security")
     web = _section(data, "web")
+    mcp = _section(data, "mcp")
     min_tls = _text(security, "min_tls_version", "1.2") or "1.2"
     if min_tls not in TLS_VERSION_CHOICES:
         min_tls = "1.2"
@@ -377,6 +390,9 @@ def config_from_mapping(data: dict[str, Any], *, source: Path | None = None) -> 
         web_cookie_secure=_flag(web, "cookie_secure"),
         web_metrics_enabled=_flag(web, "metrics_enabled", default=True),
         web_metrics_token=_text(web, "metrics_token"),
+        mcp_allow_mutating=_flag(mcp, "allow_mutating"),
+        mcp_host=_text(mcp, "host", "127.0.0.1") or "127.0.0.1",
+        mcp_port=_port(mcp, "port", _DEFAULT_MCP_PORT),
         source=source,
     )
 
@@ -483,4 +499,7 @@ def config_as_dict(config: NadzoringConfig) -> dict[str, Any]:
         "web_cookie_secure": config.web_cookie_secure,
         "web_metrics_enabled": config.web_metrics_enabled,
         "web_metrics_token_configured": bool(config.web_metrics_token),
+        "mcp_allow_mutating": config.mcp_allow_mutating,
+        "mcp_host": config.mcp_host,
+        "mcp_port": config.mcp_port,
     }

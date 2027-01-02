@@ -12,3 +12,6 @@ Submodules
 .. toctree::
    :maxdepth: 4
 
+   nadzoring.blocking.budget
+   nadzoring.blocking.parallel
+

@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from nadzoring.blocking.budget import bounded_timeout, deadline_for
 from nadzoring.blocking.constants import (
     DEFAULT_CONTROL_RESOLVERS,
     DEFAULT_MAX_ADDRESSES,
@@ -283,23 +284,29 @@ def diagnose(
         }
 
     selected_port = port or normalized.port
+    deadline = deadline_for(config)
     layers: list[LayerReport] = []
     dns = check_dns(
         normalized.host,
-        timeout_config=config,
+        timeout_config=bounded_timeout(config, deadline),
         control_resolvers=control_resolvers,
         use_doh=use_doh,
     )
     layers.append(dns["layer"])
 
-    addresses = dns["transport_ips"] or resolve_addresses(normalized.host, selected_port, config, max_addresses)
+    addresses = dns["transport_ips"] or resolve_addresses(
+        normalized.host,
+        selected_port,
+        bounded_timeout(config, deadline),
+        max_addresses,
+    )
     if not addresses:
-        layers.append(_network_layer(config))
+        layers.append(_network_layer(bounded_timeout(config, deadline)))
 
     tcp = check_tcp(
         normalized.host,
         selected_port,
-        timeout_config=config,
+        timeout_config=bounded_timeout(config, deadline),
         addresses=addresses,
         max_addresses=max_addresses,
     )
@@ -312,7 +319,7 @@ def diagnose(
             check_tls(
                 normalized.host,
                 selected_port,
-                timeout_config=config,
+                timeout_config=bounded_timeout(config, deadline),
                 addresses=connected,
                 control_sni=control_sni,
                 max_addresses=max_addresses,
@@ -325,7 +332,7 @@ def diagnose(
 
     if check_http_layer and connected:
         http_url = build_url(normalized, scheme="https", port=selected_port)
-        layers.append(check_http(http_url, timeout_config=config)["layer"])
+        layers.append(check_http(http_url, timeout_config=bounded_timeout(config, deadline))["layer"])
     else:
         layers.append(
             _skipped("http", "http_skipped", "HTTP probe skipped because no TCP connection succeeded."),
@@ -336,7 +343,7 @@ def diagnose(
             check_quic(
                 normalized.host,
                 selected_port,
-                timeout_config=config,
+                timeout_config=bounded_timeout(config, deadline),
                 addresses=connected,
                 max_addresses=max_addresses,
             )["layer"],
@@ -347,7 +354,7 @@ def diagnose(
         )
 
     if check_registry_layer:
-        layers.append(check_registry(normalized.host, timeout_config=config)["layer"])
+        layers.append(check_registry(normalized.host, timeout_config=bounded_timeout(config, deadline))["layer"])
 
     verdict, primary, confidence = _verdict(
         layers,

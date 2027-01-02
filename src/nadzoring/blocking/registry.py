@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 
 import requests
 
+from nadzoring.blocking.budget import bounded_timeout, deadline_for
 from nadzoring.blocking.constants import HTTP_USER_AGENT
 from nadzoring.blocking.models import LayerReport, RegistryCheckReport
 from nadzoring.logger import get_logger
@@ -302,10 +303,11 @@ def check_registry(
     if not normalized:
         return _invalid_report(normalized)
 
+    deadline = deadline_for(config)
     try:
         with timeout_context(config):
-            payload = _fetch_list(registry_url, config)
-            dpi_payload = _fetch_list(dpi_url, config) if include_dpi else None
+            payload = _fetch_list(registry_url, bounded_timeout(config, deadline))
+            dpi_payload = _fetch_list(dpi_url, bounded_timeout(config, deadline)) if include_dpi else None
     except OperationTimeoutError:
         return _timeout_report(normalized, _elapsed_ms(start))
 

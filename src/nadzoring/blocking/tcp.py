@@ -4,6 +4,7 @@ import socket
 from logging import Logger
 from time import perf_counter
 
+from nadzoring.blocking.budget import bounded_timeout, deadline_for
 from nadzoring.blocking.constants import DEFAULT_MAX_ADDRESSES
 from nadzoring.blocking.models import (
     LayerReport,
@@ -11,6 +12,7 @@ from nadzoring.blocking.models import (
     TcpCheckReport,
 )
 from nadzoring.blocking.normalize import is_ip_address
+from nadzoring.blocking.parallel import parallel_map
 from nadzoring.logger import get_logger
 from nadzoring.utils.timeout import (
     OperationTimeoutError,
@@ -88,6 +90,8 @@ def _attempt(address: str, port: int, timeout_config: TimeoutConfig) -> TcpAttem
         sock = socket.socket(family, socket.SOCK_STREAM)
         configure_socket_with_timeouts(sock, timeout_config, connect_mode=True)
         sock.connect((address, port))
+    except OperationTimeoutError:
+        raise
     except OSError as exc:
         status, message = _tcp_error_outcome(exc)
         return _attempt_result(address, port, status, start, message)
@@ -220,12 +224,15 @@ def check_tcp(
     """
     config = timeout_config or TimeoutConfig()
     start = perf_counter()
+    deadline = deadline_for(config)
     resolved = resolve_addresses(target, port, config, max_addresses) if addresses is None else addresses
     attempts: list[TcpAttempt] = []
 
     try:
-        with timeout_context(config):
-            attempts = [_attempt(address, port, config) for address in resolved[:max_addresses]]
+        attempt_config = bounded_timeout(config, deadline)
+        selected = resolved[:max_addresses]
+        with timeout_context(attempt_config):
+            attempts = parallel_map(lambda address: _attempt(address, port, attempt_config), selected)
     except OperationTimeoutError:
         duration = round((perf_counter() - start) * 1000, 2)
         layer = _layer("error", "tcp_timeout", "TCP probe exceeded its lifetime timeout.", "high", duration)

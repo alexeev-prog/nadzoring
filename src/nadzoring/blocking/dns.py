@@ -18,6 +18,7 @@ import requests
 from dns import exception as dns_exception
 from dns import resolver as dns_resolver
 
+from nadzoring.blocking.budget import bounded_timeout, deadline_for
 from nadzoring.blocking.constants import (
     _BLOCK_PAGE_NETWORKS,
     _SINKHOLE_NETWORKS,
@@ -143,10 +144,12 @@ def _probe_with_resolver(
         Structured probe result.
     """
     start = perf_counter()
+    deadline = deadline_for(timeout_config)
     records: list[str] = []
     failure: str | None = None
     for record_type in ("A", "AAAA"):
-        found, error = _query_type(resolver, domain, record_type, timeout_config.lifetime)
+        query_config = bounded_timeout(timeout_config, deadline)
+        found, error = _query_type(resolver, domain, record_type, query_config.lifetime)
         records.extend(found)
         if error == "nxdomain":
             failure = "nxdomain"
@@ -196,12 +199,14 @@ def _query_udp(domain: str, resolvers: tuple[str, ...], timeout_config: TimeoutC
         otherwise the last failure.
     """
     last: DnsProbe = _empty_probe("udp:none")
+    deadline = deadline_for(timeout_config)
     for nameserver in resolvers:
         resolver = dns_resolver.Resolver(configure=False)
         resolver.nameservers = [nameserver]
-        resolver.timeout = timeout_config.read
-        resolver.lifetime = timeout_config.lifetime
-        probe = _probe_with_resolver(domain, f"udp:{nameserver}", resolver, timeout_config)
+        probe_config = bounded_timeout(timeout_config, deadline)
+        resolver.timeout = probe_config.read
+        resolver.lifetime = probe_config.lifetime
+        probe = _probe_with_resolver(domain, f"udp:{nameserver}", resolver, probe_config)
         if probe["status"] in {"ok", "nxdomain"}:
             return probe
         last = probe
@@ -274,6 +279,7 @@ def _query_doh(domain: str, timeout_config: TimeoutConfig, endpoint: str) -> Dns
         Structured probe result.
     """
     start = perf_counter()
+    deadline = deadline_for(timeout_config)
     records: list[str] = []
     failure: str | None = None
     endpoints = (endpoint,) if endpoint == FALLBACK_DOH_URL else (endpoint, FALLBACK_DOH_URL)
@@ -281,7 +287,8 @@ def _query_doh(domain: str, timeout_config: TimeoutConfig, endpoint: str) -> Dns
         records = []
         failure = None
         for record_type in ("A", "AAAA"):
-            found, error = _doh_query(domain, record_type, candidate, timeout_config)
+            query_config = bounded_timeout(timeout_config, deadline)
+            found, error = _doh_query(domain, record_type, candidate, query_config)
             records.extend(found)
             if error == "nxdomain":
                 failure = "nxdomain"
@@ -440,11 +447,16 @@ def check_dns(
             "transport_ips": [domain],
         }
 
+    deadline = deadline_for(config)
     try:
         with timeout_context(config):
-            system = _query_system(domain, config, system_nameserver)
-            control = _query_udp(domain, control_resolvers, config)
-            doh = _query_doh(domain, config, CONTROL_DOH_URL) if use_doh else _empty_probe("doh:disabled")
+            system = _query_system(domain, bounded_timeout(config, deadline), system_nameserver)
+            control = _query_udp(domain, control_resolvers, bounded_timeout(config, deadline))
+            doh = (
+                _query_doh(domain, bounded_timeout(config, deadline), CONTROL_DOH_URL)
+                if use_doh
+                else _empty_probe("doh:disabled")
+            )
     except OperationTimeoutError:
         duration = round((perf_counter() - start) * 1000, 2)
         layer = _layer("error", "dns_timeout", "DNS probe exceeded its lifetime timeout.", "high", duration)

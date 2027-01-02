@@ -174,6 +174,60 @@ The Automation view manages scoped bearer tokens for automation:
 - Send them as ``Authorization: Bearer <token>``. Invalid, expired, disabled or
   revoked tokens receive 401; insufficient role receives 403.
 - Token limits: up to 100 tokens; names up to 64 printable characters.
+- Tokens also carry a ``purpose`` (``web``, ``mcp`` or ``both``; default
+  ``web``). The web dashboard API accepts only ``web``/``both`` tokens, while
+  the MCP HTTP transport accepts only ``mcp``/``both`` tokens. Legacy records
+  without ``purpose`` remain valid web tokens.
+
+----
+
+MCP server security
+-------------------
+
+The optional ``nadzoring[mcp]`` extra exposes diagnostics through the Model
+Context Protocol.  Its controls mirror the dashboard's trust model:
+
+- **Optional lazy dependency:** importing ``nadzoring`` and running non-MCP
+  commands never imports the MCP SDK.  Missing extras fail with an actionable
+  install message.
+- **Loopback-only HTTP:** stdio is the default transport; Streamable HTTP
+  refuses non-loopback bind hosts and validates ``Host`` and ``Origin`` headers
+  against the configured loopback address and port to block DNS rebinding and
+  cross-origin requests.
+- **Mandatory MCP-purpose bearer tokens:** every HTTP request requires
+  ``Authorization: Bearer <token>`` for a token whose purpose includes ``mcp``.
+  Web-only tokens are rejected.  Viewer tokens are restricted to read-only
+  tools and cannot see or invoke mutating tools; operator/admin tokens may call
+  mutating tools only when ``--allow-write`` or ``[mcp].allow_mutating = true``
+  is active.  Every ``tools/call`` entry in a JSON-RPC batch is checked before
+  forwarding, preventing mixed-batch role bypasses.
+- **Read-only default and allowlist:** 26 curated tools call domain functions
+  in-process.  ``run_command`` is fail-closed: only an explicit allowlist of
+  read-only CLI commands is permitted, mutating/long-running/watch commands
+  (including looping monitoring commands such as ``network-base
+  latency-trend``) are rejected, and hidden/formatting parameters are refused
+  before execution.  Subprocesses run without a shell and with bounded
+  timeouts/output.
+- **Strict schemas and bounded envelopes:** Pydantic models forbid extra
+  arguments, enforce finite numbers, bounds, choices and path rules, and any
+  schema validation failure is converted to an ``invalid_arguments`` envelope
+  rather than an unstructured error.  Results are validated JSON-safe envelopes
+  bounded to 2 MB with ``meta.truncated``.  Both ``structuredContent`` and the
+  serialized JSON in ``TextContent`` carry the envelope, so clients without
+  structured-content support still receive data.  Error text and summaries are
+  stripped of ANSI/control characters.  Secrets such as passphrases, private
+  keys and signatures are never logged or echoed.
+- **Untrusted output:** server instructions and workflow prompts warn models to
+  treat DNS, HTTP, certificate and page output as untrusted data.
+- **Dashboard integration:** the MCP view shows SDK availability, loopback
+  settings, client snippets with absolute local executable paths, copyable MCP
+  Inspector commands, MCP-purpose token management and the tool catalogue.
+  Snippets use a placeholder token by default; ``nadzoring mcp config --token``
+  or ``NADZORING_MCP_TOKEN`` explicitly embeds a real token, and HTTP snippets
+  always carry the bearer header.  The dashboard-managed HTTP server exposes
+  preflight/start/stop/log endpoints that require admin API tokens, validates
+  loopback hosts/ports, captures bounded logs, and honours the dashboard's
+  loaded configuration source.
 
 ----
 

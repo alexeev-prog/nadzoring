@@ -23,6 +23,9 @@ Versions
    * - `main </nadzoring/main/>`_
      - Latest development version from the main branch
      - **Latest**
+   * - `v1.1.0 </nadzoring/v1.1.0/>`_
+     - Stable release — MCP server, dashboard and diagnostics
+     - Stable
    * - `v1.0.0 </nadzoring/v1.0.0/>`_
      - Stable release — dashboard, commands, pipelines
      - Stable

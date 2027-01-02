@@ -24,7 +24,7 @@ Installation in one minute
    nadzoring --help
    nadzoring config init          # optional: write a commented nadzoring.toml
    # optional Rust acceleration (where a wheel/compiler is available):
-   pip install nadzoring-native==1.0.0
+   pip install nadzoring-native==1.1.0
 
 Optional system utilities (``traceroute``, ``whois``, ``ip``/``route``,
 ``ss``, ``dig``) unlock specific commands; see :doc:`installation` for the

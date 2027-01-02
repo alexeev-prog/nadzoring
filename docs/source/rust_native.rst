@@ -10,7 +10,7 @@ Installation and usage
 
 Install the native package separately (same version as ``nadzoring``)::
 
-   pip install nadzoring-native==1.0.0
+   pip install nadzoring-native==1.1.0
 
 Or build the local crate from a source checkout::
 

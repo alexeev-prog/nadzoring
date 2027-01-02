@@ -4,7 +4,7 @@
   <p align="center">
     <img src="https://raw.githubusercontent.com/alexeev-prog/nadzoring/refs/heads/main/docs/nadzoring-long-preview.png">
     <p>An open source tool and python library for detecting website blocks, downdetecting and network analysis</p>
-    <a href="https://alexeev-prog.github.io/nadzoring/v1.0.0"><strong>Explore the docs »</strong></a>
+    <a href="https://alexeev-prog.github.io/nadzoring/v1.1.0"><strong>Explore the docs »</strong></a>
   </p>
   <p align="center">
     <a href="#-getting-started">Getting Started</a>
@@ -77,6 +77,7 @@ Built from the ground up with AI-friendliness in mind, Nadzoring is fully type-a
     - [Installation Diagnostics and Updates](#installation-diagnostics-and-updates)
     - [RKN Blocking Diagnostics](#rkn-blocking-diagnostics)
     - [Web Dashboard](#web-dashboard)
+    - [MCP Server](#mcp-server)
     - [Rust Acceleration](#rust-acceleration)
     - [Guides: Usage, Pipelines, Cryptography and Security](#guides)
     - [Benchmarks](#benchmarks)
@@ -603,6 +604,129 @@ XDG directories (`pipelines.json`, `pipeline-versions.json`,
 `preferences.json`, `alerts.json`, `notifications.json`, `api_tokens.json`,
 `reports/`, `web-events.jsonl`, `history.jsonl`, `web_auth.json`).
 
+### MCP Server
+
+Nadzoring ships an optional MCP (Model Context Protocol) server for Claude
+Desktop, Cursor, OpenCode and other MCP clients. Install the extra first:
+
+```bash
+pip install "nadzoring[mcp]"
+# or
+uv add "nadzoring[mcp]"
+```
+
+The core package stays free of the SDK; every non-MCP command imports without
+the extra, and `nadzoring mcp *` prints an actionable install hint if it is
+missing.
+
+```bash
+nadzoring mcp serve                 # stdio transport (default)
+nadzoring mcp serve --transport http --host 127.0.0.1 --port 8766
+nadzoring mcp serve --allow-write   # opt in to gated mutating tools
+nadzoring mcp tools                 # list exposed tools/prompts/resources
+nadzoring mcp tools -o json         # structured catalogue
+nadzoring mcp config                # Claude Desktop/Cursor/OpenCode JSON snippets
+nadzoring mcp config --token "$NADZORING_MCP_TOKEN"  # embed a real MCP token
+nadzoring mcp inspector             # launch official MCP Inspector (Node.js/npx)
+nadzoring mcp inspector --mode cli -- --method tools/list
+nadzoring mcp inspector --transport http --token "$NADZORING_MCP_TOKEN"
+```
+
+Local stdio snippets contain the resolved absolute path to `nadzoring`, so GUI
+clients that do not inherit the virtualenv `PATH` can still start the server.
+For OpenCode (config V2), `nadzoring mcp config` emits the `mcp.servers` layout:
+local stdio uses `type: "local"` with an absolute executable path; remote HTTP
+uses `type: "remote"`, sets `oauth: false` and always includes the
+`Authorization: Bearer <MCP_TOKEN>` header:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "nadzoring": {
+        "type": "remote",
+        "url": "http://127.0.0.1:8766/mcp",
+        "oauth": false,
+        "headers": {"Authorization": "Bearer <MCP_TOKEN>"}
+      }
+    }
+  }
+}
+```
+
+Replace `<MCP_TOKEN>` with a real MCP-purpose token, or pass `--token` (or set
+`NADZORING_MCP_TOKEN`) when running `nadzoring mcp config`. Tool results include
+the serialized JSON envelope in the MCP `TextContent` block as well as in
+`structuredContent`, so agents receive the actual data even without structured
+content support.
+
+- **26 read-only tools:** `dns_resolve`, `dns_reverse`, `dns_check`,
+  `dns_trace`, `network_base_ping`, `network_base_http_ping`,
+  `network_base_port_scan`, `network_base_tcp_ping`,
+  `network_base_traceroute`, `network_base_connections`,
+  `network_base_interface`, `network_base_domain_info`, `http_status`,
+  `http_headers`, `http_methods`, `http_tls`, `security_check_ssl`,
+  `security_check_headers`, `security_check_email`,
+  `security_subdomains`, `block_check`, `block_status`, `history_show`,
+  `history_summary`, `history_trend` and `isitup_is_down`.
+- **`run_command` escape hatch:** fail-closed allowlist of read-only CLI
+  commands (`dns whois`, `dns zone`, `asn ip`, `trace site`,
+  `networking ip-info`, `arp scan`, `pentest headers`, ...). Hidden/formatting
+  flags and mutating/long-running/monitoring-loop commands are rejected before
+  execution; `network-base latency-trend` is intentionally excluded because it
+  sleeps and writes history by default.
+- **Gated mutating tools:** crypto operations (`crypto_encrypt`,
+  `crypto_decrypt`, `crypto_asym_encrypt`, `crypto_asym_decrypt`,
+  `crypto_sign`, `crypto_verify`, `crypto_keygen`, `crypto_cert_create`,
+  `crypto_ssh_keygen`, `crypto_random`), `config_init` and pipeline tools
+  (`pipeline_init`, `pipeline_validate`, `pipeline_import`, `pipeline_run`,
+  `pipeline_export`, `pipeline_convert`) appear only with `--allow-write` or
+  `[mcp].allow_mutating = true`.
+- **Prompts & resources:** workflow prompts (`diagnose-blocking`,
+  `audit-domain`, `tls-audit`, `review-monitoring`, `plan-next-checks`) and
+  resources (`nadzoring://catalog/tools`, `nadzoring://docs/llms.txt`,
+  `nadzoring://schema/result`).
+- **Parallel network checks:** multi-target MCP tools and selected CLI commands
+  run independent lookups concurrently (up to four workers) under one shared
+  lifetime budget; results keep input order and multi-target calls stay inside
+  client timeouts. `block_check` and `block_status` also probe resolved
+  addresses concurrently inside TCP, TLS and QUIC layers.
+- **Typed, bounded results:** strict Pydantic input schemas reject invalid,
+  extra or non-finite arguments; schema validation failures are returned as an
+  `invalid_arguments` envelope with `isError`, and every result uses
+  `{ok, data, error, meta}` with stable error codes, 2 MB truncation flag and
+  ANSI-free summaries. Nested DNS resolve/check errors become `not_found`/
+  `timeout`/`domain_error` envelopes when all queries fail. Secrets are never
+  logged or echoed.
+- **Transport security:** stdio keeps stdout protocol-only with logs on stderr.
+  Streamable HTTP binds loopback only, validates `Host`/`Origin`, and requires a
+  bearer token with purpose `mcp` or `both`. Viewer tokens are read-only;
+  operator/admin tokens may use mutating tools only when write mode is enabled.
+  All `tools/call` entries in JSON-RPC batches are checked before forwarding.
+- **Dashboard MCP tab:** connection status, Claude Desktop/Cursor/OpenCode
+  snippets with absolute local executable paths, copyable MCP Inspector commands,
+  MCP-purpose token management and a searchable tool catalogue with
+  schemas and annotations. It also manages the loopback HTTP server: preflight
+  check, start/stop controls, server state/uptime/last error and bounded
+  captured logs (`GET /api/mcp/status`, `GET /api/mcp/catalog`,
+  `POST /api/mcp/preflight`, `POST /api/mcp/server/start`,
+  `POST /api/mcp/server/stop`, `GET /api/mcp/logs`). Preflight, start and stop
+  require an admin API token; a stop timeout returns HTTP 500 with the server
+  state preserved for retry. Token records include `purpose`
+  (`web|mcp|both`, default `web`).
+
+Configure defaults in `nadzoring.toml`:
+
+```toml
+[mcp]
+allow_mutating = false
+host = "127.0.0.1"
+port = 8766
+```
+
+See the [MCP guide](docs/source/mcp.rst) and
+[MCP command reference](docs/source/commands/mcp.rst).
+
 ### Third-Party Tools and Portable Pipelines
 
 ```bash
@@ -651,7 +775,7 @@ transparently falls back to the Python implementation.
 ```bash
 # Install the native package separately (same version as nadzoring;
 # it is published as its own wheel alongside the core package)
-pip install nadzoring-native==1.0.0
+pip install nadzoring-native==1.1.0
 
 # Or build the local crate with maturin
 pip install maturin
@@ -1043,7 +1167,8 @@ For complete command reference, Python API documentation, and advanced examples,
 | Version | Link | Status |
 |---------|------|--------|
 | **main** | [Latest (development)](https://alexeev-prog.github.io/nadzoring/main) | 🟡 Development |
-| **v1.0.0** | [Release](https://alexeev-prog.github.io/nadzoring/v1.0.0) | 🟢 Stable |
+| **v1.1.0** | [Release](https://alexeev-prog.github.io/nadzoring/v1.1.0) | 🟢 Stable |
+| v1.0.0 | [Release](https://alexeev-prog.github.io/nadzoring/v1.0.0) | 🟢 Stable |
 | v0.6.0 | [Legacy](https://alexeev-prog.github.io/nadzoring/v0.6.0) | ⚪ Legacy |
 | v0.5.0 | [Legacy](https://alexeev-prog.github.io/nadzoring/v0.5.0) | ⚪ Legacy |
 | v0.4.0 | [Legacy](https://alexeev-prog.github.io/nadzoring/v0.4.0) | ⚪ Legacy |

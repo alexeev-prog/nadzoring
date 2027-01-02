@@ -64,7 +64,7 @@ Only the reverse proxy should be reachable from untrusted networks. Keep the
 dashboard port on loopback/private network and avoid exposing ``/metrics``
 publicly. See :doc:`security` for the threat model, :doc:`web_dashboard` for
 API details and :doc:`rust_native` for installing the optional Rust backend
-(install the separate ``nadzoring-native==1.0.0`` package; disable with
+(install the separate ``nadzoring-native==1.1.0`` package; disable with
 ``NADZORING_DISABLE_NATIVE=1``).
 
 Production checklist
@@ -194,7 +194,7 @@ Health checks
 -------------
 
 ``GET /api/health`` is public and returns JSON such as
-``{"status":"ok","version":"1.0.0"}``. Use it for Docker ``HEALTHCHECK``,
+``{"status":"ok","version":"1.1.0"}``. Use it for Docker ``HEALTHCHECK``,
 Kubernetes ``readinessProbe``/``livenessProbe`` and Nginx upstream checks.
 ``GET /api/auth/status`` is public and reports auth configuration without
 secrets.

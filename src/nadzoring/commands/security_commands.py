@@ -15,6 +15,7 @@ from nadzoring.security.caa import caa_rows, check_caa
 from nadzoring.security.check_website_ssl_cert import (
     check_ssl_certificate_safe,
     check_ssl_expiry_with_fallback,
+    compact_ssl_result,
 )
 from nadzoring.security.ct_log import ct_log_certificates, ct_log_rows
 from nadzoring.security.dane import check_dane, dane_rows
@@ -28,6 +29,7 @@ from nadzoring.security.password_strength import analyze_secret, password_rows
 from nadzoring.security.ssl_monitor import SSLMonitor
 from nadzoring.security.subdomain_scan import scan_subdomains
 from nadzoring.utils.decorators import common_cli_options
+from nadzoring.utils.parallel import run_parallel
 from nadzoring.utils.timeout import TimeoutConfig
 
 logger: Logger = get_logger(__name__)
@@ -52,38 +54,7 @@ def _format_ssl_result(
     else:
         result = check_ssl_certificate_safe(domain, days_before, verify=True, timeout_config=timeout_config)
 
-    if full:
-        return result
-    filtered: dict[str, Any] = {
-        "domain": result["domain"],
-        "status": result.get("status", "unknown"),
-        "remaining_days": result.get("remaining_days"),
-        "expiry_date": result.get("expiry_date"),
-        "verification": result.get("verification"),
-        "issuer_cn": result.get("issuer", {}).get("CN", "Unknown"),
-        "subject_cn": result.get("subject", {}).get("CN", "Unknown"),
-        "key": (
-            "{algorithm}/{curve_or_size}".format(
-                algorithm=result.get("public_key", {}).get("algorithm", "?"),
-                curve_or_size=(
-                    result.get("public_key", {}).get("curve")
-                    or str(result.get("public_key", {}).get("key_size", "?"))
-                ),
-            )
-            if result.get("public_key")
-            else None
-        ),
-        "domain_match": result.get("domain_match"),
-        "protocols_supported": ", ".join(result.get("protocols", {}).get("supported", [])) or None,
-        "has_outdated_protocols": result.get("protocols", {}).get("has_outdated"),
-    }
-    warning = result.get("warning")
-    if warning is not None:
-        filtered["warning"] = warning
-    error = result.get("error")
-    if error is not None:
-        filtered["error"] = error
-    return {key: value for key, value in filtered.items() if value is not None}
+    return result if full else compact_ssl_result(result)
 
 
 def _print_ssl_alert(domain: str, message: str, *, quiet: bool) -> None:
@@ -338,6 +309,45 @@ def watch_ssl_command(
     return results
 
 
+def _caa_rows_for(domain: str, timeout_config: TimeoutConfig) -> list[dict[str, Any]]:
+    """Validate CAA records for one domain."""
+    return caa_rows(check_caa(domain, timeout_config=timeout_config))
+
+
+def _hsts_rows_for(url: str, timeout_config: TimeoutConfig, *, no_verify: bool) -> list[dict[str, Any]]:
+    """Check HSTS and build rows for one URL."""
+    report = check_hsts(url, timeout_config=timeout_config, verify_ssl=not no_verify)
+    return [{"url": report["url"], **row} for row in hsts_rows(report)]
+
+
+def _ct_log_rows_for(domain: str, timeout_config: TimeoutConfig, *, limit: int) -> list[dict[str, Any]]:
+    """List certificate transparency rows for one domain."""
+    return ct_log_rows(ct_log_certificates(domain, limit=limit, timeout_config=timeout_config))
+
+
+def _open_ports_rows_for(
+    host: str,
+    timeout_config: TimeoutConfig,
+    *,
+    selected: list[int] | None,
+    workers: int,
+    no_banner: bool,
+) -> list[dict[str, Any]]:
+    """Scan open ports for one host."""
+    return check_open_ports(
+        host,
+        ports=selected,
+        timeout_config=timeout_config,
+        max_workers=workers,
+        grab_banner=not no_banner,
+    )
+
+
+def _dane_rows_for(domain: str, timeout_config: TimeoutConfig) -> list[dict[str, Any]]:
+    """Check DANE TLSA records for one domain."""
+    return dane_rows(check_dane(domain, timeout_config=timeout_config))
+
+
 @security_group.command(name="check-caa")
 @common_cli_options(include_quiet=True, include_timeout=True)
 @click.argument("domains", nargs=-1, required=True)
@@ -346,10 +356,8 @@ def check_caa_command(
     timeout_config: TimeoutConfig,
 ) -> list[dict[str, Any]]:
     """Validate CAA records for one or more domains."""
-    rows: list[dict[str, Any]] = []
-    for domain in domains:
-        rows.extend(caa_rows(check_caa(domain, timeout_config=timeout_config)))
-    return rows
+    groups = run_parallel(_caa_rows_for, domains, timeout_config)
+    return [row for rows in groups for row in rows]
 
 
 @security_group.command(name="check-hsts")
@@ -363,11 +371,9 @@ def check_hsts_command(
     no_verify: bool,
 ) -> list[dict[str, Any]]:
     """Check Strict-Transport-Security and HSTS preload readiness."""
-    rows: list[dict[str, Any]] = []
-    for url in urls:
-        report = check_hsts(url, timeout_config=timeout_config, verify_ssl=not no_verify)
-        rows.extend({"url": report["url"], **row} for row in hsts_rows(report))
-    return rows
+    checker = partial(_hsts_rows_for, no_verify=no_verify)
+    groups = run_parallel(checker, urls, timeout_config)
+    return [row for rows in groups for row in rows]
 
 
 @security_group.command(name="ct-log")
@@ -387,11 +393,9 @@ def ct_log_command(
     timeout_config: TimeoutConfig,
 ) -> list[dict[str, Any]]:
     """List certificates issued for a domain in Certificate Transparency logs."""
-    rows: list[dict[str, Any]] = []
-    for domain in domains:
-        report = ct_log_certificates(domain, limit=limit, timeout_config=timeout_config)
-        rows.extend(ct_log_rows(report))
-    return rows
+    checker = partial(_ct_log_rows_for, limit=limit)
+    groups = run_parallel(checker, domains, timeout_config)
+    return [row for rows in groups for row in rows]
 
 
 @security_group.command(name="check-open-ports")
@@ -421,17 +425,9 @@ def check_open_ports_command(
             selected = [int(part.strip()) for part in ports.split(",") if part.strip()]
         except ValueError as exc:
             raise click.BadParameter("Ports must be comma-separated integers") from exc
-    rows: list[dict[str, Any]] = []
-    for host in hosts:
-        rows.extend(
-            check_open_ports(
-                host,
-                ports=selected,
-                timeout_config=timeout_config,
-                max_workers=workers,
-                grab_banner=not no_banner,
-            )
-        )
+    checker = partial(_open_ports_rows_for, selected=selected, workers=workers, no_banner=no_banner)
+    groups = run_parallel(checker, hosts, timeout_config)
+    rows = [row for group in groups for row in group]
     if not rows:
         return [{"target": ", ".join(hosts), "ip": "—", "port": "—", "service": "no open ports"}]
     return rows
@@ -445,10 +441,8 @@ def check_dane_command(
     timeout_config: TimeoutConfig,
 ) -> list[dict[str, Any]]:
     """Check TLSA records used by DANE for common service ports."""
-    rows: list[dict[str, Any]] = []
-    for domain in domains:
-        rows.extend(dane_rows(check_dane(domain, timeout_config=timeout_config)))
-    return rows
+    groups = run_parallel(_dane_rows_for, domains, timeout_config)
+    return [row for rows in groups for row in rows]
 
 
 @security_group.command(name="password-strength")

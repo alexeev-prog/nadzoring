@@ -49,6 +49,10 @@ Key Features
 - **Watch Mode** — repeated runs with per-row change annotations
 - **Multiple Output Formats** — ``table``, ``json``, ``csv``, ``html``,
   ``html_table``, ``yaml``, ``markdown``.
+- **MCP Server** — optional ``nadzoring[mcp]`` extra exposing 26 typed
+  read-only diagnostics tools, a guarded read-only ``run_command`` escape
+  hatch, gated mutating crypto/config/pipeline tools, workflow prompts and
+  resources over stdio or loopback Streamable HTTP with MCP-scoped tokens.
 - **Local Web Dashboard** — typed forms for every CLI command, tabbed
   views (cryptography workflow, pipelines, automation, settings, tools),
   resizable panels and tables, network monitoring with scheduled chart
@@ -98,6 +102,7 @@ and :doc:`benchmarks` for deep dives. Command options are in the
    :caption: Guides
 
    user_guide
+   mcp
    pipelines
    cryptography
    security
@@ -128,6 +133,7 @@ and :doc:`benchmarks` for deep dives. Command options are in the
    commands/pipeline
    commands/config
    commands/web
+   commands/mcp
 
 .. toctree::
    :maxdepth: 2
@@ -210,6 +216,8 @@ Command Groups at a Glance
      - ``show``, ``path``, ``init``
    * - ``web``
      - ``serve``, ``auth setup``, ``auth status``
+   * - ``mcp``
+     - ``serve``, ``tools``, ``config``
 
 ----
 
